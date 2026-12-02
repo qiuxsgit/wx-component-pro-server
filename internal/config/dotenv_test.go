@@ -18,8 +18,8 @@ func TestParseDotEnvLine(t *testing.T) {
 	}{
 		{name: "空行", line: "   ", wantOK: false},
 		{name: "注释", line: "# DB_PASSWORD=x", wantOK: false},
-		{name: "普通键值", line: "DB_NAME=wx_component_pro", wantKey: "DB_NAME", wantVal: "wx_component_pro", wantOK: true},
-		{name: "等号两侧有空格", line: "DB_NAME = wx_component_pro ", wantKey: "DB_NAME", wantVal: "wx_component_pro", wantOK: true},
+		{name: "普通键值", line: "DB_NAME=wxcp", wantKey: "DB_NAME", wantVal: "wxcp", wantOK: true},
+		{name: "等号两侧有空格", line: "DB_NAME = wxcp ", wantKey: "DB_NAME", wantVal: "wxcp", wantOK: true},
 		{name: "export 前缀", line: "export DB_USER=appuser", wantKey: "DB_USER", wantVal: "appuser", wantOK: true},
 		{name: "值里有等号", line: "K=a=b", wantKey: "K", wantVal: "a=b", wantOK: true},
 		// 真实的 .env 里就有 DB_PASSWORD=Pa55@word 这种带符号的值。
@@ -144,7 +144,7 @@ func TestLoadDotEnvBadLineErrsWithoutLeakingSecrets(t *testing.T) {
 // 以前报「CONFIG_ENCRYPTION_KEY 必填但为空」，现在必须能起来。
 func TestLoadReadsRequiredKeyFromDotEnv(t *testing.T) {
 	unsetAfter(t, "CONFIG_ENCRYPTION_KEY", "WXC_TEST_DB_NAME")
-	writeEnvFile(t, "CONFIG_ENCRYPTION_KEY="+strings.Repeat("ab", 32)+"\nDB_NAME=wx_component_pro\n")
+	writeEnvFile(t, "CONFIG_ENCRYPTION_KEY="+strings.Repeat("ab", 32)+"\nDB_NAME=wxcp\n")
 	// DB_NAME 已经是缺省值，另用一个键确认文件真的被读了。
 	t.Cleanup(func() { _ = os.Unsetenv("DB_NAME") })
 

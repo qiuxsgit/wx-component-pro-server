@@ -25,8 +25,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.Port != "8080" {
 		t.Errorf("Port = %q, want %q", cfg.Port, "8080")
 	}
-	if cfg.DB.Name != "wx_component_pro" {
-		t.Errorf("DB.Name = %q, want %q", cfg.DB.Name, "wx_component_pro")
+	if cfg.DB.Name != "wxcp" {
+		t.Errorf("DB.Name = %q, want %q", cfg.DB.Name, "wxcp")
 	}
 	if cfg.Cache.Type != "local" {
 		t.Errorf("Cache.Type = %q, want %q", cfg.Cache.Type, "local")

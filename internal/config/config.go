@@ -195,7 +195,7 @@ func Load() (*Config, error) {
 			Port:     dbPort,
 			User:     env("DB_USER", "root"),
 			Password: env("DB_PASSWORD", ""),
-			Name:     env("DB_NAME", "wx_component_pro"),
+			Name:     env("DB_NAME", "wxcp"),
 		},
 		Log: LogConfig{
 			Level:      env("LOG_LEVEL", "info"),

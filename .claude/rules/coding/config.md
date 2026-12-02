@@ -12,7 +12,7 @@
 | `DB_PORT` | `3306` | MySQL 端口 |
 | `DB_USER` | `root` | MySQL 用户 |
 | `DB_PASSWORD` | (空) | MySQL 密码 |
-| `DB_NAME` | `wx_component_pro` | MySQL 数据库（必填）。**生产库名是 `wxcp`**，由 配置中心 配置显式指定，不走默认值 |
+| `DB_NAME` | `wxcp` | MySQL 数据库（必填）。生产的 配置中心 配置里也显式写了同名 |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `LOG_FILE` | (空) | 空=日志写 stdout（本地）；非空=写该文件并启用应用内轮转。**生产必须填绝对路径**（如 `/opt/wx-component-pro/logs/app.log`）——启动脚本在 `nohup` 前不做 `cd`，相对路径会按「执行脚本时所在目录」解析而非 `$APP_DIR`。不可写时向 stderr 打醒目告警并回退 stdout，**不会**静默无日志。不用系统 logrotate：`nohup >>` 下需 `copytruncate`（有丢日志窗口）且配置落在仓库外 |
 | `LOG_MAX_SIZE_MB` | `100` | 单个日志文件上限，超过即轮转（仅 `LOG_FILE` 非空时生效） |

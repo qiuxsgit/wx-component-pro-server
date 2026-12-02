@@ -22,7 +22,7 @@ import (
 //
 // 跑法：
 //
-//	WXC_TEST_DSN='user:pass@tcp(127.0.0.1:3306)/wx_component_pro_test?parseTime=true&charset=utf8mb4&loc=Local' \
+//	WXC_TEST_DSN='user:pass@tcp(127.0.0.1:3306)/wxcp_test?parseTime=true&charset=utf8mb4&loc=Local' \
 //	  go test -tags integration ./internal/callback/
 //
 // 目标库要先跑过 sqls/develop/develop.sql。**不要指向生产库**：
