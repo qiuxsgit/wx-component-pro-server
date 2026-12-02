@@ -11,7 +11,7 @@ import (
 )
 
 // CacheKeyVerifyTicket 是当前 ticket 的缓存键。
-const CacheKeyVerifyTicket = "wxc:comp:ticket"
+const CacheKeyVerifyTicket = "wxcp:comp:ticket"
 
 // ticketTTL 是微信 ticket 的有效期。
 const ticketTTL = 12 * time.Hour

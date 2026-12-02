@@ -15,8 +15,8 @@ import (
 
 // 缓存与锁的键名。
 const (
-	CacheKeyAccessToken = "wxc:comp:token"
-	lockKeyAccessToken  = "wxc:comp:token:lock"
+	CacheKeyAccessToken = "wxcp:comp:token"
+	lockKeyAccessToken  = "wxcp:comp:token:lock"
 	tokenEarlyRefresh   = 10 * time.Minute
 	tokenLockTTL        = 30 * time.Second
 )

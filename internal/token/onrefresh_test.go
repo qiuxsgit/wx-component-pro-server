@@ -43,8 +43,8 @@ func newRefresherWithHook(t *testing.T, mc cache.Cache, fetch token.Fetcher, sto
 	now func() time.Time, hook func(time.Time, error)) *token.Refresher {
 	t.Helper()
 	return newRefresherWithConfig(t, mc, token.Config{
-		CacheKey:  "wxc:test:token",
-		LockKey:   "wxc:test:lock",
+		CacheKey:  "wxcp:test:token",
+		LockKey:   "wxcp:test:lock",
 		Early:     10 * time.Minute,
 		LockTTL:   30 * time.Second,
 		OnRefresh: hook,

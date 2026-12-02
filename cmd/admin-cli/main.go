@@ -30,18 +30,11 @@ func usage() string {
 	return `usage: admin-cli <command> [flags]
 
 commands:
-  import-legacy --schema <老库schema> [--dry-run] [--force]
-        从老服务（fast-wx-cms）库导入存量授权方的 refresh_token。
-        连接参数复用本服务配置，只需指定 schema 名。
-        [重要] 必须在 Java 侧打开 use-wx-component 之前跑完。
-        默认增量补齐、可安全重跑：本地已有非空 refresh_token 的授权方一律跳过，
-        不会用老库的陈旧值覆盖。仅当确需强制覆盖时才加 --force。
-
   sync-authorizers [--dry-run]
         拉取微信侧全量已授权 appid，与本地库对账，报告"微信有本地无 / 本地有微信无 / 两侧都有"。
         [重要] api_get_authorizer_list 只返回 appid 列表、不返回 refresh_token：
         本命令能发现"微信侧有而本地没有"的授权方，但补不回凭据——缺的那些只能让商户重新授权。
-        用途是补上一个观测缺口：老服务只在授权回调那一刻记录授权方，回调丢了就永久缺一条且无从发现。
+        用途是补上一个观测缺口：授权回调若丢失，本地就永久缺一条且无从发现。
         当前实现本就只读，--dry-run 只是为将来可能加入的自动补齐预留的开关，目前不改变行为。
 `
 }
@@ -93,8 +86,6 @@ func run() error {
 	}
 
 	switch os.Args[1] {
-	case "import-legacy":
-		return importLegacy(ctx, cfg, db, ids, logger, os.Args[2:])
 	case "sync-authorizers":
 		return syncAuthorizers(ctx, cred, db, mc, ids, logger, os.Args[2:])
 	default:

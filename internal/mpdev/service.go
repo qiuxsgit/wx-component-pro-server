@@ -36,7 +36,7 @@ func (s *Service) miniProgramToken(ctx context.Context, appID string) (string, e
 	p, err := s.d.Profiles.GetProfile(ctx, appID)
 	switch {
 	case errors.Is(err, authorizer.ErrNotFound):
-		// 账号信息行可能只是还没拉过（存量导入只写令牌表），不能据此断言不是小程序。
+		// 账号信息行可能只是还没拉过（授权落库时账号信息那一步可能失败过），不能据此断言不是小程序。
 		// 放行，让微信侧去拒绝——那比在这里猜错要好。
 		s.d.Logger.Warn("mpdev: 授权方账号信息缺失，跳过小程序类型校验", "appid", appID)
 	case err != nil:

@@ -10,9 +10,8 @@ import (
 
 // CallerHeader 是下游用来自报家门的可选请求头。
 //
-// [重要] 它是**可选**的。/inner 的信封契约不可改（Java 老服务已在解析），
-// 但加一个可选头是纯加法：老服务不改也照常工作，只是审计里显示 unknown，
-// 之后再推动它带上。
+// [重要] 它是**可选**的。/inner 的信封契约不可改（下游已在解析），
+// 但加一个可选头是纯加法：下游不带也照常工作，只是审计里显示 unknown。
 const CallerHeader = "X-Caller"
 
 // ResultCodeUnknown 表示这次请求没有走信封函数就结束了——现实中只可能是 handler panic
@@ -78,7 +77,7 @@ func innerResult(c *gin.Context) (int, string) {
 //   - 换行会把一行日志拆成两行，伪造出一条不存在的日志记录；
 //   - 控制字符与不可见字符会让管理端列表显示错乱。
 //
-// 服务名本就长这样（fast-wx-cms），这个字符集不会误伤真实调用方。
+// 服务名本就长这样（如 order-service），这个字符集不会误伤真实调用方。
 // 长度在这里就切到列宽，不留给仓储层——越早收窄越不容易漏。
 func callerFrom(c *gin.Context) string {
 	raw := c.GetHeader(CallerHeader)

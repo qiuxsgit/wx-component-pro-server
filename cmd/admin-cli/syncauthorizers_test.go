@@ -76,10 +76,10 @@ func TestDiffAuthorizerAppIDs(t *testing.T) {
 			wantBoth:           1,
 		},
 		{
-			// [重要] 这是 C1 的回归用例：存量迁移只写 authorizer_token，
+			// [重要] 这是 C1 的回归用例：authorizer_token 有凭据，
 			// authorizer（账号信息）表一行都没有。凭据全在，绝不能有任何一个 appid
-			// 被列进"需要商户重新授权"——那会让全量存量商户重授权一遍。
-			name:               "迁移后账号信息表为空_不得误报需要重新授权",
+			// 被列进"需要商户重新授权"——那会让这些商户白白重授权一遍。
+			name:               "账号信息表为空_不得误报需要重新授权",
 			wx:                 []string{"wxA", "wxB", "wxC"},
 			cred:               []string{"wxA", "wxB", "wxC"},
 			profile:            nil,
@@ -249,12 +249,12 @@ func (f *fakeLocalReader) ListAppIDs(context.Context) ([]string, error) {
 }
 
 // [重要] 这是 C1 的接线回归用例。比对逻辑本身是对的，出事的是**喂进去哪张表**：
-// 存量迁移 admin-cli import-legacy 只写 authorizer_token，跑完后 authorizer 表 0 行。
-// 此刻对账若拿账号信息表当"本地有没有这个授权方"的判据，就会把全部存量商户
+// authorizer_token 有凭据而 authorizer 表 0 行（账号信息落库失败过）时，
+// 对账若拿账号信息表当"本地有没有这个授权方"的判据，就会把这些商户
 // 列进"需要商户重新授权"——不可逆的凭据丢失，且运维没有第二个信息源去质疑它。
 func TestReconcileAuthorizersUsesCredentialTableAsPresenceCriterion(t *testing.T) {
 	local := &fakeLocalReader{
-		credentials: []string{"wxA", "wxB", "wxC"}, // 存量凭据全在
+		credentials: []string{"wxA", "wxB", "wxC"}, // 凭据全在
 		profiles:    nil,                           // 账号信息表一行都没有
 	}
 

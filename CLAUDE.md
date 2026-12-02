@@ -6,9 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **wx-component-pro-server** — 微信开放平台**第三方平台（服务商）**服务，Go 实现，**仅支持单服务商模式**。
 职责：服务商票据/令牌管理、授权链路、回调收验签解密、代小程序开发（提交/审核/发布）。
-从 Java 老服务 `fast-wx-cms` 迁移而来。
 
-**能力全集与迁移阶段见父工作区 `docs/capability-inventory.md`，设计见 `docs/superpowers/specs/`——动手前必读。**
+**能力全集与实施阶段见父工作区 `docs/capability-inventory.md`，设计见 `docs/superpowers/specs/`——动手前必读。**
 
 **边界**：本服务只做微信服务商通道。用户体系、邀请关系、返利业务、会话签发全部归下游业务服务；
 `code2session` 只返回 `openid`/`unionid`/`session_key`，不建用户、不发 token。
@@ -70,10 +69,6 @@ wx-component-pro-server/
 单行表 `system_config`，`component_appid` 明文存。解密主密钥来自新环境变量
 `CONFIG_ENCRYPTION_KEY`（32 字节 hex，**必填**，同一套部署所有实例必须同值）。
 
-**存量部署原地升级要注意**：老的 `COMPONENT_*` 环境变量现在被**静默忽略**——
-建完新表却没走 `/setup`，服务会以未初始化状态起来，所有 `/inner` 返 1005。
-升级步骤见父工作区 `docs/ACCEPTANCE.md`「存量环境升级」。
-
 授权方的 `authorizer_refresh_token` / `access_token` / `component_verify_ticket` 属运行时数据，进 DB/缓存。
 完整清单与装载流程见 `.claude/rules/coding/config.md`。
 
@@ -91,7 +86,7 @@ Repository 持有注入的 `*idgen.Generator`，用 `ids.Insert(ctx, "<table>", 
 | 端点 | 信封 | 说明 |
 |------|------|------|
 | `/api/v1/...`、`/api/admin/v1/...` | **标准信封**，HTTP 恒 `200` | 成功 `{code:200,data}`／创建 `{code:201,data}`／无内容 `{code:200,data:null}`／错误 `{code:<400/401/404/429/500>,message,requestId}`。一律用 `httpx.OK/Created/NoData/ErrorL/Fail`，**禁止手写信封** |
-| `/inner/...` | **`{code:0, msg, data}`** | **[重要] 兼容契约，不可改**：Java 侧 `WxcUtils` 已在调用，`code != 0` 即抛异常。这是历史协议，与标准信封的 `code:200` **刻意不同**，不要"顺手统一"。错误码固定小集合：1001 ticket 未就绪 / 1002 授权方需重新授权 / 1003 微信接口失败 / 1004 参数错误 / **1005 系统未初始化**。1005 由 `middleware.RequireInitialized` 就绪门统一短路；就绪检查失败但**不是**未初始化（读库失败、主密钥解不开密文）走 1003 并记 Error 日志。**当前无鉴权**，靠网络隔离，不对公网暴露 |
+| `/inner/...` | **`{code:0, msg, data}`** | **[重要] 下游契约，不可改**：下游业务服务按它解析，`code != 0` 即按失败处理。与标准信封的 `code:200` **刻意不同**，不要"顺手统一"。错误码固定小集合：1001 ticket 未就绪 / 1002 授权方需重新授权 / 1003 微信接口失败 / 1004 参数错误 / **1005 系统未初始化**。1005 由 `middleware.RequireInitialized` 就绪门统一短路；就绪检查失败但**不是**未初始化（读库失败、主密钥解不开密文）走 1003 并记 Error 日志。**当前无鉴权**，靠网络隔离，不对公网暴露 |
 | `/wx/...` 微信回调 | **无信封** | **三条出口，不再是「恒返 success」**（2026-08-17 起，见下） |
 
 **[重要] `/wx` 的三条出口**（`callback.Pipeline.Process` 返回的 `Result` 决定，handler 不做判断）：
@@ -123,7 +118,7 @@ Repository 持有注入的 `*idgen.Generator`，用 `ids.Insert(ctx, "<table>", 
 
 ## 对外接口兼容
 
-已有调用方（Java 侧 `fast-wx-cms`、下游业务服务）在跑，接口改动**默认必须**向后兼容：
+下游业务服务一旦接入，接口改动**默认必须**向后兼容：
 
 - ✅ 加字段、加可选参数、加新接口、放宽校验 —— 老调用方忽略即可
 - ✅ DDL 加列必带 `DEFAULT`，存量数据在同一 SQL 文件里 `UPDATE ... WHERE ...` 就地补齐
@@ -136,5 +131,5 @@ Repository 持有注入的 `*idgen.Generator`，用 `ids.Insert(ctx, "<table>", 
 | Go coding standards（命名 / 错误 / 日志 / context / 测试 / 格式） | `.claude/rules/coding/go.md` |
 | 数据库与迁移脚本（纯 SQL / idgen 主键 / `sqls/`） | `.claude/rules/coding/database.md` |
 | 环境变量清单与配置装载（新增/修改 env var 必看） | `.claude/rules/coding/config.md` |
-| 微信服务商能力基线与迁移阶段 | 父工作区 `docs/capability-inventory.md` |
+| 微信服务商能力基线与实施阶段 | 父工作区 `docs/capability-inventory.md` |
 | 各阶段设计文档 | 父工作区 `docs/superpowers/specs/` |

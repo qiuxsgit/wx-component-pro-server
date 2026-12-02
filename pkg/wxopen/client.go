@@ -38,7 +38,7 @@ func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.hc = hc }
 }
 
-// NewClient 构造客户端。默认 10 秒超时——微信接口偶发慢，但调用方（Java 侧）不缓存也不重试，
+// NewClient 构造客户端。默认 10 秒超时——微信接口偶发慢，但下游调用方可能不缓存也不重试，
 // 拖太久等同于故障，宁可快速失败。
 func NewClient(opts ...Option) *Client {
 	c := &Client{

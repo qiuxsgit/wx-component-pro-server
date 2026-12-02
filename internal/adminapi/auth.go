@@ -39,7 +39,7 @@ const (
 
 // loginFailKey 构造失败计数器的缓存键。
 func loginFailKey(username, ip string) string {
-	return "wxc:loginfail:" + username + ":" + ip
+	return "wxcp:loginfail:" + username + ":" + ip
 }
 
 // overLoginFailLimit 判断该 (用户名, IP) 是否已被限速。

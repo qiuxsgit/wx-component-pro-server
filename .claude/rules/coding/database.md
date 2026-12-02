@@ -15,8 +15,8 @@
 且 Go 侧 `uint64` 与 `database/sql`、JSON 反序列化的互操作也更别扭——统一用 `int64`。
 
 - Repository 持有注入的 `*idgen.Generator`（字段 `ids`），不在 repo 内 `idgen.New`——由 `router.New` / `admin-cli` 构造一个共享实例注入。
-- 取号+插入用 `ids.Insert(ctx, "<realTable>", func(id int64) error { ... })`：闭包里设 `x.ID = id` 并执行 `INSERT`。key 命名 `idseq:<realTable>`（真实表名，非逻辑简称）。
-- ID 公式 `id = offset + (raw-1)*step`，`raw = INCR("idseq:<table>")`；默认 `offset=1,step=1` 即 `1,2,3…`。实例级 `IDGEN_OFFSET`/`IDGEN_STEP` 为未来多 Redis 分段打底。
+- 取号+插入用 `ids.Insert(ctx, "<realTable>", func(id int64) error { ... })`：闭包里设 `x.ID = id` 并执行 `INSERT`。key 命名 `wxcp:idseq:<realTable>`（真实表名，非逻辑简称）。
+- ID 公式 `id = offset + (raw-1)*step`，`raw = INCR("wxcp:idseq:<table>")`；默认 `offset=1,step=1` 即 `1,2,3…`。实例级 `IDGEN_OFFSET`/`IDGEN_STEP` 为未来多 Redis 分段打底。
 - **自愈** `IDGEN_HEAL`（默认关闭）：仅 PRIMARY 主键冲突（`idgen.IsPKConflict`）触发——查 `MAX(id)`、按车道算下一号、`cache.Raise` 抬升计数器、有界重试；其它唯一键冲突（如 `appid`/`name`）原样冒泡，沿用各 repo 既有错误映射。关闭时主键冲突直接报清晰错误。
 - 事务内多表插入（如授权回调一次落 `authorizers` + `authorizer_funcinfo`）：用 `ids.Next` 预取号，事务失败若是 PRIMARY 冲突且自愈开启，则 `ids.Heal` 涉及各表后整体重试。
 

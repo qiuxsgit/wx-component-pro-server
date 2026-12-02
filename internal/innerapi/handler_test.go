@@ -53,7 +53,7 @@ func newAPI(ctp innerapi.ComponentTokenProvider, atp innerapi.AuthorizerTokenPro
 	return r
 }
 
-// Java 侧 WxcUtils 解析的就是这个信封：code=0 取 data.token，code!=0 抛异常。
+// 下游解析的就是这个信封：code=0 取 data.token，code!=0 按失败处理。
 func TestComponentAccessTokenSuccess(t *testing.T) {
 	r := newAPI(&fakeComponentToken{value: "ctok"}, nil)
 
@@ -100,7 +100,7 @@ func TestComponentAccessTokenUpstreamFailure(t *testing.T) {
 	}
 }
 
-// I6: 微信 APIError 的 errcode/errmsg 是 Java 运维定位故障的唯一信号（设计 §10），
+// I6: 微信 APIError 的 errcode/errmsg 是下游运维定位故障的唯一信号（设计 §10），
 // 必须透传进 msg；APIError.Error() 不含凭据，可安全外传。
 func TestComponentAccessTokenAPIErrorIncludesErrCode(t *testing.T) {
 	r := newAPI(&fakeComponentToken{err: &wxopen.APIError{ErrCode: 40001, ErrMsg: "invalid credential"}}, nil)
@@ -143,7 +143,7 @@ func TestErrorMessageDoesNotLeakToken(t *testing.T) {
 	}
 }
 
-// Java 侧 WxcUtils 解析的就是这个信封：code=0 取 data.token，code!=0 抛异常。
+// 下游解析的就是这个信封：code=0 取 data.token，code!=0 按失败处理。
 func TestAuthorizerAccessTokenSuccess(t *testing.T) {
 	r := newAPI(nil, &fakeAuthorizerToken{value: "atok"})
 
@@ -175,7 +175,7 @@ func TestAuthorizerAccessTokenMissingAppID(t *testing.T) {
 	}
 }
 
-// 本地没有该授权方的 refresh_token（未授权、或存量未导入）必须返回 1002，
+// 本地没有该授权方的 refresh_token（未授权）必须返回 1002，
 // 而不是 1003——调用方要能区分"需要重新授权"与"微信接口偶发故障"。
 func TestAuthorizerAccessTokenNeedReauth(t *testing.T) {
 	r := newAPI(nil, &fakeAuthorizerToken{err: authorizer.ErrNeedReauth})
@@ -213,7 +213,7 @@ func TestAuthorizerAccessTokenAPIErrorIncludesErrCode(t *testing.T) {
 	}
 }
 
-// I5: appid 直接拼进缓存/锁键（wxc:authz:token:<appid> 与 wxc:lock:authz:token:<appid>），
+// I5: appid 直接拼进缓存/锁键（wxcp:authz:token:<appid> 与 wxcp:lock:authz:token:<appid>），
 // 必须校验格式：既防止任意笔误在 refresherFor 的 map 里永久占位，也防止用特殊字符
 // 撞破缓存键与锁键的命名空间隔离（如试图用 "lock:wxABC" 撞 wxABC 的锁键）。
 func TestAuthorizerAccessTokenInvalidAppIDFormat(t *testing.T) {

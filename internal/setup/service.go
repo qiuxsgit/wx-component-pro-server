@@ -18,7 +18,7 @@ import (
 //
 // [重要] 放缓存而非进程内存，是为了多实例：只有抢到 SetNX 的那个实例生成并公布
 // token，其它实例共用同一个摘要做校验。否则「日志里的 token 只能解锁某一个实例」。
-const tokenCacheKey = "wxc:setup:token"
+const tokenCacheKey = "wxcp:setup:token"
 
 // tokenTTL 给初始 token 一个上限。服务若长期未初始化，token 过期后重启会重新生成。
 const tokenTTL = 30 * 24 * time.Hour

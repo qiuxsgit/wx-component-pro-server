@@ -30,7 +30,7 @@ func (noopStore) Clear(context.Context) error                   { return nil }
 func TestRefreshSyncDoubleCheckHitResetsStoreInvalidated(t *testing.T) {
 	mc := cache.NewLocal()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := Config{CacheKey: "wxc:test:token", LockKey: "wxc:test:lock", Early: 10 * time.Minute, LockTTL: 30 * time.Second}
+	cfg := Config{CacheKey: "wxcp:test:token", LockKey: "wxcp:test:lock", Early: 10 * time.Minute, LockTTL: 30 * time.Second}
 
 	fetch := func(context.Context) (string, time.Time, error) {
 		t.Fatal("双检命中时不应该真去 fetch")

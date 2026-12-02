@@ -547,8 +547,8 @@ func TestGetAuthorizerInfoSelfHealsOnceOnTokenInvalid(t *testing.T) {
 	}
 }
 
-// RefreshProfile 是存量账号唯一的补齐路径：不需要 auth_code，只要 appid。
-// 权限集与原文快照都必须落进去——它们正是 import-legacy 拿不到的那两样。
+// RefreshProfile 是缺账号信息的授权方唯一的补齐路径：不需要 auth_code，只要 appid。
+// 权限集与原文快照都必须落进去。
 func TestRefreshProfileSavesFullInfo(t *testing.T) {
 	wx := &fakeWx{info: &wxopen.AuthorizerInfo{
 		NickName:      "测试小程序",
@@ -579,7 +579,7 @@ func TestRefreshProfileSavesFullInfo(t *testing.T) {
 		t.Errorf("AccountType = %d, want 2", store.profile.AccountType)
 	}
 	if len(store.profile.FuncIDs) != 2 {
-		t.Errorf("FuncIDs = %v, want [1 15]——权限集是本方法相对 import-legacy 的关键增量",
+		t.Errorf("FuncIDs = %v, want [1 15]——权限集必须落库",
 			store.profile.FuncIDs)
 	}
 	if len(store.profile.RawInfo) == 0 {

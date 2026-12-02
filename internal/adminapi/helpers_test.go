@@ -33,7 +33,7 @@ import (
 // setupTokenKey 与 internal/setup 的 tokenCacheKey 同值。那个常量未导出，
 // 测试只能自己写一份；写错的后果仅是 fakeSetup 读不到摘要（一律判失败），
 // 不会让任何用例假绿。
-const setupTokenKey = "wxc:setup:token"
+const setupTokenKey = "wxcp:setup:token"
 
 // 管理员会话的测试固定值。会话 ID 本该由 Store.Create 随机生成，测试改为
 // 直接把 (前缀+固定 ID → 主体) 预置进缓存 —— 与上面预置 setup token 摘要

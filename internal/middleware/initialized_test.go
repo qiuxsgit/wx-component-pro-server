@@ -94,7 +94,7 @@ func TestRequireInitializedUsesReadyNotInitialized(t *testing.T) {
 //
 // Ready → Components 除了 ErrNotInitialized，还会返回读库失败、或主密钥解不开
 // 密文导致的装配失败。旧实现把这些也回成 1005「系统尚未初始化」且不记日志：
-// 多实例里某台 CONFIG_ENCRYPTION_KEY 配错，它对 Java 侧永远回「未初始化」而
+// 多实例里某台 CONFIG_ENCRYPTION_KEY 配错，它对下游永远回「未初始化」而
 // 服务端零线索——运维查 system_config 发现是好的，病根查不出来。
 // 修复后非哨兵一律 1003，且必须在服务端留下带真实 err 的日志。
 func TestRequireInitializedDistinguishesServerFailure(t *testing.T) {

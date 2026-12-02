@@ -30,7 +30,7 @@ type AuthResult struct {
 //
 // FuncIDs 来自平级的 authorization_info.func_info —— 它**不在** Raw 快照里，是单独解出来的。
 // 这条接口与 QueryAuth 是取权限集的两个来源，区别在于：QueryAuth 要 auth_code（只有刚授权时才有），
-// 本接口只要 appid，所以存量账号的权限集只能从这里补。
+// 本接口只要 appid，所以缺权限集的授权方只能从这里补。
 type AuthorizerInfo struct {
 	NickName      string
 	HeadImg       string
@@ -138,7 +138,7 @@ func (c *Client) GetAuthorizerInfo(ctx context.Context, componentToken, componen
 	// 信封里平级的 authorization_info 不属于 AuthorizerInfo 的数据，不该混进快照。
 	//
 	// authorization_info 仍要解：权限集在它的 func_info 里，而那是本接口**独有**的价值——
-	// 存量账号没有 auth_code，走不了 QueryAuth，权限集只能从这条路补回来。
+	// 授权完成后就没有 auth_code 了，走不了 QueryAuth，权限集只能从这条路补回来。
 	var resp struct {
 		AuthorizerInfo    json.RawMessage   `json:"authorizer_info"`
 		AuthorizationInfo authorizationInfo `json:"authorization_info"`

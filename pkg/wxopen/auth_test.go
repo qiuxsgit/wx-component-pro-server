@@ -135,7 +135,7 @@ func TestGetAuthorizerInfoKeepsRawSnapshot(t *testing.T) {
 }
 
 // 权限集挂在平级的 authorization_info 上，**不在** authorizer_info 快照里。
-// 这是存量账号补权限集的唯一来源（QueryAuth 要 auth_code，存量账号没有）。
+// 这是授权完成后补权限集的唯一来源（QueryAuth 要 auth_code，那时已经没有了）。
 func TestGetAuthorizerInfoParsesFuncInfo(t *testing.T) {
 	const body = `{"authorizer_info":{"nick_name":"测试号"},
 		"authorization_info":{"authorizer_appid":"wxauth","func_info":[

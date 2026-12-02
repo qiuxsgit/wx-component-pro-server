@@ -15,7 +15,7 @@ const envFileName = ".env"
 //
 // [重要] 为什么二进制自己读而不是交给启动脚本 source：`server` 有 server.sh 替它
 // `set -a; source .env`，`admin-cli` 却是运维直接在目标机上敲的，没有那一层。
-// 结果就是 `./bin/admin-cli import-legacy ...` 一上来报
+// 结果就是 `./bin/admin-cli sync-authorizers` 一上来报
 // 「config.Load: 环境变量 CONFIG_ENCRYPTION_KEY 必填但为空」，而 .env 就躺在上一级目录——
 // 现场极易误判成主密钥配错。让 Load 自己找这个文件，两个二进制的行为才真正一致。
 //

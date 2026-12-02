@@ -16,7 +16,7 @@ import (
 // [重要] 前两类**语义相反，文案刻意写死不可混**：
 // NeedReauth 是"微信有、本地无凭据"，必须让商户重新授权，本命令补不回；
 // MissingProfile 是"凭据完好、只缺账号信息"，**不需要商户做任何事**。
-// 把后者说成前者，就是让全部存量商户白跑一趟重授权 —— 正是整个迁移要避免的结局。
+// 把后者说成前者，就是让这些商户白跑一趟重授权 —— 而那是本服务最不该发的指令。
 const (
 	LabelNeedReauth     = "需要商户重新授权"
 	LabelVerify         = "建议核实"
@@ -36,7 +36,7 @@ const (
 //
 // [重要] WxOnly/LocalOnly/Both 的「本地有没有」一律以**凭据是否存在**为判据
 // （authorizer_token.refresh_token 非空），不是以 authorizer 账号信息行为判据：
-// 存量迁移只写 authorizer_token，用账号信息行当判据会把全部存量商户误报成需要重新授权。
+// 两张表可能不同步（授权落库时账号信息失败只记 Warn），用账号信息行当判据会把有凭据的商户误报成需要重新授权。
 type Result struct {
 	WxOnly    []string // 微信侧有、本地无凭据 —— 需要商户重新授权（补不回 refresh_token）
 	LocalOnly []string // 本地有凭据、微信侧无 —— 可能已取消授权但取消事件丢失，建议核实
@@ -105,7 +105,7 @@ func toSet(ids []string) map[string]struct{} {
 // Compare 读本地两份列表并与微信侧比对。
 //
 // [重要] 凭据列表来自 ListAppIDsWithRefreshToken，账号信息列表来自 ListAppIDs，
-// 两者不可对调：对调后 authorizer 表为空（存量迁移的真实状态）就会把全部存量商户
+// 两者不可对调：对调后 authorizer 表缺行（账号信息落库失败过）时就会把有凭据的商户
 // 报成"需要商户重新授权"。
 func Compare(ctx context.Context, wxAppIDs []string, local LocalReader) (Result, LocalState, error) {
 	var state LocalState

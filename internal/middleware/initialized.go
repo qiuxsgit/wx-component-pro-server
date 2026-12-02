@@ -30,7 +30,7 @@ type InitializedChecker interface {
 //
 // [重要] 必须区分「未初始化」与「服务端故障」。Ready → Components 除了
 // ErrNotInitialized，还可能返回读库失败、或主密钥解不开密文导致的装配失败。
-// 把后两者也说成 1005「系统尚未初始化」，等于让 Java 侧收到一条与事实无关的错误，
+// 把后两者也说成 1005「系统尚未初始化」，等于让下游收到一条与事实无关的错误，
 // 而服务端一行日志都没有 —— 运维去查 system_config 发现是好的，病根永远查不出。
 // 故非哨兵一律记 Error（含 request_id）后回 1003，与其它「服务端没做成」同码。
 func RequireInitialized(chk InitializedChecker, logger *slog.Logger) gin.HandlerFunc {

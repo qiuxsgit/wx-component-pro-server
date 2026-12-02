@@ -251,12 +251,12 @@ func TestLoginSetsHardenedCookie(t *testing.T) {
 	cookies := w.Result().Cookies()
 	var got *http.Cookie
 	for _, c := range cookies {
-		if c.Name == "wxc_admin_session" {
+		if c.Name == "wxcp_admin_session" {
 			got = c
 		}
 	}
 	if got == nil {
-		t.Fatal("未下发 wxc_admin_session Cookie")
+		t.Fatal("未下发 wxcp_admin_session Cookie")
 	}
 	if !got.HttpOnly {
 		t.Error("Cookie 缺 HttpOnly")

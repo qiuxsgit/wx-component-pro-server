@@ -97,7 +97,7 @@ func TestRunAndBackfillSkipsLocalOnly(t *testing.T) {
 func TestRunAndBackfillRefreshesMissingProfile(t *testing.T) {
 	local := fakeLocal{
 		credentials: []string{"wxa", "wxb"},
-		profiles:    nil, // 存量迁移后 authorizer 表可能一行都没有
+		profiles:    nil, // 账号信息落库失败过时 authorizer 表可能一行都没有
 	}
 	r := &fakeRefresher{}
 

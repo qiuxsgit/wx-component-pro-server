@@ -12,7 +12,7 @@ import (
 
 func newStore(t *testing.T, ttl time.Duration) *adminsession.Store {
 	t.Helper()
-	return adminsession.NewStore(cache.NewLocal(), "wxc:test:sess:", ttl)
+	return adminsession.NewStore(cache.NewLocal(), "wxcp:test:sess:", ttl)
 }
 
 func TestCreateResolveDestroy(t *testing.T) {
@@ -71,8 +71,8 @@ func TestCreateGivesUniqueIDs(t *testing.T) {
 // 两个前缀不同的 Store 互不可见 —— setup 会话不能拿来当管理员会话用。
 func TestPrefixesAreIsolated(t *testing.T) {
 	mc := cache.NewLocal()
-	setupStore := adminsession.NewStore(mc, "wxc:test:setup:", time.Minute)
-	adminStore := adminsession.NewStore(mc, "wxc:test:admin:", time.Minute)
+	setupStore := adminsession.NewStore(mc, "wxcp:test:setup:", time.Minute)
+	adminStore := adminsession.NewStore(mc, "wxcp:test:admin:", time.Minute)
 	ctx := context.Background()
 
 	id, _ := setupStore.Create(ctx, "setup")

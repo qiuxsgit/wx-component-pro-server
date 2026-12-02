@@ -32,9 +32,9 @@ func New(c Counter, offset, step int64) *Generator {
 	return &Generator{counter: c, offset: offset, step: step}
 }
 
-// Next 为指定表取下一个主键。key 命名 idseq:<真实表名>。
+// Next 为指定表取下一个主键。key 命名 wxcp:idseq:<真实表名>。
 func (g *Generator) Next(ctx context.Context, table string) (int64, error) {
-	raw, err := g.counter.Incr(ctx, "idseq:"+table)
+	raw, err := g.counter.Incr(ctx, "wxcp:idseq:"+table)
 	if err != nil {
 		return 0, fmt.Errorf("idgen.Next(%s): %w", table, err)
 	}

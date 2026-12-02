@@ -43,7 +43,7 @@ func authorizerCfg() tokenaudit.MiddlewareConfig {
 // 成功请求应记 result_code=0，且 fail_reason 为空。
 func TestMiddlewareRecordsSuccess(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/t?appid=wxabc", nil)
-	req.Header.Set(tokenaudit.CallerHeader, "fast-wx-cms")
+	req.Header.Set(tokenaudit.CallerHeader, "order-service")
 
 	got := runMiddleware(t, authorizerCfg(), req, func(c *gin.Context) {
 		httpx.InnerOK(c, gin.H{"token": "secret"})
@@ -55,7 +55,7 @@ func TestMiddlewareRecordsSuccess(t *testing.T) {
 	if got.FailReason != "" {
 		t.Fatalf("成功时 fail_reason 应为空，实际 %q", got.FailReason)
 	}
-	if got.Caller != "fast-wx-cms" {
+	if got.Caller != "order-service" {
 		t.Fatalf("caller 应取自 X-Caller，实际 %q", got.Caller)
 	}
 	if got.TargetAppID != "wxabc" {
@@ -104,7 +104,7 @@ func TestMiddlewareRecordsEachFailureCode(t *testing.T) {
 // 没带 X-Caller 的下游要记成 unknown，而不是空串——空串在列表里看不出是「没带」还是「丢了」。
 func TestMiddlewareFallsBackToUnknownCaller(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/t?appid=wxabc", nil)
-	req.Header.Set("User-Agent", "Java/17.0.1")
+	req.Header.Set("User-Agent", "okhttp/4.12.0")
 
 	got := runMiddleware(t, authorizerCfg(), req, func(c *gin.Context) {
 		httpx.InnerOK(c, nil)
@@ -113,7 +113,7 @@ func TestMiddlewareFallsBackToUnknownCaller(t *testing.T) {
 	if got.Caller != tokenaudit.CallerUnknown {
 		t.Fatalf("缺 X-Caller 应记 unknown，实际 %q", got.Caller)
 	}
-	if got.UserAgent != "Java/17.0.1" {
+	if got.UserAgent != "okhttp/4.12.0" {
 		t.Fatalf("应留下 User-Agent 作为辅助线索，实际 %q", got.UserAgent)
 	}
 	if got.ClientIP == "" {
@@ -130,7 +130,7 @@ func TestMiddlewareSanitizesCallerHeader(t *testing.T) {
 	}{
 		{"换行注入", "evil\ncaller=admin", "evilcalleradmin"},
 		{"回车与制表", "a\r\tb", "ab"},
-		{"保留常规服务名字符", "fast-wx-cms.v2_1", "fast-wx-cms.v2_1"},
+		{"保留常规服务名字符", "order-service.v2_1", "order-service.v2_1"},
 		{"全是非法字符则回 unknown", "中文///", tokenaudit.CallerUnknown},
 		{"超长截断到列宽", strings.Repeat("a", 200), strings.Repeat("a", 64)},
 	}

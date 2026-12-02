@@ -59,8 +59,8 @@ func TestNextUsesIdseqKeyNaming(t *testing.T) {
 	if _, err := g.Next(context.Background(), "callback_event"); err != nil {
 		t.Fatalf("Next() error = %v", err)
 	}
-	if _, ok := fc.values["idseq:callback_event"]; !ok {
-		t.Fatalf("计数器 key = %v, want 含 idseq:callback_event", fc.values)
+	if _, ok := fc.values["wxcp:idseq:callback_event"]; !ok {
+		t.Fatalf("计数器 key = %v, want 含 wxcp:idseq:callback_event", fc.values)
 	}
 }
 

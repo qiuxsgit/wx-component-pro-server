@@ -99,7 +99,7 @@ func (r *Registry) PreAuthCode(ctx context.Context) (string, error) {
 // Reconcile 走完整条授权方对账，与 admin-cli sync-authorizers 用的是同一套逻辑。
 //
 // [重要] 「本地有没有」以 refresh_token 是否存在为判据，不是以账号信息行为判据 ——
-// 判据接错会在存量迁移刚做完那一刻把**全部**商户误报成需要重新授权。
+// 判据接错会把「有凭据、缺账号信息」的商户误报成需要重新授权。
 // 该判据由 reconcile.Compare 保证，此处只负责取令牌与传对仓储。
 func (r *Registry) Reconcile(ctx context.Context) (*reconcile.Report, error) {
 	c, err := r.Components(ctx)

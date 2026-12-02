@@ -19,7 +19,7 @@ const (
 )
 
 // ErrNeedReauth 表示本地没有该授权方的 refresh_token，无法换取令牌，
-// 只能让商户重新走一次授权。存量未导入时也会遇到。
+// 只能让商户重新走一次授权。
 var ErrNeedReauth = errors.New("authorizer: 缺少 refresh_token，需重新授权")
 
 // ComponentTokenProvider 提供服务商令牌（换授权方令牌时要带上）。
@@ -126,7 +126,7 @@ func (s *TokenService) refresherFor(appID string) *token.Refresher {
 		// 微信会下发新的 refresh_token，必须覆盖落库——丢了只能让商户重新授权。
 		if newRT != "" && newRT != rec.RefreshToken {
 			// 微信已经把新 refresh_token 发给我们了——这一步必须完成，不能因为调用方
-			// （Java）超时断连就丢掉它。若这里仍用请求 ctx：一旦 Java 在「微信已响应、
+			// 超时断连就丢掉它。若这里仍用请求 ctx：一旦调用方在「微信已响应、
 			// SaveRefreshToken 尚未执行」这个窗口超时断连，gin 会 cancel 请求 ctx，
 			// SaveRefreshToken 返回 context.Canceled，微信侧已轮换的新 refresh_token
 			// 就在本地丢了，只剩本地可能已失效的旧值。微信不提供查询接口，丢了只能
@@ -147,11 +147,11 @@ func (s *TokenService) refresherFor(appID string) *token.Refresher {
 	}
 
 	r := token.New(s.mc, token.Config{
-		CacheKey: "wxc:authz:token:" + appID,
-		// 锁键前缀必须与数据键命名空间彻底分家（设计 §5 用的就是 wxc:lock: 前缀）：
-		// 之前是 "wxc:authz:token:lock:" + appID，与缓存键共享 "wxc:authz:token:" 前缀，
+		CacheKey: "wxcp:authz:token:" + appID,
+		// 锁键前缀必须与数据键命名空间彻底分家（设计 §5 用的就是 wxcp:lock: 前缀）：
+		// 之前是 "wxcp:authz:token:lock:" + appID，与缓存键共享 "wxcp:authz:token:" 前缀，
 		// 传 appid="lock:wxABC" 会让它的缓存键等于 wxABC 的锁键，破坏后者的刷新单飞。
-		LockKey: "wxc:lock:authz:token:" + appID,
+		LockKey: "wxcp:lock:authz:token:" + appID,
 		Early:   tokenEarlyRefresh,
 		LockTTL: tokenLockTTL,
 		// 闭包捕获 appID：本服务一个授权方一台状态机，token.Config.OnRefresh

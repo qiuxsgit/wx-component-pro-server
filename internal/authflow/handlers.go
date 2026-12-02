@@ -13,8 +13,8 @@ import (
 // authorizedHandler 处理 authorized 与 updateauthorized——两者的报文都带 AuthorizationCode，
 // 处理方式完全一致：拿它去换授权信息并落库。
 //
-// [注] 老服务把这两个事件丢进 else 分支只打一行日志就丢弃，导致授权方在微信侧
-// 变更权限集时完全感知不到。本处理器补上这个缺口。
+// [注] 不能把这两个事件只打一行日志就丢弃：那样授权方在微信侧变更权限集时
+// 本服务完全感知不到。
 type authorizedHandler struct {
 	svc    *Service
 	logger *slog.Logger

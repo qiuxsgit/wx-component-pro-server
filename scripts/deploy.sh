@@ -20,7 +20,7 @@
 #   SSH_OPTS         附加 ssh 参数；缺省 "-o BatchMode=yes"
 #   BUILD_NUMBER     Jenkins 构建号
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 构建/同步/重启。
-#                    用途：发版前先在目标机跑 import-legacy / sync-authorizers 这类数据处理
+#                    用途：发版前先在目标机跑 sync-authorizers 这类数据处理
 #
 # 目标机必须已配好免密 ssh（公钥）。
 

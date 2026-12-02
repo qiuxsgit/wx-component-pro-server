@@ -1,7 +1,7 @@
 // Package innerapi 暴露 /inner 内网接口。
 //
 // [重要] 本组接口使用历史兼容信封 {code:0, msg, data}，与 /api 的标准信封（code:200）
-// 刻意不同：Java 老服务 WxcUtils 已在解析它，code != 0 即抛异常。不要"顺手统一"。
+// 刻意不同：这是下游业务服务的既定契约，code != 0 即按失败处理。不要"顺手统一"。
 // 本组当前无鉴权，靠网络隔离，不对公网暴露。
 package innerapi
 
@@ -24,7 +24,7 @@ import (
 )
 
 // appIDPattern 校验 appid 的合法格式。appid 直接拼进缓存/锁键
-// （wxc:authz:token:<appid> 与 wxc:lock:authz:token:<appid>）并作为
+// （wxcp:authz:token:<appid> 与 wxcp:lock:authz:token:<appid>）并作为
 // authorizer.TokenService.refresherFor 内部 map 的 key：不校验会让任意笔误
 // 在该 map 里永久占位（无淘汰机制），也可能靠特殊字符撞破缓存/锁键的命名空间隔离。
 // 微信 appid 本身就是字母数字组合，这里放宽到下划线/短横线留余量。
@@ -317,8 +317,8 @@ func (a *API) code2Session(c *gin.Context) {
 	})
 }
 
-// wechatFailureMsg 把微信 APIError 的 errcode/errmsg 转成 Java 侧能看到的 msg——
-// 这是 Java 运维定位"哪种微信故障"的唯一信号（设计 §10：1003 的 msg 须带微信
+// wechatFailureMsg 把微信 APIError 的 errcode/errmsg 转成下游能看到的 msg——
+// 这是下游运维定位"哪种微信故障"的唯一信号（设计 §10：1003 的 msg 须带微信
 // errcode/errmsg）。wxopen.APIError.Error() 只含 errcode+errmsg，不含任何凭据，
 // 可安全外传；非 APIError（如网络错误、内部 wrap 出来的错误）原文可能带内部细节
 // 甚至凭据（C1 修复前的教训），一律回退到固定文案，不把内部错误原文外传。

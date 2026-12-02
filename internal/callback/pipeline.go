@@ -36,7 +36,7 @@ const idempotencyTTL = 5 * time.Minute
 
 // idempotencyKeyPrefix 是 Redis 幂等键的前缀。失败路径要按同一规则删键，
 // 拼串散在两处早晚会差一个字符，那种 bug 表现成「重推白烧一次」，极难发现。
-const idempotencyKeyPrefix = "wxc:cbidem:"
+const idempotencyKeyPrefix = "wxcp:cbidem:"
 
 // persistTimeout 是落库与状态更新的超时上限，见 persistCtx。
 const persistTimeout = 2 * time.Second

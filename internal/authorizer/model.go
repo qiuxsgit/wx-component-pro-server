@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ErrNotFound 表示该授权方尚无记录（未授权，或存量未导入）。
+// ErrNotFound 表示该授权方尚无记录（未授权）。
 var ErrNotFound = errors.New("authorizer: not found")
 
 // Token 是一个授权方的令牌记录。

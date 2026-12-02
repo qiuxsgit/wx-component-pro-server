@@ -105,8 +105,8 @@ func (f *fakeAlwaysLockedCache) SetNX(context.Context, string, string, time.Dura
 func newRefresher(t *testing.T, fetch token.Fetcher, store token.Store, now func() time.Time) *token.Refresher {
 	t.Helper()
 	return newRefresherWithConfig(t, cache.NewLocal(), token.Config{
-		CacheKey: "wxc:test:token",
-		LockKey:  "wxc:test:lock",
+		CacheKey: "wxcp:test:token",
+		LockKey:  "wxcp:test:lock",
 		Early:    10 * time.Minute,
 		LockTTL:  30 * time.Second,
 	}, fetch, store, now)
@@ -115,8 +115,8 @@ func newRefresher(t *testing.T, fetch token.Fetcher, store token.Store, now func
 func newRefresherWithCache(t *testing.T, mc cache.Cache, fetch token.Fetcher, store token.Store, now func() time.Time) *token.Refresher {
 	t.Helper()
 	return newRefresherWithConfig(t, mc, token.Config{
-		CacheKey: "wxc:test:token",
-		LockKey:  "wxc:test:lock",
+		CacheKey: "wxcp:test:token",
+		LockKey:  "wxcp:test:lock",
 		Early:    10 * time.Minute,
 		LockTTL:  30 * time.Second,
 	}, fetch, store, now)
@@ -597,8 +597,8 @@ func TestRefreshAsyncContextHasDeadline(t *testing.T) {
 	}
 	store := &fakeStore{}
 	r := newRefresherWithConfig(t, cache.NewLocal(), token.Config{
-		CacheKey: "wxc:test:token",
-		LockKey:  "wxc:test:lock",
+		CacheKey: "wxcp:test:token",
+		LockKey:  "wxcp:test:lock",
 		Early:    10 * time.Minute,
 		LockTTL:  lockTTL,
 	}, fetch, store, clock)
@@ -637,8 +637,8 @@ func TestValueTimesOutWaitingForOtherInstance(t *testing.T) {
 	// 用较短的 LockTTL 让等待预算派生得小，测试能快速跑完（见 Config.LockTTL 文档：
 	// 等待预算由 LockTTL 派生，取 min(LockTTL, 5s)）。
 	r := newRefresherWithConfig(t, mc, token.Config{
-		CacheKey: "wxc:test:token",
-		LockKey:  "wxc:test:lock",
+		CacheKey: "wxcp:test:token",
+		LockKey:  "wxcp:test:lock",
 		Early:    10 * time.Minute,
 		LockTTL:  300 * time.Millisecond,
 	}, fetch, store, func() time.Time { return base })

@@ -90,7 +90,7 @@ type stubExec struct {
 }
 
 // stubDB 既是 driver.Connector 又是本用例的断言载体。
-// profileRows 为空表示「该 appid 在 authorizer 表里没有行」——正是存量迁移后的真实状态。
+// profileRows 为空表示「该 appid 在 authorizer 表里没有行」——即授权落库时账号信息那一步失败过。
 // appIDRows 供 ListAppIDs / ListAppIDsWithRefreshToken 这类不带参数的单列 appid 查询使用，
 // 与带一个 appid 参数的 GetProfile 查询按参数个数区分（见 QueryContext）。
 type stubDB struct {
@@ -168,7 +168,7 @@ const (
 	argUnauthorizedAt = 14
 )
 
-// [重要] 这是 I2 的回归用例。存量账号只有 authorizer_token 行、没有 authorizer 行；
+// [重要] 这是 I2 的回归用例。账号信息落库失败的授权方只有 authorizer_token 行、没有 authorizer 行；
 // 取消授权事件到达时若 SetAuthStatus 报 ErrNotFound，管线会把事件标成 failed，
 // 而 /wx 对微信恒返 success（不重推）、幂等键还会拦掉重推——「已取消」这个事实
 // 将永远无处存放。所以必须补建一条只有状态的最小行。
@@ -266,8 +266,8 @@ func TestSetAuthStatusUpdatesWhenProfileExists(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // I2 事故的判据回归：sync-authorizers 曾经把 ListAppIDs（查 authorizer 账号信息表）
-// 当成「本地认不认这个授权方」的判据。存量迁移 import-legacy 只写 authorizer_token，
-// 按规定顺序上线后 authorizer 表 0 行——对账把全部存量商户误判成「需要重新授权」，
+// 当成「本地认不认这个授权方」的判据。授权落库时账号信息失败只记 Warn，
+// 于是 authorizer 表可能比凭据表少——对账会把这些商户误判成「需要重新授权」，
 // 而 refresh_token 不可再生（微信不提供查询接口），这正是全项目要避免的唯一结局。
 // 修复后 sync-authorizers 改用 ListAppIDsWithRefreshToken（查 authorizer_token 凭据表）。
 // 下面三个用例钉死这两个方法各自读哪张表、带什么过滤，防止「两个 List 方法看着

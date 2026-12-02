@@ -100,7 +100,7 @@ func (r *Repository) ClearAccessToken(ctx context.Context, appID string) error {
 }
 
 // SaveRefreshToken 只更新 refresh_token，不动 access_token。
-// 存量导入与授权回调都走这里——refresh_token 是长期凭据，误清就要商户重新授权。
+// 授权回调与令牌刷新都走这里——refresh_token 是长期凭据，误清就要商户重新授权。
 //
 // 不走「先查全部字段、拼一个只填了 RefreshToken 的空壳 Token、再整条 UPDATE」这种写法：
 // 两次查询之间若有并发写者插入了带真实 access_token 的行，第二次查询会命中「已存在」，
@@ -304,8 +304,7 @@ func newAuthStatusWrite(status int8, at time.Time) (authStatusWrite, bool) {
 // 取消授权时写 unauthorized_at，重新授权时写 authorized_at——两个时间各自独立，互不清空。
 //
 // [重要] 账号信息行不存在时**补建一条只有状态的最小行**，不返回 ErrNotFound。
-// 存量迁移（admin-cli import-legacy）虽然现在也导账号信息，但仍可能缺行——老库
-// wx_authorizer_info 里没有该账号、或凭据是更早版本的导入留下的；
+// 账号信息行可能缺失（授权落库时账号信息那一步失败只记 Warn，不中断）；
 // 若这里报错，取消授权事件会被管线标成 failed，而回调对微信恒返 success（微信不重推）、
 // 幂等键又会拦掉重推——「该商户已取消」这个事实将永远无处存放，令牌服务还会继续拿失效的
 // refresh_token 每 2 小时打一次微信。宁可先落状态，账号信息等 updateauthorized 或对账补拉。
@@ -375,8 +374,6 @@ func (r *Repository) insertStatusOnlyProfile(ctx context.Context, appID string, 
 // 凭据不可再生。拿本表当判据，遇到「有凭据但缺账号信息」就会误报成「需要商户重新授权」,
 // 而那是本项目最不该发的指令。
 //
-// 迁移期尤其如此：admin-cli import-legacy 现在两张表都导，但老库 wx_authorizer_info
-// 里没有的账号、或更早版本只导过凭据的账号，都会让本表比凭据表少。
 // 本方法的唯一用途是找出「有凭据但缺账号信息」的账号——那类只需后续补拉，不影响凭据。
 //
 // 不加 ORDER BY：本项目主键由 Redis 取号，不保证单调，用 id 表达顺序是错的

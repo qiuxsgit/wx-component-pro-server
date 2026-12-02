@@ -22,7 +22,7 @@ func auditItem(id int64, caller string, code int) *tokenaudit.Item {
 			Caller:      caller,
 			CallerKind:  tokenaudit.CallerDownstream,
 			ClientIP:    "10.0.0.7",
-			UserAgent:   "Java/17.0.1",
+			UserAgent:   "okhttp/4.12.0",
 			TokenKind:   tokenaudit.TokenAuthorizer,
 			TargetAppID: "wx1234567890abcdef",
 			Action:      tokenaudit.ActionIssue,
@@ -35,7 +35,7 @@ func auditItem(id int64, caller string, code int) *tokenaudit.Item {
 
 // id 必须以字符串出现：BIGINT 超出 JS 安全整数范围，出成数字前端会静默截断。
 func TestTokenAuditListReturnsIDAsString(t *testing.T) {
-	audit := &fakeTokenAudit{items: []*tokenaudit.Item{auditItem(9007199254740993, "fast-wx-cms", 0)}}
+	audit := &fakeTokenAudit{items: []*tokenaudit.Item{auditItem(9007199254740993, "order-service", 0)}}
 	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true, tokenAudit: audit})
 
 	w := doAuthed(r, http.MethodGet, tokenAuditPath, "")
@@ -90,14 +90,14 @@ func TestTokenAuditListPassesFiltersThrough(t *testing.T) {
 	audit := &fakeTokenAudit{}
 	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true, tokenAudit: audit})
 
-	path := tokenAuditPath + "?caller=fast-wx-cms&target_appid=wx1234567890abcdef" +
+	path := tokenAuditPath + "?caller=order-service&target_appid=wx1234567890abcdef" +
 		"&token_kind=2&action=1&result=failed"
 	if e := decode(t, doAuthed(r, http.MethodGet, path, "")); e.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200", e.Code)
 	}
 
 	f := audit.lastFilter
-	if f.Caller != "fast-wx-cms" {
+	if f.Caller != "order-service" {
 		t.Fatalf("caller 未传下去，实际 %q", f.Caller)
 	}
 	if f.TargetAppID != "wx1234567890abcdef" {

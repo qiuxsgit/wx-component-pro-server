@@ -13,7 +13,7 @@ import (
 
 // ComponentTokenProvider 提供服务商令牌，并能在微信判定令牌失效时作废缓存。
 //
-// Invalidate 是必需能力而非可选项：迁移窗口期 Java 老服务仍可能调 api_component_token，
+// Invalidate 是必需能力而非可选项：任何持有同一 appsecret 的系统都可能调 api_component_token，
 // 微信一换发新 component_access_token，本服务缓存里那个立刻作废，而 TTL 未到、
 // 本服务感知不到，最长可持续约 2 小时（多实例误配 MC_TYPE=local 同理）。
 // 这段窗口里到达的 authorized 事件换不到 refresh_token 就是永久丢失。
@@ -56,8 +56,8 @@ func NewService(wx WxClient, comp ComponentTokenProvider, store AuthorizerStore,
 // callWithComponentToken 取服务商令牌执行一次微信调用；微信判定令牌失效
 // （40001/42001/40014）时作废缓存、重取令牌、**只重试一次**。
 //
-// 为什么必须有：本服务不是 component_access_token 的唯一持有者——迁移窗口期 Java 老服务
-// 也会调 api_component_token，微信换发后本地缓存里的那个立刻作废，而 TTL 未到、
+// 为什么必须有：本服务未必是 component_access_token 的唯一持有者——其它持有同一 appsecret 的系统
+// 也可能调 api_component_token，微信换发后本地缓存里的那个立刻作废，而 TTL 未到、
 // 提前刷新窗口未进，本服务会拿着死 token 打微信最长约 2 小时。这段窗口里到达的
 // authorized 事件一旦 QueryAuth 返 40001，该次授权的 refresh_token 就永久拿不到：
 // 微信不重推、幂等键也会拦掉重推，凭据不可再生。
@@ -197,8 +197,8 @@ func (s *Service) CompleteAuthorization(ctx context.Context, authCode string) (s
 // RefreshProfile 用已有授权关系把一个授权方的账号信息拉成最新并落库。
 //
 // 与 CompleteAuthorization 的区别在于**不需要 auth_code**：api_get_authorizer_info
-// 只要服务商令牌 + 授权方 appid。所以它是存量账号唯一的补齐路径——存量迁移只导得到
-// 凭据（refresh_token 不可再生，必须从老库拿），账号信息与权限集则要从微信重新拉。
+// 只要服务商令牌 + 授权方 appid。所以它是缺账号信息的授权方唯一的补齐路径——凭据（refresh_token）不可再生、
+// 只能靠授权拿到，账号信息与权限集则随时可以从微信重新拉。
 //
 // 权限集也在这里补：func_info 挂在响应里平级的 authorization_info 上，
 // 见 wxopen.GetAuthorizerInfo 的说明。

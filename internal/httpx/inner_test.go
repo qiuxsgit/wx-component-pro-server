@@ -9,7 +9,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 )
 
-// /inner 是 Java 侧已在调用的历史契约：成功 code=0，失败 code!=0 且 msg 进异常信息。
+// /inner 是下游业务服务的既定契约：成功 code=0，失败 code!=0 且 msg 进错误信息。
 // 与标准信封的 code:200 刻意不同，不要统一。
 func TestInnerEnvelope(t *testing.T) {
 	cases := []struct {

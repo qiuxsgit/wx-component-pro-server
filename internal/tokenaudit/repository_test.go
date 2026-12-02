@@ -37,7 +37,7 @@ func TestBuildFilterPlaceholderCountMatchesArgs(t *testing.T) {
 		name string
 		f    ListFilter
 	}{
-		{"只筛 caller", ListFilter{Caller: "fast-wx-cms"}},
+		{"只筛 caller", ListFilter{Caller: "order-service"}},
 		{"只筛 appid", ListFilter{TargetAppID: "wxabc"}},
 		{"只筛令牌类型", ListFilter{TokenKind: &kind}},
 		{"只筛动作", ListFilter{Action: &act}},
@@ -45,7 +45,7 @@ func TestBuildFilterPlaceholderCountMatchesArgs(t *testing.T) {
 		{"只筛起点", ListFilter{Start: start}},
 		{"只筛终点", ListFilter{End: end}},
 		{"全维度", ListFilter{
-			Caller: "fast-wx-cms", TargetAppID: "wxabc",
+			Caller: "order-service", TargetAppID: "wxabc",
 			TokenKind: &kind, Action: &act, OnlyFailed: &failed,
 			Start: start, End: end,
 		}},
@@ -145,7 +145,7 @@ func TestTruncateCutsByRuneNotByte(t *testing.T) {
 
 // 未超长的字符串必须原样返回，不该有任何改动。
 func TestTruncateLeavesShortStringsAlone(t *testing.T) {
-	if got := truncate("fast-wx-cms", maxCaller); got != "fast-wx-cms" {
+	if got := truncate("order-service", maxCaller); got != "order-service" {
 		t.Fatalf("未超长应原样返回，实际 %q", got)
 	}
 }

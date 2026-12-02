@@ -21,8 +21,8 @@ import (
 
 // Cookie 名与存活时间。
 const (
-	CookieAdmin = "wxc_admin_session"
-	CookieSetup = "wxc_setup_session"
+	CookieAdmin = "wxcp_admin_session"
+	CookieSetup = "wxcp_setup_session"
 
 	TTLAdmin = 7 * 24 * time.Hour
 	TTLSetup = 15 * time.Minute

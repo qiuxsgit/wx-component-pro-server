@@ -60,7 +60,7 @@ func TestOfficialAccountRejected(t *testing.T) {
 	mustErrIs(t, err, mpdev.ErrNotMiniProgram)
 }
 
-// 账号信息还没拉过（存量导入只写令牌表）不等于"不是小程序"，不能据此拦下。
+// 账号信息还没拉过（授权落库时账号信息那一步可能失败过）不等于"不是小程序"，不能据此拦下。
 func TestMissingProfileDoesNotBlock(t *testing.T) {
 	wx := &fakeWx{}
 	svc := mpdev.NewService(mpdev.Deps{

@@ -27,7 +27,7 @@ const (
 	InnerMsgKey  = "inner_msg"
 )
 
-// innerEnvelope 是 Java 侧 WxcUtils 已在解析的历史契约，字段名与顺序不可改。
+// innerEnvelope 是下游业务服务解析的既定契约，字段名与顺序不可改。
 type innerEnvelope struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
@@ -40,7 +40,7 @@ func InnerOK(c *gin.Context, data any) {
 	c.JSON(http.StatusOK, innerEnvelope{Code: InnerCodeOK, Msg: "", Data: data})
 }
 
-// InnerFail 写 /inner 失败响应。调用方（Java）见 code != 0 即抛异常，msg 进错误信息。
+// InnerFail 写 /inner 失败响应。调用方见 code != 0 即按失败处理，msg 进错误信息。
 func InnerFail(c *gin.Context, code int, msg string) {
 	c.Set(InnerCodeKey, code)
 	c.Set(InnerMsgKey, msg)
