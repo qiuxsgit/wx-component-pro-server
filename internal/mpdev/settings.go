@@ -1,0 +1,125 @@
+package mpdev
+
+import (
+	"context"
+	"fmt"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+// 合法的域名修改动作。
+const (
+	DomainActionAdd    = "add"
+	DomainActionDelete = "delete"
+	DomainActionSet    = "set"
+	DomainActionGet    = "get"
+)
+
+// ValidDomainAction 判断动作是否合法。非法动作要在打微信之前挡掉——
+// 微信对未知 action 的报错含糊，看不出是哪一步错了。
+func ValidDomainAction(a string) bool {
+	switch a {
+	case DomainActionAdd, DomainActionDelete, DomainActionSet, DomainActionGet:
+		return true
+	default:
+		return false
+	}
+}
+
+// Domains 取「已配置」与「已生效」两份服务器域名。
+//
+// 两者不一致是正常状态：改了域名但还没发布新版时就会不同。只显示一份会
+// 让人以为改动没生效，进而重复提交。
+func (s *Service) Domains(ctx context.Context, appID string) (*DomainSettings, error) {
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+
+	configured, err := s.d.Wx.ModifyDomain(ctx, token, DomainActionGet, wxopen.Domains{})
+	if err != nil {
+		return nil, fmt.Errorf("mpdev.Domains 取已配置域名: %w", err)
+	}
+
+	out := &DomainSettings{Configured: configured}
+
+	// 没发布过代码时这个接口会回 errcode，不该让整页失败。
+	effective, err := s.d.Wx.GetEffectiveDomain(ctx, token)
+	switch {
+	case err == nil:
+		out.Effective = effective
+	case isAPIError(err):
+		s.d.Logger.Info("mpdev: 无生效域名（多半是还没发布过代码）", "appid", appID, "err", err)
+	default:
+		return nil, fmt.Errorf("mpdev.Domains 取生效域名: %w", err)
+	}
+	return out, nil
+}
+
+// SetDomains 修改服务器域名，返回修改后的全量配置。
+func (s *Service) SetDomains(
+	ctx context.Context, appID, action string, d wxopen.Domains,
+) (*wxopen.Domains, error) {
+	if !ValidDomainAction(action) {
+		return nil, fmt.Errorf("mpdev.SetDomains: 非法 action %q", action)
+	}
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+
+	out, err := s.d.Wx.ModifyDomain(ctx, token, action, d)
+	if err != nil {
+		return nil, fmt.Errorf("mpdev.SetDomains 调微信: %w", err)
+	}
+	s.d.Logger.Info("mpdev: 已修改服务器域名", "appid", appID, "action", action)
+	return out, nil
+}
+
+// Privacy 取隐私协议配置。
+func (s *Service) Privacy(ctx context.Context, appID string) (*wxopen.PrivacySetting, error) {
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("mpdev.Privacy 调微信: %w", err)
+	}
+	return ps, nil
+}
+
+// SetPrivacy 写隐私协议配置。
+//
+// [重要] 微信的 setprivacysetting 是**全量覆盖**：setting_list 漏传等于删除。
+// 所以本方法先读一次当前配置，调用方没传 items 时用现有的补上 ——
+// 让"只想改个联系邮箱"这种最常见的操作不至于把整份隐私类型说明清空。
+func (s *Service) SetPrivacy(
+	ctx context.Context, appID string, owner wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem,
+) (*wxopen.PrivacySetting, error) {
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+
+	if items == nil {
+		cur, err := s.d.Wx.GetPrivacySetting(ctx, token)
+		if err != nil {
+			return nil, fmt.Errorf("mpdev.SetPrivacy 读当前配置: %w", err)
+		}
+		items = cur.SettingList
+	}
+
+	if err := s.d.Wx.SetPrivacySetting(ctx, token, owner, items); err != nil {
+		return nil, fmt.Errorf("mpdev.SetPrivacy 调微信: %w", err)
+	}
+	s.d.Logger.Info("mpdev: 已更新隐私协议配置", "appid", appID)
+
+	// 回读一次再返回：微信会补齐 privacy_label 之类的派生字段，
+	// 直接把入参回显会让界面显示的与微信侧存的不一致。
+	ps, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("mpdev.SetPrivacy 回读: %w", err)
+	}
+	return ps, nil
+}

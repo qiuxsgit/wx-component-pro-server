@@ -1,0 +1,524 @@
+package adminapi
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+// registerMP 挂代小程序开发的端点。全部在 /authorizers/:appid 下 ——
+// 它们都是"代某个授权方做事"，与平台区的模板库（服务商级）不是一回事。
+func (a *API) registerMP(g *gin.RouterGroup) {
+	mp := g.Group("/authorizers/:appid")
+	mp.GET("/slots", a.mpSlots)
+	mp.GET("/versions", a.mpVersions)
+	mp.GET("/audits", a.mpAudits)
+	mp.POST("/commit", a.mpCommit)
+	mp.GET("/qrcode", a.mpQRCode)
+	mp.POST("/audit", a.mpSubmitAudit)
+	mp.DELETE("/audit", a.mpWithdrawAudit)
+	mp.POST("/release", a.mpRelease)
+	mp.GET("/history-versions", a.mpHistoryVersions)
+	mp.POST("/revert", a.mpRevert)
+	mp.GET("/domain", a.mpGetDomain)
+	mp.POST("/domain", a.mpSetDomain)
+	mp.GET("/privacy", a.mpGetPrivacy)
+	mp.POST("/privacy", a.mpSetPrivacy)
+	mp.POST("/sync", a.mpSync)
+}
+
+// mpFail 把业务错误映射成信封码。
+//
+// [重要] 微信上游错误原文不外传（设计 §12）：只有 *wxopen.APIError（仅含
+// errcode + errmsg，不含凭据）才回传给前端；其它错误只记服务端日志，对外给通用文案。
+// 这条约束与 /inner 的既有做法一致，不要在这里放宽。
+func (a *API) mpFail(c *gin.Context, err error) {
+	var apiErr *wxopen.APIError
+	switch {
+	case errors.Is(err, mpdev.ErrNotMiniProgram):
+		// 公众号访问小程序端点：400 而不是静默返回空（设计 §10）。
+		httpx.ErrorL(c, http.StatusBadRequest, "该授权方不是小程序，没有代小程序开发能力")
+	case errors.Is(err, mpdev.ErrNoTrialVersion):
+		httpx.ErrorL(c, http.StatusConflict, "尚未上传过代码，没有可提审的体验版")
+	case errors.Is(err, mpdev.ErrAuditInProgress):
+		httpx.ErrorL(c, http.StatusConflict, "已有进行中的审核，请先等待结果或撤回")
+	case errors.Is(err, mpdev.ErrNoAuditing):
+		httpx.ErrorL(c, http.StatusConflict, "当前没有进行中的审核")
+	case errors.Is(err, mpdev.ErrNoApprovedVersion):
+		httpx.ErrorL(c, http.StatusConflict, "没有审核通过待发布的版本")
+	case errors.Is(err, bootstrap.ErrNotInitialized):
+		httpx.ErrorL(c, http.StatusForbidden, "系统尚未初始化，请先完成初始化")
+	case errors.As(err, &apiErr):
+		// 微信明确回答了，只是答案是否定的。把 errcode 带出去 ——
+		// 没有它，"提审失败"这四个字在微信侧几十种拒绝理由面前毫无用处。
+		httpx.ErrorL(c, http.StatusBadRequest,
+			"微信接口返回错误："+strconv.Itoa(apiErr.ErrCode)+" "+apiErr.ErrMsg)
+	default:
+		httpx.Fail(c, http.StatusInternalServerError, "操作失败", err)
+	}
+}
+
+// mpService 取服务并做 appid 校验，两件事一起做省得每个 handler 抄一遍。
+func (a *API) mpService(c *gin.Context) (MPDevService, string, bool) {
+	appID, ok := appIDParam(c)
+	if !ok {
+		return nil, "", false
+	}
+	svc, err := a.d.Registry.MPDev(c.Request.Context())
+	if err != nil {
+		a.mpFail(c, err)
+		return nil, "", false
+	}
+	return svc, appID, true
+}
+
+// versionJSON 逐字段显式构造版本行的出参。
+//
+// [重要] 不直接序列化 *mpversion.Version：将来给它加字段时，直接序列化会
+// 静默把新字段带出去。id 类字段一律以字符串出参 —— BIGINT 超出 JS 安全整数范围。
+func versionJSON(v *mpversion.Version) gin.H {
+	if v == nil {
+		return nil
+	}
+	return gin.H{
+		"id":               strconv.FormatInt(v.ID, 10),
+		"authorizer_appid": v.AuthorizerAppID,
+		"template_id":      strconv.FormatInt(v.TemplateID, 10),
+		"user_version":     v.UserVersion,
+		"user_desc":        v.UserDesc,
+		"ext_json":         v.ExtJSON,
+		"stage":            v.Stage,
+		"audit_id":         strconv.FormatInt(v.AuditID, 10),
+		"audit_reason":     v.AuditReason,
+		"audit_screenshot": v.AuditScreenshot,
+		"note":             v.Note,
+		"committed_at":     v.CommittedAt,
+		"audited_at":       v.AuditedAt,
+		"released_at":      v.ReleasedAt,
+		"created_at":       v.CreatedAt,
+		"updated_at":       v.UpdatedAt,
+	}
+}
+
+func (a *API) mpSlots(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	slots, err := svc.Slots(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	// 三个槽位是并行的，任一为 null 表示该格为空 —— 前端据此决定哪些操作可用。
+	httpx.OK(c, gin.H{
+		"trial":    versionJSON(slots.Trial),
+		"auditing": versionJSON(slots.Auditing),
+		"released": versionJSON(slots.Released),
+		"approved": versionJSON(slots.Approved),
+	})
+}
+
+// listVersions 是 /versions 与 /audits 的共同实现，只差 onlyAudited。
+func (a *API) listVersions(c *gin.Context, onlyAudited bool) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	limit := clampInt(c.Query("limit"), defaultPageSize, 1, maxPageSize)
+	offset := clampInt(c.Query("offset"), 0, 0, 1<<20)
+
+	items, total, err := svc.ListVersions(c.Request.Context(), appID, onlyAudited, limit, offset)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	out := make([]gin.H, 0, len(items))
+	for _, v := range items {
+		out = append(out, versionJSON(v))
+	}
+	httpx.OK(c, gin.H{"items": out, "total": total, "limit": limit, "offset": offset})
+}
+
+func (a *API) mpVersions(c *gin.Context) { a.listVersions(c, false) }
+
+// mpAudits 只列提审过的行 —— 「审核记录」页要的就是这一份。
+func (a *API) mpAudits(c *gin.Context) { a.listVersions(c, true) }
+
+func (a *API) mpCommit(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		// template_id 以字符串收发：与本组其它 id 保持一致，避免前端 Number 溢出。
+		TemplateID  string `json:"template_id"`
+		UserVersion string `json:"user_version"`
+		UserDesc    string `json:"user_desc"`
+		ExtJSON     string `json:"ext_json"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	templateID, err := strconv.ParseInt(req.TemplateID, 10, 64)
+	if err != nil || templateID <= 0 {
+		httpx.ErrorL(c, http.StatusBadRequest, "template_id 必填且须为正整数")
+		return
+	}
+	if req.UserVersion == "" {
+		httpx.ErrorL(c, http.StatusBadRequest, "user_version 必填")
+		return
+	}
+
+	v, err := svc.Commit(c.Request.Context(), appID, mpdev.CommitInput{
+		TemplateID:  templateID,
+		UserVersion: req.UserVersion,
+		UserDesc:    req.UserDesc,
+		ExtJSON:     req.ExtJSON,
+	})
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 上传体验版",
+		"operator", adminsession.Subject(c), "appid", appID, "user_version", req.UserVersion)
+	httpx.OK(c, versionJSON(v))
+}
+
+// mpQRCode 返回体验版二维码的图片二进制。
+//
+// [重要] 这是本组**唯一**不套信封的成功响应（设计 §10 的 📡）。失败时仍走标准
+// 信封（HTTP 恒 200 + JSON），前端据 Content-Type 分辨：不这么做的话，
+// 一次失败在 <img> 里只会表现为一张破图，什么线索都没有。
+func (a *API) mpQRCode(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	body, contentType, err := svc.QRCode(c.Request.Context(), appID, c.Query("path"))
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+	c.Data(http.StatusOK, contentType, body)
+}
+
+func (a *API) mpSubmitAudit(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		VersionDesc  string `json:"version_desc"`
+		FeedbackInfo string `json:"feedback_info"`
+		// ItemList 透传给微信：类目覆盖的结构微信改过多次，在本层复刻只会成为负担。
+		// 留空是正常用法 —— 微信按小程序自己配置的服务类目处理。
+		ItemList []map[string]any `json:"item_list"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+
+	in := mpdev.AuditInput{VersionDesc: req.VersionDesc, FeedbackInfo: req.FeedbackInfo}
+	if len(req.ItemList) > 0 {
+		in.ItemList = req.ItemList
+	}
+
+	v, err := svc.SubmitAudit(c.Request.Context(), appID, in)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 提交审核",
+		"operator", adminsession.Subject(c), "appid", appID, "audit_id", v.AuditID)
+	httpx.OK(c, versionJSON(v))
+}
+
+func (a *API) mpWithdrawAudit(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	v, err := svc.WithdrawAudit(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 撤回审核", "operator", adminsession.Subject(c), "appid", appID)
+	httpx.OK(c, versionJSON(v))
+}
+
+func (a *API) mpRelease(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	v, err := svc.Release(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 发布线上版",
+		"operator", adminsession.Subject(c), "appid", appID, "user_version", v.UserVersion)
+	httpx.OK(c, versionJSON(v))
+}
+
+func (a *API) mpHistoryVersions(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	vs, err := svc.HistoryVersions(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"items": historyJSON(vs)})
+}
+
+func historyJSON(vs []wxopen.HistoryVersion) []gin.H {
+	out := make([]gin.H, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, gin.H{
+			"user_version": v.UserVersion,
+			"user_desc":    v.UserDesc,
+			"commit_time":  v.CommitTime,
+		})
+	}
+	return out
+}
+
+func (a *API) mpRevert(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		// AppVersion 为空表示回退到上一个版本（微信的默认行为）。
+		AppVersion string `json:"app_version"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+
+	if err := svc.Revert(c.Request.Context(), appID, req.AppVersion); err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 回退线上版",
+		"operator", adminsession.Subject(c), "appid", appID, "app_version", req.AppVersion)
+	httpx.NoData(c)
+}
+
+func (a *API) mpSync(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	res, err := svc.SyncFromWeixin(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+
+	out := gin.H{
+		"audit_applied":    res.AuditApplied,
+		"history_versions": historyJSON(res.HistoryVersions),
+		"audit":            nil,
+	}
+	if res.Audit != nil {
+		out["audit"] = gin.H{
+			"audit_id":     strconv.FormatInt(res.Audit.AuditID, 10),
+			"status":       res.Audit.Status,
+			"reason":       res.Audit.Reason,
+			"screenshot":   res.Audit.ScreenShot,
+			"user_version": res.Audit.UserVersion,
+		}
+	}
+	a.d.Logger.Info("adminapi: 与微信校准",
+		"operator", adminsession.Subject(c), "appid", appID, "audit_applied", res.AuditApplied)
+	httpx.OK(c, out)
+}
+
+func domainsJSON(d *wxopen.Domains) gin.H {
+	if d == nil {
+		return nil
+	}
+	// 显式初始化为空切片：nil 会序列化成 null，前端得多写四处判空。
+	norm := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	return gin.H{
+		"requestdomain":   norm(d.RequestDomain),
+		"wsrequestdomain": norm(d.WsRequestDomain),
+		"uploaddomain":    norm(d.UploadDomain),
+		"downloaddomain":  norm(d.DownloadDomain),
+	}
+}
+
+func (a *API) mpGetDomain(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	d, err := svc.Domains(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	// configured 与 effective 不一致是正常状态（改了域名但还没发布新版）。
+	httpx.OK(c, gin.H{"configured": domainsJSON(d.Configured), "effective": domainsJSON(d.Effective)})
+}
+
+func (a *API) mpSetDomain(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Action          string   `json:"action"`
+		RequestDomain   []string `json:"requestdomain"`
+		WsRequestDomain []string `json:"wsrequestdomain"`
+		UploadDomain    []string `json:"uploaddomain"`
+		DownloadDomain  []string `json:"downloaddomain"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	if !mpdev.ValidDomainAction(req.Action) {
+		httpx.ErrorL(c, http.StatusBadRequest, "action 须为 add/delete/set/get")
+		return
+	}
+
+	out, err := svc.SetDomains(c.Request.Context(), appID, req.Action, wxopen.Domains{
+		RequestDomain:   req.RequestDomain,
+		WsRequestDomain: req.WsRequestDomain,
+		UploadDomain:    req.UploadDomain,
+		DownloadDomain:  req.DownloadDomain,
+	})
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 修改服务器域名",
+		"operator", adminsession.Subject(c), "appid", appID, "action", req.Action)
+	httpx.OK(c, domainsJSON(out))
+}
+
+func privacyJSON(p *wxopen.PrivacySetting) gin.H {
+	items := make([]gin.H, 0, len(p.SettingList))
+	for _, it := range p.SettingList {
+		items = append(items, gin.H{
+			"privacy_key":   it.PrivacyKey,
+			"privacy_text":  it.PrivacyText,
+			"privacy_label": it.PrivacyLabel,
+		})
+	}
+	list := p.PrivacyList
+	if list == nil {
+		list = []string{}
+	}
+	return gin.H{
+		"code_exist":   p.CodeExist,
+		"privacy_list": list,
+		"setting_list": items,
+		"update_time":  p.UpdateTime,
+		"owner_setting": gin.H{
+			"contact_email":          p.OwnerSetting.ContactEmail,
+			"contact_phone":          p.OwnerSetting.ContactPhone,
+			"contact_qq":             p.OwnerSetting.ContactQQ,
+			"contact_weixin":         p.OwnerSetting.ContactWeixin,
+			"ext_file_media_id":      p.OwnerSetting.ExtFileMediaID,
+			"notice_method":          p.OwnerSetting.NoticeMethod,
+			"store_expire_timestamp": p.OwnerSetting.StoreExpireTimestamp,
+		},
+	}
+}
+
+func (a *API) mpGetPrivacy(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	p, err := svc.Privacy(c.Request.Context(), appID)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	httpx.OK(c, privacyJSON(p))
+}
+
+func (a *API) mpSetPrivacy(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		OwnerSetting struct {
+			ContactEmail   string `json:"contact_email"`
+			ContactPhone   string `json:"contact_phone"`
+			ContactQQ      string `json:"contact_qq"`
+			ContactWeixin  string `json:"contact_weixin"`
+			ExtFileMediaID string `json:"ext_file_media_id"`
+			NoticeMethod   string `json:"notice_method"`
+			StoreExpire    string `json:"store_expire_timestamp"`
+		} `json:"owner_setting"`
+		// SettingList 为 null 表示"不动隐私类型说明"，service 会用当前配置补齐 ——
+		// 微信那个接口是全量覆盖，漏传等于删除。
+		SettingList []struct {
+			PrivacyKey  string `json:"privacy_key"`
+			PrivacyText string `json:"privacy_text"`
+		} `json:"setting_list"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+
+	var items []wxopen.PrivacySettingItem
+	if req.SettingList != nil {
+		items = make([]wxopen.PrivacySettingItem, 0, len(req.SettingList))
+		for _, it := range req.SettingList {
+			items = append(items, wxopen.PrivacySettingItem{
+				PrivacyKey: it.PrivacyKey, PrivacyText: it.PrivacyText,
+			})
+		}
+	}
+
+	p, err := svc.SetPrivacy(c.Request.Context(), appID, wxopen.PrivacyOwnerSetting{
+		ContactEmail:         req.OwnerSetting.ContactEmail,
+		ContactPhone:         req.OwnerSetting.ContactPhone,
+		ContactQQ:            req.OwnerSetting.ContactQQ,
+		ContactWeixin:        req.OwnerSetting.ContactWeixin,
+		ExtFileMediaID:       req.OwnerSetting.ExtFileMediaID,
+		NoticeMethod:         req.OwnerSetting.NoticeMethod,
+		StoreExpireTimestamp: req.OwnerSetting.StoreExpire,
+	}, items)
+	if err != nil {
+		a.mpFail(c, err)
+		return
+	}
+	a.d.Logger.Info("adminapi: 更新隐私协议", "operator", adminsession.Subject(c), "appid", appID)
+	httpx.OK(c, privacyJSON(p))
+}

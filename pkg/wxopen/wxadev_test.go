@@ -1,0 +1,259 @@
+package wxopen_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+// capture 记录一次请求的路径、query 与请求体，供断言协议细节用。
+type capture struct {
+	path  string
+	query map[string][]string
+	body  map[string]any
+}
+
+func serve(t *testing.T, resp string, got *capture) *wxopen.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.path = r.URL.Path
+		got.query = r.URL.Query()
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &got.body)
+		}
+		_, _ = w.Write([]byte(resp))
+	}))
+	t.Cleanup(srv.Close)
+	return wxopen.NewClient(wxopen.WithBaseURL(srv.URL))
+}
+
+// [重要] 模板库那族用 component_access_token，但查询键名是 access_token。
+// 键名传错的表现是 41001/40001，很容易被误判成令牌过期。
+func TestTemplateAPIsUseAccessTokenQueryKey(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"template_list":[{"template_id":7,"user_version":"1.0"}]}`, &got)
+
+	list, err := c.GetTemplateList(context.Background(), "comp-token", 0)
+	if err != nil {
+		t.Fatalf("GetTemplateList() error = %v", err)
+	}
+	if got.path != "/wxa/gettemplatelist" {
+		t.Errorf("path = %s", got.path)
+	}
+	if got.query["access_token"][0] != "comp-token" {
+		t.Errorf("query = %v，凭据必须挂在 access_token 键上", got.query)
+	}
+	if len(list) != 1 || list[0].TemplateID != 7 {
+		t.Errorf("list = %+v", list)
+	}
+}
+
+// template_id 必须以字符串发送 —— 微信文档给的就是字符串形态。
+func TestDeleteTemplateSendsStringID(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0}`, &got)
+
+	if err := c.DeleteTemplate(context.Background(), "comp-token", 12345); err != nil {
+		t.Fatalf("DeleteTemplate() error = %v", err)
+	}
+	if _, ok := got.body["template_id"].(string); !ok {
+		t.Fatalf("template_id 类型 = %T，want string", got.body["template_id"])
+	}
+	if got.body["template_id"] != "12345" {
+		t.Errorf("template_id = %v", got.body["template_id"])
+	}
+}
+
+func TestCommitSendsFourFields(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0}`, &got)
+
+	err := c.Commit(context.Background(), "auth-token", wxopen.CommitInput{
+		TemplateID: 3, ExtJSON: `{"extAppid":"wx1"}`, UserVersion: "1.2.0", UserDesc: "改了首页",
+	})
+	if err != nil {
+		t.Fatalf("Commit() error = %v", err)
+	}
+	if got.path != "/wxa/commit" || got.query["access_token"][0] != "auth-token" {
+		t.Errorf("path=%s query=%v", got.path, got.query)
+	}
+	// ext_json 是"被再次编码成字符串的 JSON"，不能是对象。
+	if _, ok := got.body["ext_json"].(string); !ok {
+		t.Errorf("ext_json 类型 = %T，want string", got.body["ext_json"])
+	}
+	if got.body["user_version"] != "1.2.0" || got.body["user_desc"] != "改了首页" {
+		t.Errorf("body = %v", got.body)
+	}
+}
+
+func TestSubmitAuditReturnsAuditID(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"auditid":98765432}`, &got)
+
+	id, err := c.SubmitAudit(context.Background(), "auth-token",
+		wxopen.SubmitAuditInput{VersionDesc: "首次提审"})
+	if err != nil {
+		t.Fatalf("SubmitAudit() error = %v", err)
+	}
+	if id != 98765432 {
+		t.Errorf("auditID = %d", id)
+	}
+	// item_list 留空是正常用法，不能变成 "item_list": null 之类的显式空值。
+	if _, present := got.body["item_list"]; present {
+		t.Errorf("item_list 不该出现在请求体里：%v", got.body)
+	}
+}
+
+// get_auditstatus 的响应不带 auditid，本层补回去，否则调用方要自己记。
+func TestGetAuditStatusFillsAuditID(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"status":1,"reason":"类目不符","screenshot":"m1|m2"}`, &got)
+
+	st, err := c.GetAuditStatus(context.Background(), "auth-token", 4242)
+	if err != nil {
+		t.Fatalf("GetAuditStatus() error = %v", err)
+	}
+	if st.AuditID != 4242 {
+		t.Errorf("AuditID = %d, want 4242（响应里没有，须由本层补）", st.AuditID)
+	}
+	if st.Status != wxopen.AuditStatusRejected || st.Reason != "类目不符" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestGetHistoryVersionsUsesActionQuery(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"version_list":[{"user_version":"1.1","commit_time":100}]}`, &got)
+
+	vs, err := c.GetHistoryVersions(context.Background(), "auth-token")
+	if err != nil {
+		t.Fatalf("GetHistoryVersions() error = %v", err)
+	}
+	if got.query["action"][0] != "get_history_version" {
+		t.Errorf("query = %v，缺 action 会变成「执行回退」", got.query)
+	}
+	if len(vs) != 1 || vs[0].UserVersion != "1.1" {
+		t.Errorf("versions = %+v", vs)
+	}
+}
+
+// set 动作要能把某一类域名清空，所以四个字段都不能 omitempty。
+func TestModifyDomainKeepsEmptyLists(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"requestdomain":["https://a.com"]}`, &got)
+
+	_, err := c.ModifyDomain(context.Background(), "auth-token", "set", wxopen.Domains{
+		RequestDomain: []string{"https://a.com"},
+	})
+	if err != nil {
+		t.Fatalf("ModifyDomain() error = %v", err)
+	}
+	if got.body["action"] != "set" {
+		t.Errorf("action = %v", got.body["action"])
+	}
+	for _, key := range []string{"requestdomain", "wsrequestdomain", "uploaddomain", "downloaddomain"} {
+		if _, present := got.body[key]; !present {
+			t.Errorf("%s 缺失 —— set 动作下缺字段会被微信读成「这一类不改」", key)
+		}
+	}
+}
+
+func TestGetQRCodeReturnsBinary(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("path") != "pages/index" {
+			t.Errorf("path 参数 = %q", r.URL.Query().Get("path"))
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	c := wxopen.NewClient(wxopen.WithBaseURL(srv.URL))
+	body, ct, err := c.GetQRCode(context.Background(), "auth-token", "pages/index")
+	if err != nil {
+		t.Fatalf("GetQRCode() error = %v", err)
+	}
+	if string(body) != string(png) || ct != "image/jpeg" {
+		t.Errorf("body=%v ct=%q", body, ct)
+	}
+}
+
+// 失败时微信仍回 JSON（HTTP 200 + errcode）。不探这一层，
+// 前端会拿到一张"内容是错误 JSON 的图片"。
+func TestGetQRCodeDetectsJSONError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":85002,"errmsg":"no template"}`))
+	}))
+	defer srv.Close()
+
+	c := wxopen.NewClient(wxopen.WithBaseURL(srv.URL))
+	_, _, err := c.GetQRCode(context.Background(), "auth-token", "")
+
+	var apiErr *wxopen.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrCode != 85002 {
+		t.Fatalf("err = %v, want APIError 85002", err)
+	}
+}
+
+func TestPrivacySettingRoundTrip(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"code_exist":1,"privacy_list":["UserInfo"],
+		"setting_list":[{"privacy_key":"UserInfo","privacy_text":"用于展示昵称"}],
+		"owner_setting":{"contact_email":"a@b.com"}}`, &got)
+
+	ps, err := c.GetPrivacySetting(context.Background(), "auth-token")
+	if err != nil {
+		t.Fatalf("GetPrivacySetting() error = %v", err)
+	}
+	if got.path != "/cgi-bin/component/getprivacysetting" {
+		t.Errorf("path = %s", got.path)
+	}
+	if got.body["privacy_ver"] != float64(2) {
+		t.Errorf("privacy_ver = %v, want 2", got.body["privacy_ver"])
+	}
+	if ps.CodeExist != 1 || ps.OwnerSetting.ContactEmail != "a@b.com" ||
+		len(ps.SettingList) != 1 {
+		t.Errorf("ps = %+v", ps)
+	}
+}
+
+func TestGetUserPhoneNumberUnwrapsPhoneInfo(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"phone_info":{"phoneNumber":"+8613800000000","purePhoneNumber":"13800000000"}}`, &got)
+
+	info, err := c.GetUserPhoneNumber(context.Background(), "auth-token", "code-1")
+	if err != nil {
+		t.Fatalf("GetUserPhoneNumber() error = %v", err)
+	}
+	if got.body["code"] != "code-1" {
+		t.Errorf("body = %v", got.body)
+	}
+	if info.PurePhoneNumber != "13800000000" {
+		t.Errorf("info = %+v", info)
+	}
+}
+
+// 这个接口的参数全在 query 上，请求体为空 —— 与本包其它 POST 不同。
+func TestGetUserEncryptKeyPutsParamsInQuery(t *testing.T) {
+	var got capture
+	c := serve(t, `{"errcode":0,"key_info_list":[{"encrypt_key":"k","version":1,"expire_in":600,"iv":"iv"}]}`, &got)
+
+	keys, err := c.GetUserEncryptKey(context.Background(), "auth-token", "openid-1", "sig", "hmac_sha256")
+	if err != nil {
+		t.Fatalf("GetUserEncryptKey() error = %v", err)
+	}
+	if got.query["openid"][0] != "openid-1" || got.query["sig_method"][0] != "hmac_sha256" {
+		t.Errorf("query = %v", got.query)
+	}
+	if len(keys) != 1 || keys[0].EncryptKey != "k" {
+		t.Errorf("keys = %+v", keys)
+	}
+}
