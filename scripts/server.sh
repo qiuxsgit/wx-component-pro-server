@@ -10,6 +10,7 @@
 #   APP_DIR        根目录            缺省：本脚本所在目录的上一级
 #   BIN            server 二进制     缺省：$APP_DIR/bin/server
 #   ENV_FILE       启动前 source 的 env 文件   缺省：$APP_DIR/.env
+#   HOST_ENV_FILE  本机专属覆盖，在 ENV_FILE 之后 source   缺省：$APP_DIR/.env.host
 #   LOGFILE        nohup 的 stdout+stderr     缺省：$APP_DIR/logs/server.log
 #   PIDFILE        pid 文件          缺省：$APP_DIR/run/server.pid
 #   HEALTH_PATH    健康检查路径      缺省：/health
@@ -32,6 +33,7 @@ APP_DIR="${APP_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 BIN="${BIN:-$APP_DIR/bin/server}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/.env}"
+HOST_ENV_FILE="${HOST_ENV_FILE:-$APP_DIR/.env.host}"
 LOGFILE="${LOGFILE:-$APP_DIR/logs/server.log}"
 PIDFILE="${PIDFILE:-$APP_DIR/run/server.pid}"
 
@@ -43,7 +45,7 @@ POLL_INTERVAL="${POLL_INTERVAL:-1}"
 # --- 发布摘流量：**写死在这里，不走 .env** ---------------------------------
 # .env 是服务配置（DB / Redis / 密钥、每台不同），摘流量是部署设施的事，两者不该混。
 # 写在本文件还有个好处：server.sh 每次部署都会 rsync 到目标机，改一次全网生效；
-# .env 得一台台手工改。
+# .env 要走 配置中心 发布再跑一次流水线。
 #
 # LB_BACKUP_* 指向的是**固定返回 502 的端口**（与 other-service / other-service
 # 共用同一个），不是备机 —— 那个地址上没有本服务。见下方 lb_offload 的注释。
@@ -68,6 +70,17 @@ load_env() {
     set +a
   else
     log "WARN: env file not found at $ENV_FILE — 进程将只拿到当前 shell 的环境变量"
+  fi
+
+  # .env 由流水线从 配置中心 下发、两台共用同一份，每次部署都会覆盖；
+  # 每台机自己才知道的值（GOMEMLIMIT 必须按本机内存现算）写在 .env.host，部署从不碰它。
+  # 后 source 的覆盖先 source 的。它只对本脚本起的进程生效 —— admin-cli 的 config.Load 不读它，
+  # 而 GOMEMLIMIT 这类 Go runtime 变量本来也只对 server 进程有意义。
+  if [[ -f "$HOST_ENV_FILE" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$HOST_ENV_FILE"
+    set +a
   fi
 
   # [重要] source .env 用的是 set -a，里面若残留 LB_*（早期版本曾把它们配在 .env）

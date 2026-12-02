@@ -13,6 +13,10 @@
 #   GOOS / GOARCH    交叉编译目标；缺省 linux/amd64
 #   SSH_OPTS         附加 ssh 参数；缺省 "-o BatchMode=yes"
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 二进制、控制脚本与重启
+#   wxc_env_file     要下发到目标机 $wxc_deploy_path/.env 的配置文件（流水线从 配置中心 拉取）；
+#                    不给则沿用目标机现有 .env。ONLY_ADMIN=1 时不下发
+#   wxc_config_version  该配置在 配置中心 的已发布版本号（如 v3），写进目标机 .deployed-config-version
+#   wxc_allow_key_change  "1" 才允许新配置的 CONFIG_ENCRYPTION_KEY 与目标机现有值不同
 
 # Source-guard：直接执行没意义。
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
@@ -36,6 +40,8 @@ VERSION_PKG="gitee.com/qiuxsgit/wx-component-pro-server/internal/version"
 # 现在没有程序读它，纯粹给人排查用 —— 二进制里的版本号是 git describe
 # （形如 v0.0.10-3-gabc1234），这个文件是唯一记着完整 SHA 的地方。
 DEPLOYED_REV_FILE=".deployed-rev"
+# 同理，记录这台的 .env 来自 配置中心 的哪个已发布版本（如 v3）。只有配置真的由流水线下发时才写。
+DEPLOYED_CONFIG_FILE=".deployed-config-version"
 
 log() { printf '%s %s\n' "[$(date '+%Y-%m-%d %H:%M:%S')]" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -90,6 +96,58 @@ parse_hosts() {
   log "deploying to ${#TARGETS[@]} host(s): ${TARGETS[*]}"
 }
 
+# --- 配置文件（来自 配置中心）-------------------------------------------------------
+#
+# 流水线把 配置中心 拉下来的 .env 路径放进 wxc_env_file；手工跑本脚本不给它时沿用目标机现有 .env。
+
+sha256_hex() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+env_key_value() { sed -n 's/^CONFIG_ENCRYPTION_KEY=//p' "$1" | tail -n 1; }
+
+# 构建之前就查：一份缺主密钥的配置要等 go build 跑完才报出来没有意义。
+check_env_file() {
+  [[ -n "${wxc_env_file:-}" ]] || return 0
+  [[ -f "$wxc_env_file" && -s "$wxc_env_file" ]] || die "wxc_env_file 不存在或为空：$wxc_env_file"
+  [[ -n "$(env_key_value "$wxc_env_file")" ]] || die "wxc_env_file 里没有 CONFIG_ENCRYPTION_KEY —— server 与 admin-cli 都起不来"
+  log "config: ${wxc_env_file}（配置中心 ${wxc_config_version:-未知版本}）"
+}
+
+# [重要] 先比对主密钥再覆盖。CONFIG_ENCRYPTION_KEY 一旦与库里密文对不上，
+# 新进程启动即失败（setup.Prepare 解不开 system_config），而旧进程已被 stop 掉 ——
+# 在 配置中心 里误改一次主密钥就是两台一起停服。所以目标机已有主密钥且与新配置不同时**拒绝覆盖**。
+# 只比 sha256，两边的值都不出现在日志里。
+# 确属有意更换（例如尚未走 /setup 就发现填错）：先删目标机上的 .env，或设 wxc_allow_key_change=1。
+sync_env_file() {
+  local host="$1" local_digest remote_digest
+  local_digest="$(env_key_value "$wxc_env_file" | tr -d '\n' | sha256_hex)"
+
+  # shellcheck disable=SC2086
+  remote_digest="$(ssh $SSH_OPTS "$host" "bash -s" <<REMOTE
+set -euo pipefail
+f='$wxc_deploy_path/.env'
+k=\$( [ -f "\$f" ] && sed -n 's/^CONFIG_ENCRYPTION_KEY=//p' "\$f" | tail -n 1 || true )
+if [ -z "\$k" ]; then echo absent; else printf '%s' "\$k" | sha256sum | cut -d' ' -f1; fi
+REMOTE
+)" || return $?
+
+  if [[ "$remote_digest" != "absent" && "$remote_digest" != "$local_digest" ]]; then
+    if [[ "${wxc_allow_key_change:-0}" != "1" ]]; then
+      log "ERROR: [$host] 配置中心 配置里的 CONFIG_ENCRYPTION_KEY 与目标机现有的不同，拒绝覆盖 .env（服务未重启）" >&2
+      log "ERROR: [$host] 确属有意更换：删掉 $wxc_deploy_path/.env 后重跑，或设 wxc_allow_key_change=1" >&2
+      return 1
+    fi
+    log "[$host] WARN: 主密钥变更（wxc_allow_key_change=1），已初始化的库将无法解密 system_config"
+  fi
+
+  log "[$host] syncing .env from 配置中心 ${wxc_config_version:-}"
+  # rsync 先写临时文件再 rename，server.sh 不会读到写了一半的 .env。
+  # shellcheck disable=SC2086
+  rsync -az --chmod=F600 -e "ssh $SSH_OPTS" \
+    "$wxc_env_file" "$host:$wxc_deploy_path/.env" || return $?
+}
+
 # --- 单台部署 -----------------------------------------------------------------
 # errexit 在被外层 if 屏蔽时不生效，故每步显式 `|| return $?` 传播失败，
 # 避免被后续步骤的 0 退出码盖住。
@@ -122,6 +180,12 @@ deploy_to_host() {
     rsync -avz --chmod=F755 -e "ssh $SSH_OPTS" \
       "$CONTROL_SCRIPT" "$host:$wxc_deploy_path/scripts/server.sh" || return $?
 
+    if [[ -n "${wxc_env_file:-}" ]]; then
+      sync_env_file "$host" || return $?
+    else
+      log "[$host] 未提供 wxc_env_file → 沿用目标机上现有的 .env"
+    fi
+
     log "[$host] restarting service"
     # shellcheck disable=SC2086
     ssh $SSH_OPTS "$host" \
@@ -131,6 +195,12 @@ deploy_to_host() {
     # shellcheck disable=SC2086
     ssh $SSH_OPTS "$host" \
       "printf '%s' '$( cd "$REPO_ROOT" && git rev-parse HEAD )' > '$wxc_deploy_path/$DEPLOYED_REV_FILE'" || return $?
+
+    if [[ -n "${wxc_config_version:-}" ]]; then
+      # shellcheck disable=SC2086
+      ssh $SSH_OPTS "$host" \
+        "printf '%s' '$wxc_config_version' > '$wxc_deploy_path/$DEPLOYED_CONFIG_FILE'" || return $?
+    fi
   else
     log "[$host] ONLY_ADMIN=1 → 跳过控制脚本同步与服务重启"
   fi

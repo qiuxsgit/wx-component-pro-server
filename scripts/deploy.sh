@@ -21,6 +21,8 @@
 #   BUILD_NUMBER     Jenkins 构建号
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 构建/同步/重启。
 #                    用途：发版前先在目标机跑 sync-authorizers 这类数据处理
+#   wxc_env_file     下发到目标机的 .env（流水线从 配置中心 拉取，见 Jenkinsfile）；不给则沿用目标机现有 .env
+#   wxc_config_version  该配置的 配置中心 版本号，仅用于记录
 #
 # 目标机必须已配好免密 ssh（公钥）。
 
@@ -62,6 +64,7 @@ export ONLY_ADMIN
 if [[ "$ONLY_ADMIN" == "1" ]]; then
   log "ONLY_ADMIN=1 → 只构建并部署 admin-cli，跳过 server 构建/同步/重启"
 else
+  check_env_file
   stamp_version
   build_server
 fi

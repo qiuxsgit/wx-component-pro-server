@@ -77,7 +77,8 @@
 ## Go 运行时环境变量（不经 `config.Load`）
 
 下表由 **Go runtime 自己**读取，不是 `Config` 字段——新增时**不要**往 `Config` 结构体加字段。
-启动脚本用 `set -a; source .env; set +a` 导出后再 `nohup "$BIN"`，所以写在 `.env` 里就能生效，无需改 Go 代码。
+启动脚本用 `set -a; source .env; source .env.host; set +a` 导出后再 `nohup "$BIN"`，所以写在这两个文件里就能生效，无需改 Go 代码。
+**生产上 `.env` 是 配置中心 下发、两台共用的**（见下方「生产配置下发」），每台机专属的值一律写 `.env.host`。
 
 **[重要] 这几个只吃 `server.sh` 那条路径，`Load()` 的 `.env` 自动加载对它们无效**：
 Go runtime 在 `main` 之前就把 `GOMEMLIMIT` / `GOGC` 读完了，那时 `config.Load` 还没跑。
@@ -103,10 +104,23 @@ Go runtime 在 `main` 之前就把 `GOMEMLIMIT` / `GOGC` 读完了，那时 `con
 4. `GOMEMLIMIT ≈ 进程预算 × 0.9`（留 10%：该值只覆盖 Go runtime 管理的内存，不含二进制 text/data 段、OS 碎片、cgo 分配）
 
 算例（示意）：总 1G 的机器、同机另跑一个实例 → OS 150M + 另一实例 200M，本进程预算 ~470M → `420MiB`。
-**各机真实取值只写在该机自己的 `.env`（gitignored）**，不写进 `.env.example`、本文件或任何入库文档——机器 IP / 主机名 / 内存规格属于部署环境信息，不进代码仓库。
+**各机真实取值只写在该机自己的 `$APP_DIR/.env.host`**（部署从不碰它），不写进 `.env.example`、本文件或任何入库文档——机器 IP / 主机名 / 内存规格属于部署环境信息，不进代码仓库。
 
 **软限制的代价**：若存活堆真的超过上限，Go 不会 OOM 而是持续 GC（GC 死亡螺旋），表现为延迟飙升而非进程消失。
 所以它是保命阀不是容量方案——延迟异常时先查是不是撞了这个上限。
+
+## 生产配置下发（配置中心）
+
+生产 `.env` 托管在 配置中心：应用 `wxcp`、环境 `prod`、文件 `.env`，DB / Redis 连接信息引用共享变量
+（`${cfg:db_host}` 等），库名 `wxcp`。Jenkins 凭据 `config-pull-token`。
+
+- 流水线（`Jenkinsfile` 的「拉取 配置中心 配置」阶段）用 `config-pull` 拉**已发布的最新版本**（草稿拉不到），
+  放进工作区外的临时目录，构建结束即删；`scripts/deploy-lib.sh` 的 `sync_env_file` 在重启前 rsync 到每台的 `.env`（0600），
+  并把 配置中心 版本号写进 `$APP_DIR/.deployed-config-version`
+- **[重要] 主密钥守卫**：目标机已有 `CONFIG_ENCRYPTION_KEY` 且与新配置不同 → **拒绝覆盖、不重启**。
+  在 配置中心 误改一次主密钥，否则就是两台一起起不来。只比 sha256，值不进日志。确属有意更换：删掉目标机 `.env` 或设 `wxc_allow_key_change=1`
+- `ONLY_ADMIN=1` 不拉也不替换配置：不重启 server 就换 `.env`，磁盘与进程内的配置会对不上
+- 手工跑 `scripts/deploy.sh` 不给 `wxc_env_file` 时沿用目标机现有 `.env`
 
 ## 装载流程
 
