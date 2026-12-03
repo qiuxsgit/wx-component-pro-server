@@ -19,7 +19,7 @@
 -- [重要] 「哪个账号」只用 target_appid 一列，靠 token_kind 区分归属。服务商令牌没有
 -- 授权方概念，那一行填服务商自身 appid —— 于是「按账号查」这一个查询通吃两类令牌，
 -- 不必 union。
-CREATE TABLE token_audit (
+CREATE TABLE IF NOT EXISTS token_audit (
   id           BIGINT       NOT NULL,
   caller       VARCHAR(64)  NOT NULL DEFAULT '' COMMENT 'X-Caller 头 / 管理员用户名 / system；下游未带头时为 unknown',
   caller_kind  TINYINT      NOT NULL COMMENT '1 下游服务 / 2 管理员 / 3 本服务自身',
@@ -43,7 +43,7 @@ CREATE TABLE token_audit (
 
 -- 租户侧全局账号。与平台侧 admin_user 是两套身份，互不复用。
 -- 一个账号可以属于多个租户，角色记在 tenant_member 上，不在这里。
-CREATE TABLE account (
+CREATE TABLE IF NOT EXISTS account (
   id            BIGINT       NOT NULL,
   phone         VARCHAR(20)  NOT NULL COMMENT '中国大陆 11 位手机号，原样存',
   password_hash VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'bcrypt cost 12；空串 = 没设过密码',
@@ -58,7 +58,7 @@ CREATE TABLE account (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='租户侧全局账号';
 
 -- owner_account_id 是「唯一 owner」的依据，与 tenant_member 里 role=1 的那一行在同一事务里维护。
-CREATE TABLE tenant (
+CREATE TABLE IF NOT EXISTS tenant (
   id                 BIGINT      NOT NULL,
   name               VARCHAR(64) NOT NULL,
   owner_account_id   BIGINT      NOT NULL,
@@ -71,7 +71,7 @@ CREATE TABLE tenant (
   KEY idx_tenant_creator (creator_account_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='租户';
 
-CREATE TABLE tenant_member (
+CREATE TABLE IF NOT EXISTS tenant_member (
   id         BIGINT      NOT NULL,
   tenant_id  BIGINT      NOT NULL,
   account_id BIGINT      NOT NULL,
@@ -85,7 +85,7 @@ CREATE TABLE tenant_member (
 
 -- 一行一个权限，行存在即拥有。owner 拥有全部权限，不落行。
 -- 建租户时按代码里的默认值写入；代码默认值以后变了，不会悄悄改掉已有租户。
-CREATE TABLE tenant_role_permission (
+CREATE TABLE IF NOT EXISTS tenant_role_permission (
   id             BIGINT      NOT NULL,
   tenant_id      BIGINT      NOT NULL,
   role           TINYINT     NOT NULL COMMENT '2 admin / 3 user',
@@ -97,7 +97,7 @@ CREATE TABLE tenant_role_permission (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='租户角色权限';
 
 -- 只对 user 角色生效：owner 与 admin 看本租户全部授权方。
-CREATE TABLE member_authorizer (
+CREATE TABLE IF NOT EXISTS member_authorizer (
   id               BIGINT      NOT NULL,
   tenant_id        BIGINT      NOT NULL,
   account_id       BIGINT      NOT NULL,
@@ -110,7 +110,7 @@ CREATE TABLE member_authorizer (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='成员可见的授权方';
 
 -- 过期在读取时按 expires_at 判断，不跑定时任务。
-CREATE TABLE tenant_invitation (
+CREATE TABLE IF NOT EXISTS tenant_invitation (
   id                 BIGINT      NOT NULL,
   tenant_id          BIGINT      NOT NULL,
   phone              VARCHAR(20) NOT NULL,
@@ -127,7 +127,7 @@ CREATE TABLE tenant_invitation (
 
 -- 模板列表来自微信接口，本地只记可见性。没有记录的模板按「专用、未分配」处理：
 -- 微信侧新出现的模板不会因为忘了设置而被所有租户看到。
-CREATE TABLE template_visibility (
+CREATE TABLE IF NOT EXISTS template_visibility (
   id          BIGINT      NOT NULL,
   template_id BIGINT      NOT NULL COMMENT '微信代码模板 ID',
   visibility  TINYINT     NOT NULL COMMENT '1 通用 / 2 专用',
@@ -137,7 +137,7 @@ CREATE TABLE template_visibility (
   UNIQUE KEY uk_template_visibility (template_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='代码模板可见性';
 
-CREATE TABLE template_tenant (
+CREATE TABLE IF NOT EXISTS template_tenant (
   id          BIGINT      NOT NULL,
   template_id BIGINT      NOT NULL,
   tenant_id   BIGINT      NOT NULL,
@@ -150,7 +150,7 @@ CREATE TABLE template_tenant (
 
 -- 单行表，预置行 id = -1（负数区间留给系统预置记录）。
 -- 与 system_config 分开：那张表存服务商凭据，只允许插入。
-CREATE TABLE platform_setting (
+CREATE TABLE IF NOT EXISTS platform_setting (
   id                   BIGINT      NOT NULL,
   tenant_quota_default INT         NOT NULL DEFAULT 1 COMMENT '每个账号默认可自助创建的租户数；0 = 只能平台代建',
   sms_daily_limit      INT         NOT NULL DEFAULT 500 COMMENT '全平台每日短信条数上限，兜底短信费',
@@ -160,11 +160,12 @@ CREATE TABLE platform_setting (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='平台设置';
 
 INSERT INTO platform_setting (id, tenant_quota_default, sms_daily_limit, created_at, updated_at)
-VALUES (-1, 1, 500, NOW(6), NOW(6));
+SELECT -1, 1, 500, NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM platform_setting WHERE id = -1);
 
 -- 写操作审计，append-only，只有 created_at。
 -- actor_name 在写入时快照，之后账号改名或停用不影响历史记录。
-CREATE TABLE operation_log (
+CREATE TABLE IF NOT EXISTS operation_log (
   id               BIGINT      NOT NULL,
   actor_type       TINYINT     NOT NULL COMMENT '1 平台账号 / 2 租户成员',
   actor_id         BIGINT      NOT NULL,
@@ -185,14 +186,17 @@ CREATE TABLE operation_log (
 
 -- 授权方归属。tenant_bound_at 与 unauthorized_at 比较，判断归属是否已失效（设计 §5.2）。
 ALTER TABLE authorizer
-  ADD COLUMN tenant_id       BIGINT      NULL COMMENT '所属租户；NULL = 未归属' AFTER appid,
-  ADD COLUMN tenant_bound_at DATETIME(6) NULL COMMENT '最近一次建立归属的时刻' AFTER tenant_id,
+  ADD COLUMN tenant_id BIGINT NULL COMMENT '所属租户；NULL = 未归属' AFTER appid;
+ALTER TABLE authorizer
+  ADD COLUMN tenant_bound_at DATETIME(6) NULL COMMENT '最近一次建立归属的时刻' AFTER tenant_id;
+ALTER TABLE authorizer
   ADD KEY idx_authorizer_tenant (tenant_id);
 
 -- 写流水那一刻的归属租户；服务商全局事件恒为 NULL。租户查流水按这一列过滤，
 -- 授权方迁走后，新租户看不到旧租户那段时间的明文。
 ALTER TABLE callback_event
-  ADD COLUMN tenant_id BIGINT NULL COMMENT '写入时授权方的归属租户' AFTER authorizer_appid,
+  ADD COLUMN tenant_id BIGINT NULL COMMENT '写入时授权方的归属租户' AFTER authorizer_appid;
+ALTER TABLE callback_event
   ADD KEY idx_callback_tenant_received (tenant_id, received_at);
 
 ALTER TABLE admin_user

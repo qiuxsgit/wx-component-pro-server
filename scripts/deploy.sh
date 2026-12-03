@@ -10,12 +10,8 @@
 #   wxc_deploy_path  每台机上的部署目录绝对路径；如 "/web/deploy/wx-component-pro-server"
 #
 # 可选：
-#   wxc_tag          git tag 名，如 "v0.0.10-20260816"。给了就校验 HEAD 确实指向它，
-#                    并把版本号锁成这个 tag；留空则用 `git describe --tags --always
-#                    --dirty`（无 tag 时回落成短 commit hash，同样能反查到确切 commit）。
-#                    **CI 流水线不再传它**（2026-09-13 起去掉了 RELEASE_TAG
-#                    参数，固定发 master 的 HEAD）；这一支保留给「将来恢复按 tag 发布」
-#                    与手工绕过流水线直接跑本脚本的情形。
+#   wxc_tag          当前检出的发布注解 tag（vX.Y.Z-YYYYMMDD）。用它标记服务版本，
+#                    有本版增量时先执行再部署。手工无 tag 部署继续使用 git describe。
 #   GOOS / GOARCH    交叉编译目标；缺省 linux/amd64
 #   SSH_OPTS         附加 ssh 参数；缺省 "-o BatchMode=yes"
 #   BUILD_NUMBER     Jenkins 构建号
@@ -37,25 +33,16 @@ export SCRIPT_DIR REPO_ROOT
 # shellcheck source=deploy-lib.sh
 source "$SCRIPT_DIR/deploy-lib.sh"
 
-# --- 指定了 tag 就锁定它 -------------------------------------------------------
-#
-# 本仓库当前**不按 tag 发布**，流水线固定发 master 的 HEAD、不设 wxc_tag，
-# 所以这一整段在正常路径上不会执行。它保留给两种情形：手工绕过流水线跑本脚本，
-# 以及将来恢复按 tag 发布。后者还需把工作区 HEAD 推到目标 tag（detached HEAD）——
-# 走 Jenkins 的话是把 job 的 SCM "Branches to build" 配成 refs/tags/<tag>、
-# 并在 "Advanced clone behaviours" 里勾上 "Fetch tags"，由 Git 插件用 job 内已绑定
-# 的凭证完成 fetch + checkout。
-#
-# 本脚本**不自己 fetch/checkout** —— 在 shell 里走 git 拿不到 Jenkins 的凭证，
-# 会撞上 "could not read Username for 'https://...'" 这个陷阱。这里只校验 HEAD
-# 确实指向 wxc_tag，再把版本号锁成 tag 名。
+# 检出由 Jenkins Git 插件负责。本地按完整 ref 校验，允许多个 tag 指向同一提交。
 if [[ -n "${wxc_tag:-}" ]]; then
-  log "verifying HEAD is at tag $wxc_tag"
-  HEAD_TAG=$( cd "$REPO_ROOT" && git describe --exact-match --tags HEAD 2>/dev/null || true )
-  if [[ "$HEAD_TAG" != "$wxc_tag" ]]; then
-    die "工作区 HEAD 不是 tag '$wxc_tag'（实际: ${HEAD_TAG:-未指向任何 tag}）。wxc_tag 是手工指定的：确认工作区已 checkout 到该 tag（流水线固定发 master，不会设这个变量）。"
-  fi
-  # 锁定版本号为 tag —— 保证二进制里的 version.Version == wxc_tag
+  [[ "$wxc_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9]{8}$ ]] || die 'wxc_tag 必须是 vX.Y.Z-YYYYMMDD'
+  TAG_DATE="${wxc_tag##*-}"
+  DATE_INPUT="${TAG_DATE:0:4}-${TAG_DATE:4:2}-${TAG_DATE:6:2}"
+  PARSED_DATE=$(date -u -d "$DATE_INPUT" +%Y%m%d 2>/dev/null || date -j -u -f '%Y-%m-%d' "$DATE_INPUT" +%Y%m%d 2>/dev/null) || die '发布 tag 日期无效'
+  [[ "$PARSED_DATE" == "$TAG_DATE" && "${TAG_DATE:0:4}" != 0000 ]] || die '发布 tag 日期无效'
+  TAG_REF="refs/tags/$wxc_tag"
+  [[ "$(git -C "$REPO_ROOT" cat-file -t "$TAG_REF")" == tag ]] || die 'wxc_tag 必须指向注解 tag'
+  [[ "$(git -C "$REPO_ROOT" rev-parse "${TAG_REF}^{commit}")" == "$(git -C "$REPO_ROOT" rev-parse HEAD)" ]] || die '工作区 HEAD 与发布 tag 不符'
   export wxc_version="$wxc_tag"
 fi
 
@@ -73,4 +60,7 @@ else
 fi
 build_admin
 parse_hosts
+if [[ "$ONLY_ADMIN" != "1" && -n "${wxc_tag:-}" ]]; then
+  deploy_release_sql
+fi
 deploy_all

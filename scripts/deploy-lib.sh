@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# deploy-lib.sh — deploy.sh 与 CI 流水线「SQL 变更检测」阶段共用的函数库。
+# deploy-lib.sh — 构建、版本 SQL 和逐台部署共用的函数库。
 #
 # 只能被 source，不能直接执行。调用方必须导出：
 #   REPO_ROOT        仓库根目录（go.mod 所在处）
@@ -212,6 +212,66 @@ sync_config_dir() {
   rsync -az --chmod=F600 -e "ssh $SSH_OPTS" \
     "${srcs[@]}" "$host:$wxc_deploy_path/" || return $?
 }
+
+# 只取本次 tag 的 SQL。临时打包的 .env 与部署使用同一份，执行成功后才下发正式文件。
+deploy_release_sql() (
+  local path="sqls/release/${wxc_tag%-*}.sql" entry host stage remote env_file
+  entry=$(git -C "$REPO_ROOT" ls-tree HEAD -- "$path")
+  if [[ -z "$entry" ]]; then
+    log "tag ${wxc_tag} 无 ${path}，跳过 SQL"
+    return
+  fi
+  [[ "$entry" == '100644 blob '* || "$entry" == '100755 blob '* ]] || die "$path 必须是普通文件"
+
+  umask 077
+  stage=$(mktemp -d)
+  trap 'rm -rf -- "$stage"' EXIT
+  git -C "$REPO_ROOT" cat-file blob "HEAD:$path" > "$stage/release.sql"
+  local -a files=(release.sql)
+  env_file="${wxc_env_file:-}"
+  if [[ -n "${wxc_config_dir:-}" ]]; then
+    env_file="${wxc_config_dir%/}/.env"
+  fi
+  if [[ -n "$env_file" ]]; then
+    for host in "${TARGETS[@]}"; do
+      guard_master_key "$host" "$env_file"
+    done
+    cp "$env_file" "$stage/.env"
+    files+=(.env)
+  fi
+
+  remote=$(cat <<'REMOTE'
+set -euo pipefail
+umask 077
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+tar -xf - -C "$stage" --no-same-owner --no-same-permissions
+if [[ ! -f "$stage/.env" ]]; then
+  cp -- "$1/.env" "$stage/.env"
+fi
+# 与 server.sh 一样用 Bash 加载 .env，再加载本机覆盖。
+APP_DIR="${APP_DIR:-$1}"
+HOST_ENV_FILE="${HOST_ENV_FILE:-$APP_DIR/.env.host}"
+set -a
+source "$stage/.env"
+if [[ -f "$HOST_ENV_FILE" ]]; then
+  source "$HOST_ENV_FILE"
+fi
+set +a
+# CLI 直接使用上面导出的环境，避免 dotenv 再解析一次。
+: > "$stage/empty.env"
+ENV_FILE="$stage/empty.env" "$stage/admin-cli" execute-sql --file "$stage/release.sql"
+REMOTE
+)
+  remote=${remote//\'/\'\\\'\'}
+  local deploy_path=${wxc_deploy_path//\'/\'\\\'\'}
+  host=${TARGETS[0]}
+  log "[$host] 执行 ${path}（${wxc_tag}）"
+  # shellcheck disable=SC2086
+  tar -cf - -C "$REPO_ROOT/bin" admin-cli -C "$stage" "${files[@]}" \
+    | ssh $SSH_OPTS -- "$host" "bash -c '$remote' -- '$deploy_path'"
+)
 
 # --- 单台部署 -----------------------------------------------------------------
 # errexit 在被外层 if 屏蔽时不生效，故每步显式 `|| return $?` 传播失败，

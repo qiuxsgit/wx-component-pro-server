@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
@@ -30,6 +32,8 @@ func usage() string {
 	return `usage: admin-cli <command> [flags]
 
 commands:
+  execute-sql --file PATH [--count]
+        逐条执行发布 SQL。--count 只解析并统计语句，数据库无须连接。
   sync-authorizers [--dry-run]
         拉取微信侧全量已授权 appid，与本地库对账，报告"微信有本地无 / 本地有微信无 / 两侧都有"。
         [重要] api_get_authorizer_list 只返回 appid 列表、不返回 refresh_token：
@@ -43,6 +47,11 @@ func run() error {
 	if len(os.Args) < 2 {
 		fmt.Print(usage())
 		return errors.New("缺少子命令")
+	}
+	if os.Args[1] == "execute-sql" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		return executeSQL(ctx, os.Args[2:], os.Stdout)
 	}
 
 	cfg, err := config.Load()

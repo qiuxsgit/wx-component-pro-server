@@ -131,7 +131,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	dbPort, err := envInt("DB_PORT", 3306)
+	db, err := databaseFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -190,13 +190,7 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Port: env("PORT", "8080"),
-		DB: DBConfig{
-			Host:     env("DB_HOST", "127.0.0.1"),
-			Port:     dbPort,
-			User:     env("DB_USER", "root"),
-			Password: env("DB_PASSWORD", ""),
-			Name:     env("DB_NAME", "wxcp"),
-		},
+		DB:   db,
 		Log: LogConfig{
 			Level:      env("LOG_LEVEL", "info"),
 			File:       env("LOG_FILE", ""),
@@ -238,6 +232,31 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// LoadDatabase loads only the settings needed by an offline SQL command.
+func LoadDatabase() (DBConfig, error) {
+	if path := os.Getenv("ENV_FILE"); path != "" && !isRegularFile(path) {
+		return DBConfig{}, errors.New("ENV_FILE 指定的配置文件不可用")
+	}
+	if err := loadDotEnv(); err != nil {
+		return DBConfig{}, err
+	}
+	return databaseFromEnv()
+}
+
+func databaseFromEnv() (DBConfig, error) {
+	port, err := envInt("DB_PORT", 3306)
+	if err != nil {
+		return DBConfig{}, err
+	}
+	return DBConfig{
+		Host:     env("DB_HOST", "127.0.0.1"),
+		Port:     port,
+		User:     env("DB_USER", "root"),
+		Password: env("DB_PASSWORD", ""),
+		Name:     env("DB_NAME", "wxcp"),
+	}, nil
 }
 
 // validate 只校验「缺了就跑不起来」的项，可选项交给使用方判断。

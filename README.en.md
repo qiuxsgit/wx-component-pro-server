@@ -160,13 +160,13 @@ The full list and value ranges are in [`.env.example`](.env.example) and [`.clau
 
 ## Database
 
-The server never runs DDL; a person creates and upgrades the schema on the target database. How the three kinds of scripts in `sqls/` relate: `develop/develop.sql` holds only the DDL added since the last archive, and all new DDL is appended there. Archiving freezes it into `release/v<version>.sql` (the delta from the previous version, never changed afterwards) and generates `full/v<version>.sql` (the previous full schema plus this delta). So a new install runs the latest `full/` plus `develop.sql`; an upgrade runs, in version order, every `release/` file newer than the database, then `develop.sql`. An archived version only means the script is frozen. It does not mean any database has run it, so check the actual state of the target database before upgrading.
+`sqls/develop/develop.sql` holds DDL added since the last archive. Archiving generates both the delta at `release/v<version>.sql` and the complete schema at `full/v<version>.sql`. For a fresh install, run the latest `full/` script. A tagged release applies its own delta before deployment. When skipping versions, apply the missing historical deltas in order first.
 
 Commands and common mistakes are in section 2 of [`docs/deployment.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/deployment.md). Rules for writing DDL (primary keys allocated from Redis, no `AUTO_INCREMENT`, no foreign keys, new columns must have a `DEFAULT`) are in [`.claude/rules/coding/database.md`](.claude/rules/coding/database.md).
 
 ## `admin-cli`
 
-The ops command-line tool. It reads the same `.env` as the server and loads the platform credentials from the database, so it only works after `/setup` is complete. It has one subcommand today:
+The ops command-line tool reads the same `.env` as the server.
 
 ```bash
 go run ./cmd/admin-cli sync-authorizers        # local
@@ -174,6 +174,8 @@ bin/admin-cli sync-authorizers                 # in the deploy directory
 ```
 
 `sync-authorizers [--dry-run]` fetches every authorized appid from WeChat and compares the list with the local database. It is read-only. `--dry-run` is reserved for the future and changes nothing today. The three kinds of findings and what to do about them are in section 8.1 of [`docs/deployment.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/deployment.md).
+
+`execute-sql --file PATH [--count]` runs release SQL statement by statement using the database settings. `--count` parses the file and prints the statement count without connecting.
 
 Other ops tasks are not in `admin-cli`:
 
@@ -195,6 +197,8 @@ The deploy directory (`$APP_DIR` below) contains `bin/`, `scripts/server.sh`, `.
 
 - `scripts/server.sh start|stop|restart|status` runs on the target host. `start` loads `.env` and `.env.host`, starts the process in the background and polls `/health` for up to 60 seconds. `status` returns 0 when healthy, 1 when running but unhealthy, 3 when not running. It does not restart the process after a crash.
 - `scripts/deploy.sh` runs on a build machine: it builds both binaries, then syncs and restarts each target host over ssh. Required: `wxc_server_host` (comma-separated ssh targets) and `wxc_deploy_path` (absolute deploy directory on the targets). Optional: `wxc_env_file` (ship a `.env`) or `wxc_config_dir` (ship a whole config directory that must contain `.env`; other files on the target are left alone), `wxc_config_version`, `ONLY_ADMIN=1` (deploy `admin-cli` only). It refuses to overwrite a target's `.env` whose master key differs from the new one.
+
+Set `wxc_tag=vX.Y.Z-YYYYMMDD` to the checked-out annotated tag. If it includes `sqls/release/vX.Y.Z.sql`, deployment first runs that script on the first target host. SQL errors stop deployment. `ONLY_ADMIN=1` deploys the CLI and skips SQL.
 
 ```bash
 wxc_server_host=root@web1,root@web2 \

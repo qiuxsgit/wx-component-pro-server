@@ -103,12 +103,10 @@ go-sql-driver/mysql 默认返回"已变更"而非"已匹配"行数，原值保�
 
 ## 迁移脚本（`sqls/`）
 
-DDL 放在 `.sql` 文件里，**不用** ORM 迁移系统。版本切分由**归档**动作产生，与部署解耦
-（本仓库固定发 master 的 HEAD，不打 tag、没有「发版」这个时点）。
+DDL 放在 `.sql` 文件里。发版命令按本次 tag 的版本号归档，由 `admin-cli execute-sql` 在滚动部署前执行增量。
 
 - `sqls/develop/develop.sql`——**只放上次归档之后新增的 DDL**，对存量库整份跑即可。**所有新 DDL 追加到该文件**。
 - `sqls/release/v<version>.sql`——已冻结脚本，永不修改。
 - `sqls/full/v<version>.sql`——该版本的完整 schema，**新装**在空库上执行一次即可；由归档脚本按「上一版完整脚本 + 本版增量」拼接生成，永不手改。存量库升级仍用 `release/` 增量。
-- 归档时：将 `develop/develop.sql` 固化为 `release/v<version>.sql`，随后把它重置为占位进入下一轮
-  （由 **`/sql-archive`** 技能完成；版本号从 `release/` 下已有文件名推导，不读 git tag）。
+- 发布 SQL 必须可重跑。新建表使用 `CREATE TABLE IF NOT EXISTS`，回填须保留已有业务数据。每条 `ALTER TABLE` 只使用一次 `ADD COLUMN`、`ADD [UNIQUE] INDEX` 或 `ADD [UNIQUE] KEY`，便于识别重复列或索引。
 - **[重要] 归档 ≠ 已上线**：冻结只是挪文件并标版本号，目标库执行与否要另行确认。

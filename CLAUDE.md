@@ -118,7 +118,7 @@ Repository 持有注入的 `*idgen.Generator`，用 `ids.Insert(ctx, "<table>", 
 
 **例外（已决策，不要"顺手修掉"）**：回调流水表 `callback_event` 的 `payload` 列**无条件落全量解密内容**，
 含 ticket 等凭据——完整流水才能支撑审计与故障重放。凭据入库在本项目是刻意选择，
-不要以安全为由改成脱敏或选择性落值。**目前没有内置的清理命令**（`admin-cli` 只有 `sync-authorizers` 一个子命令），
+不要以安全为由改成脱敏或选择性落值。**目前没有内置的回调清理命令**，
 留存期由部署方按 `received_at` 自行分批删除，写法见父工作区 `docs/deployment.md`「回调流水的留存」。
 
 ## 对外接口兼容
