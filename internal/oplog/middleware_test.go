@@ -120,7 +120,7 @@ func TestAuditSkipsUnknownActor(t *testing.T) {
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
 }
 
-func TestAuditRecordsRawResponsesAndPanic(t *testing.T) {
+func TestAuditRecordsRawResponsesAndHandlerFailures(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name       string
@@ -131,6 +131,7 @@ func TestAuditRecordsRawResponsesAndPanic(t *testing.T) {
 	}{
 		{"raw success", func(c *gin.Context) { c.Status(http.StatusNoContent) }, http.StatusNoContent, oplog.ResultSuccess, 0},
 		{"raw failure", func(c *gin.Context) { c.Status(http.StatusForbidden) }, http.StatusForbidden, oplog.ResultFailure, 40300},
+		{"render failure", func(c *gin.Context) { httpx.OK(c, make(chan int)) }, http.StatusOK, oplog.ResultFailure, 50000},
 		{"panic", func(*gin.Context) { panic("handler panic") }, http.StatusOK, oplog.ResultFailure, 50000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -97,6 +97,8 @@ func writeEnvelope(c *gin.Context, result envelopeResult, envelope any) {
 	c.JSON(http.StatusOK, envelope)
 	if len(c.Errors) == previousErrors {
 		c.Set(resultKey, result)
+	} else {
+		c.Errors.Last().Type |= gin.ErrorTypeRender
 	}
 }
 

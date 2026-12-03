@@ -52,8 +52,8 @@ func Middleware(writer Writer, action string, resolve func(*gin.Context) (Actor,
 func responseResult(c *gin.Context, completed bool) (result, errorCode int) {
 	code, subCode, ok := httpx.Result(c)
 	if !ok {
-		if !completed {
-			// panic 继续交给外层 Recovery，此时它尚未写出 500 信封。
+		// panic 继续交给外层 Recovery，此时它尚未写出 500 信封。
+		if !completed || len(c.Errors.ByType(gin.ErrorTypeRender)) > 0 {
 			return ResultFailure, http.StatusInternalServerError * 100
 		}
 		code = c.Writer.Status()
