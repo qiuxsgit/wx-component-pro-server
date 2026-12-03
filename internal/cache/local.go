@@ -19,13 +19,17 @@ func (e localEntry) expired(now time.Time) bool {
 // Local 是进程内缓存，仅供单实例开发/测试使用。
 // 多实例部署必须用 Redis：本实现的锁与自增不跨进程。
 type Local struct {
-	mu   sync.Mutex
-	data map[string]localEntry
+	mu      sync.Mutex
+	data    map[string]localEntry
+	indexes map[string]localIndex
 }
 
 // NewLocal 构造进程内缓存。
 func NewLocal() *Local {
-	return &Local{data: make(map[string]localEntry)}
+	return &Local{
+		data:    make(map[string]localEntry),
+		indexes: make(map[string]localIndex),
+	}
 }
 
 var _ Cache = (*Local)(nil)

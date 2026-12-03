@@ -1,0 +1,354 @@
+package userapi
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+)
+
+const (
+	userKey             = "tenant_account"
+	captchaPerMinute    = 30
+	passwordMaxFailures = 10
+)
+
+func (a *API) challenge(c *gin.Context) {
+	now := time.Now()
+	key := "wxcp:captcha:ip:" + c.ClientIP() + ":" + now.UTC().Format("200601021504")
+	n, err := a.deps.Cache.IncrWithTTL(c.Request.Context(), key, time.Minute)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if n > captchaPerMinute {
+		httpx.ErrorS(c, httpx.SubTooManyRequests, "请求过于频繁，请稍后再试")
+		return
+	}
+	challenge, err := a.deps.Captcha.Challenge(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, challenge)
+}
+
+func (a *API) sendCode(c *gin.Context) {
+	var req struct {
+		Phone        string `json:"phone" binding:"required"`
+		Scene        string `json:"scene" binding:"required"`
+		CaptchaID    string `json:"captcha_id"`
+		CaptchaValue string `json:"captcha_value" binding:"required"`
+	}
+	if !bind(c, &req) || !validPhone(c, req.Phone) {
+		return
+	}
+	if !sms.ValidScene(req.Scene) {
+		httpx.ErrorL(c, http.StatusBadRequest, "scene 须为 login 或 reset_password")
+		return
+	}
+	ctx, ip := c.Request.Context(), c.ClientIP()
+	if err := a.deps.Captcha.Verify(ctx, req.CaptchaID, req.CaptchaValue, ip); err != nil {
+		fail(c, err)
+		return
+	}
+	if req.Scene == sms.SceneResetPassword {
+		row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
+		switch {
+		case errors.Is(err, account.ErrNotFound):
+		case err != nil:
+			a.deps.Logger.ErrorContext(ctx, "查询重置短信账号失败", "request_id", httpx.RequestID(c), "err", err)
+		case row.Status == account.StatusActive:
+			a.sendResetCode(ctx, req.Phone, ip, httpx.RequestID(c))
+		}
+		httpx.NoData(c)
+		return
+	}
+	if err := a.deps.SMS.Send(ctx, req.Phone, req.Scene, ip); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.NoData(c)
+}
+
+func (a *API) sendResetCode(ctx context.Context, phone, ip, requestID string) {
+	// 将短信供应商的延时和结果与响应分离，避免暴露手机号是否注册。
+	select {
+	case a.resetSlots <- struct{}{}:
+	default:
+		a.deps.Logger.WarnContext(ctx, "重置短信发送并发已满", "request_id", requestID)
+		return
+	}
+	go func() {
+		defer func() { <-a.resetSlots }()
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		err := a.deps.SMS.Send(sendCtx, phone, sms.SceneResetPassword, ip)
+		if err != nil && !errors.Is(err, sms.ErrTooFrequent) && !errors.Is(err, sms.ErrDailyQuota) {
+			a.deps.Logger.WarnContext(sendCtx, "发送重置短信失败", "request_id", requestID, "err", err)
+		}
+	}()
+}
+
+func (a *API) loginSMS(c *gin.Context) {
+	var req struct {
+		Phone string `json:"phone" binding:"required"`
+		Code  string `json:"code" binding:"required"`
+	}
+	if !bind(c, &req) || !validPhone(c, req.Phone) {
+		return
+	}
+	ctx := c.Request.Context()
+	if err := a.deps.SMS.Verify(ctx, req.Phone, sms.SceneLogin, req.Code); err != nil {
+		fail(c, err)
+		return
+	}
+	row, _, err := a.deps.Accounts.GetOrCreateByPhone(ctx, req.Phone)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	a.login(c, row)
+}
+
+func (a *API) loginPassword(c *gin.Context) {
+	var req struct {
+		Phone    string `json:"phone" binding:"required"`
+		Password string `json:"password" binding:"required"`
+	}
+	if !bind(c, &req) || !validPhone(c, req.Phone) {
+		return
+	}
+
+	row, err := a.checkPassword(c.Request.Context(), req.Phone, req.Password)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	a.login(c, row)
+}
+
+func (a *API) checkPassword(ctx context.Context, phone, password string) (*account.Account, error) {
+	lockKey, token := "wxcp:pwdcheck:"+phone, rand.Text()
+	locked, err := a.deps.Cache.SetNX(ctx, lockKey, token, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if !locked {
+		return nil, errLoginBusy
+	}
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if err := a.deps.Cache.ReleaseLock(releaseCtx, lockKey, token); err != nil {
+			a.deps.Logger.WarnContext(releaseCtx, "释放密码验证锁失败", "err", err)
+		}
+	}()
+
+	key := "wxcp:pwdfail:" + phone
+	raw, found, err := a.deps.Cache.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		n, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("读取密码错误次数: %w", parseErr)
+		}
+		if n >= passwordMaxFailures {
+			return nil, errLocked
+		}
+	}
+
+	row, err := a.deps.Accounts.GetByPhone(ctx, phone)
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+	case err != nil:
+		return nil, err
+	case row.HasPassword() && len(password) <= adminuser.MaxPasswordLen &&
+		adminuser.VerifyPassword(row.PasswordHash, password) == nil:
+		if row.Status != account.StatusActive {
+			return nil, errDisabled
+		}
+		if err := a.deps.Cache.Del(ctx, key); err != nil {
+			return nil, err
+		}
+		return row, nil
+	}
+
+	n, err := a.deps.Cache.IncrWithTTL(ctx, key, time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	if n >= passwordMaxFailures {
+		return nil, errLocked
+	}
+	return nil, adminuser.ErrBadCredentials
+}
+
+func (a *API) login(c *gin.Context, row *account.Account) {
+	if row.Status != account.StatusActive {
+		fail(c, errDisabled)
+		return
+	}
+	ctx := c.Request.Context()
+	id, err := a.deps.Sessions.Create(ctx, row.ID, row.PasswordHash)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+
+	// 如果密码重置先于这次会话签发，重读账号也能拦住靠旧密码通过校验的请求。
+	current, err := a.deps.Accounts.GetByID(ctx, row.ID)
+	if err == nil {
+		switch {
+		case current.Status != account.StatusActive:
+			err = errDisabled
+		case current.PasswordHash != row.PasswordHash:
+			err = adminuser.ErrBadCredentials
+		}
+	}
+	if err != nil {
+		if cleanupErr := a.deps.Sessions.Destroy(ctx, id); cleanupErr != nil {
+			a.deps.Logger.Warn("清理未下发的租户会话失败", "request_id", httpx.RequestID(c), "err", cleanupErr)
+		}
+		fail(c, err)
+		return
+	}
+	if err := a.deps.Accounts.TouchLogin(ctx, row.ID, c.ClientIP()); err != nil {
+		a.deps.Logger.Warn("记录租户账号登录失败", "request_id", httpx.RequestID(c), "err", err)
+	}
+	a.deps.Sessions.SetCookie(c, id)
+	httpx.OK(c, accountResponse(current))
+}
+
+func (a *API) resetPassword(c *gin.Context) {
+	var req struct {
+		Phone       string `json:"phone" binding:"required"`
+		Code        string `json:"code" binding:"required"`
+		NewPassword string `json:"new_password" binding:"required"`
+	}
+	if !bind(c, &req) || !validPhone(c, req.Phone) {
+		return
+	}
+	switch {
+	case len(req.NewPassword) < adminuser.MinPasswordLen:
+		fail(c, adminuser.ErrPasswordTooShort)
+		return
+	case len(req.NewPassword) > adminuser.MaxPasswordLen:
+		fail(c, adminuser.ErrPasswordTooLong)
+		return
+	}
+	ctx := c.Request.Context()
+	if err := a.deps.SMS.Verify(ctx, req.Phone, sms.SceneResetPassword, req.Code); err != nil {
+		fail(c, err)
+		return
+	}
+	row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+		fail(c, sms.ErrInvalidCode)
+		return
+	case err != nil:
+		fail(c, err)
+		return
+	case row.Status != account.StatusActive:
+		fail(c, errDisabled)
+		return
+	}
+
+	hash, err := adminuser.HashPassword(req.NewPassword)
+	if err == nil {
+		err = a.deps.Accounts.UpdatePassword(ctx, row.ID, hash)
+	}
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	// 账号密码哈希已变化，旧会话已经无法认证。再清理 Redis 中的旧会话。
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := a.deps.Sessions.DestroyAll(cleanupCtx, row.ID); err != nil {
+		a.deps.Logger.WarnContext(cleanupCtx, "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
+	}
+	httpx.NoData(c)
+}
+
+func (a *API) requireUser(c *gin.Context) {
+	id, _ := c.Cookie(usersession.CookieName)
+	aid, err := a.deps.Sessions.Resolve(c.Request.Context(), id)
+	if err != nil {
+		fail(c, err)
+		c.Abort()
+		return
+	}
+	row, err := a.deps.Accounts.GetByID(c.Request.Context(), aid)
+	switch {
+	case errors.Is(err, account.ErrNotFound), err == nil &&
+		(row.Status != account.StatusActive || !usersession.MatchesCredential(id, row.PasswordHash)):
+		if err := a.deps.Sessions.Destroy(c.Request.Context(), id); err != nil {
+			a.deps.Logger.WarnContext(c.Request.Context(), "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
+		}
+		fail(c, usersession.ErrNoSession)
+		c.Abort()
+	case err != nil:
+		fail(c, err)
+		c.Abort()
+	default:
+		c.Set(userKey, row)
+		c.Next()
+	}
+}
+
+func (a *API) renewCookie(c *gin.Context) {
+	id, _ := c.Cookie(usersession.CookieName)
+	a.deps.Sessions.SetCookie(c, id)
+	c.Next()
+}
+
+func (a *API) logout(c *gin.Context) {
+	id, _ := c.Cookie(usersession.CookieName)
+	if err := a.deps.Sessions.Destroy(c.Request.Context(), id); err != nil {
+		fail(c, err)
+		return
+	}
+	a.deps.Sessions.ClearCookie(c)
+	httpx.NoData(c)
+}
+
+func (a *API) me(c *gin.Context) {
+	httpx.OK(c, accountResponse(currentUser(c)))
+}
+
+func currentUser(c *gin.Context) *account.Account {
+	return c.MustGet(userKey).(*account.Account)
+}
+
+type accountItem struct {
+	ID          string `json:"account_id"`
+	Phone       string `json:"phone"`
+	HasPassword bool   `json:"has_password"`
+}
+
+func accountResponse(row *account.Account) accountItem {
+	return accountItem{ID: strconv.FormatInt(row.ID, 10), Phone: row.Phone, HasPassword: row.HasPassword()}
+}
+
+func validPhone(c *gin.Context, phone string) bool {
+	if account.ValidPhone(phone) {
+		return true
+	}
+	httpx.ErrorL(c, http.StatusBadRequest, "phone 须为中国大陆 11 位手机号")
+	return false
+}

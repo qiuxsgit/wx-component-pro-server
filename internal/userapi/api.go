@@ -1,0 +1,130 @@
+// Package userapi 注册租户侧账号与租户接口。
+package userapi
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+)
+
+type AccountStore interface {
+	GetByID(context.Context, int64) (*account.Account, error)
+	GetByPhone(context.Context, string) (*account.Account, error)
+	GetOrCreateByPhone(context.Context, string) (*account.Account, bool, error)
+	UpdatePassword(context.Context, int64, string) error
+	TouchLogin(context.Context, int64, string) error
+}
+
+type TenantStore interface {
+	Create(context.Context, tenant.CreateParams) (*tenant.Tenant, error)
+	ListMemberships(context.Context, int64) ([]tenant.Membership, error)
+}
+
+type SettingStore interface {
+	Get(context.Context) (*platformsetting.Settings, error)
+}
+
+type SMSCodes interface {
+	Send(ctx context.Context, phone, scene, ip string) error
+	Verify(ctx context.Context, phone, scene, code string) error
+}
+
+type Deps struct {
+	Accounts AccountStore
+	Tenants  TenantStore
+	Settings SettingStore
+	Cache    cache.Cache
+	Captcha  captcha.Verifier
+	SMS      SMSCodes
+	Sessions *usersession.Store
+	Logger   *slog.Logger
+}
+
+type API struct {
+	deps       Deps
+	resetSlots chan struct{}
+}
+
+func New(d Deps) *API {
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
+	return &API{deps: d, resetSlots: make(chan struct{}, 16)}
+}
+
+// Register exposes account and tenant entry points under /api/v1.
+func (a *API) Register(g *gin.RouterGroup) {
+	g.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	})
+
+	auth := g.Group("/auth")
+	auth.GET("/captcha", a.challenge)
+	auth.POST("/sms-code", a.sendCode)
+	auth.POST("/login/sms", a.loginSMS)
+	auth.POST("/login/password", a.loginPassword)
+	auth.POST("/password", a.resetPassword)
+	auth.POST("/logout", a.requireUser, a.logout)
+
+	protected := g.Group("", a.requireUser, a.renewCookie)
+	protected.GET("/auth/me", a.me)
+	protected.GET("/tenants", a.listTenants)
+	protected.POST("/tenants", a.createTenant)
+}
+
+var (
+	errDisabled  = errors.New("userapi: 账号已停用")
+	errLocked    = errors.New("userapi: 密码尝试已锁定")
+	errLoginBusy = errors.New("userapi: 密码验证正在进行")
+)
+
+func fail(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, captcha.ErrInvalid):
+		httpx.ErrorS(c, httpx.SubCaptchaInvalid, "图形验证码错误或已过期")
+	case errors.Is(err, sms.ErrTooFrequent):
+		httpx.ErrorS(c, httpx.SubSMSTooFrequent, "短信发送过于频繁，请稍后再试")
+	case errors.Is(err, sms.ErrDailyQuota):
+		httpx.ErrorS(c, httpx.SubSMSDailyQuotaExhausted, "今日短信额度已用完")
+	case errors.Is(err, sms.ErrInvalidCode):
+		httpx.ErrorS(c, httpx.SubSMSCodeInvalid, "短信验证码错误或已过期")
+	case errors.Is(err, adminuser.ErrBadCredentials):
+		httpx.ErrorS(c, httpx.SubBadCredentials, "手机号或密码错误")
+	case errors.Is(err, errLocked):
+		httpx.ErrorS(c, httpx.SubPasswordLocked, "密码错误次数过多，请稍后再试")
+	case errors.Is(err, errLoginBusy):
+		httpx.ErrorS(c, httpx.SubTooManyRequests, "请求过于频繁，请稍后再试")
+	case errors.Is(err, errDisabled):
+		httpx.ErrorS(c, httpx.SubAccountDisabled, "账号已停用")
+	case errors.Is(err, usersession.ErrNoSession):
+		httpx.ErrorS(c, httpx.SubNotLoggedIn, "未登录或登录已失效")
+	case errors.Is(err, tenant.ErrInvalidName), errors.Is(err, adminuser.ErrPasswordTooShort), errors.Is(err, adminuser.ErrPasswordTooLong):
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, tenant.ErrQuotaExceeded):
+		httpx.ErrorS(c, httpx.SubTenantQuotaExceeded, "已达到可创建租户数上限")
+	default:
+		httpx.Fail(c, http.StatusInternalServerError, "操作失败，请稍后再试", err)
+	}
+}
+
+func bind(c *gin.Context, dst any) bool {
+	if c.ContentType() == "application/json" && c.ShouldBindJSON(dst) == nil {
+		return true
+	}
+	httpx.ErrorL(c, http.StatusBadRequest, "请求体须为 JSON")
+	return false
+}

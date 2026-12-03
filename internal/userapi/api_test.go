@@ -1,0 +1,381 @@
+package userapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+)
+
+const phone = "13800000000"
+
+type fixture struct {
+	router       *gin.Engine
+	cache        *cache.Local
+	accounts     *fakeAccounts
+	codes        *fakeSMS
+	tenants      *fakeTenants
+	settings     *platformsetting.Settings
+	sessionCache *failingIndexCache
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	f := fixture{router: gin.New(), cache: cache.NewLocal(), accounts: &fakeAccounts{},
+		codes: &fakeSMS{}, tenants: &fakeTenants{}, settings: &platformsetting.Settings{TenantQuotaDefault: 1}}
+	f.sessionCache = &failingIndexCache{Cache: f.cache}
+	if err := f.router.SetTrustedProxies(nil); err != nil {
+		t.Fatal(err)
+	}
+	New(Deps{Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
+		Captcha: fakeCaptcha{}, SMS: f.codes, Sessions: usersession.NewStore(f.sessionCache)}).Register(f.router.Group("/api/v1"))
+	return f
+}
+
+type response struct {
+	Code    int             `json:"code"`
+	SubCode int             `json:"subCode"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func (f fixture) request(t *testing.T, method, path, body string, cookie *http.Cookie) (response, []*http.Cookie) {
+	t.Helper()
+	req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s %s status=%d body=%s", method, path, w.Code, w.Body.String())
+	}
+	var envelope response
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	return envelope, w.Result().Cookies()
+}
+
+func (f fixture) loginSMS(t *testing.T) *http.Cookie {
+	t.Helper()
+	res, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
+	if res.Code != 200 || len(cookies) != 1 || cookies[0].Name != usersession.CookieName {
+		t.Fatalf("SMS login = %+v, %v", res, cookies)
+	}
+	return cookies[0]
+}
+
+func TestCaptchaAndSMSRequests(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 30; i++ {
+		res, _ := f.request(t, http.MethodGet, "/auth/captcha", "", nil)
+		if res.Code != 200 || !strings.Contains(string(res.Data), `"captcha_id":"challenge"`) {
+			t.Fatalf("captcha = %+v", res)
+		}
+	}
+	res, _ := f.request(t, http.MethodGet, "/auth/captcha", "", nil)
+	if res.SubCode != httpx.SubTooManyRequests {
+		t.Fatalf("captcha rate limit = %+v", res)
+	}
+	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"login","captcha_value":"bad"}`, nil)
+	if res.SubCode != httpx.SubCaptchaInvalid || f.codes.sent != "" {
+		t.Fatalf("bad captcha = %+v, sent=%q", res, f.codes.sent)
+	}
+	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"reset_password","captcha_value":"ABCD"}`, nil)
+	if res.Code != 200 || f.codes.sent != "" {
+		t.Fatalf("unknown reset = %+v, sent=%q", res, f.codes.sent)
+	}
+	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"login","captcha_value":"ABCD"}`, nil)
+	if res.Code != 200 || f.codes.sent != sms.SceneLogin {
+		t.Fatalf("login send = %+v, sent=%q", res, f.codes.sent)
+	}
+	f.codes.sendErr = sms.ErrDailyQuota
+	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"login","captcha_value":"ABCD"}`, nil)
+	if res.SubCode != httpx.SubSMSDailyQuotaExhausted {
+		t.Fatalf("daily quota = %+v", res)
+	}
+}
+
+func TestSMSLoginPasswordResetAndLogout(t *testing.T) {
+	f := newFixture(t)
+	first := f.loginSMS(t)
+	second := f.loginSMS(t)
+	res, cookies := f.request(t, http.MethodGet, "/auth/me", "", first)
+	if res.Code != 200 || string(res.Data) != `{"account_id":"9007199254740993","phone":"13800000000","has_password":false}` ||
+		len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("me = %s, cookies=%v", res.Data, cookies)
+	}
+	res, _ = f.request(t, http.MethodPost, "/auth/password", `{"phone":"13800000000","code":"123456","new_password":"newpass"}`, nil)
+	if res.Code != 200 || f.codes.verified != sms.SceneResetPassword {
+		t.Fatalf("reset = %+v, verification %q", res, f.codes.verified)
+	}
+	for _, stale := range []*http.Cookie{first, second} {
+		res, _ = f.request(t, http.MethodGet, "/auth/me", "", stale)
+		if res.SubCode != httpx.SubNotLoggedIn {
+			t.Fatalf("old session = %+v", res)
+		}
+	}
+	res, cookies = f.request(t, http.MethodPost, "/auth/login/password", `{"phone":"13800000000","password":"newpass"}`, nil)
+	if res.Code != 200 || len(cookies) != 1 {
+		t.Fatalf("password login = %+v, %v", res, cookies)
+	}
+	fresh := cookies[0]
+	res, cookies = f.request(t, http.MethodPost, "/auth/logout", "", fresh)
+	if res.Code != 200 || len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+		t.Fatalf("logout = %+v, %v", res, cookies)
+	}
+	res, _ = f.request(t, http.MethodGet, "/auth/me", "", fresh)
+	if res.SubCode != httpx.SubNotLoggedIn {
+		t.Fatalf("logged-out session = %+v", res)
+	}
+}
+
+func TestPasswordLockDoesNotBlockSMSLogin(t *testing.T) {
+	f := newFixture(t)
+	hash, err := adminuser.HashPassword("right-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.accounts.row = &account.Account{ID: 1, Phone: phone, Status: account.StatusActive, PasswordHash: hash}
+	for i := 1; i <= 10; i++ {
+		res, _ := f.request(t, http.MethodPost, "/auth/login/password", `{"phone":"13800000000","password":"wrong-secret"}`, nil)
+		want := httpx.SubBadCredentials
+		if i == 10 {
+			want = httpx.SubPasswordLocked
+		}
+		if res.SubCode != want {
+			t.Fatalf("attempt %d = %+v, want %d", i, res, want)
+		}
+	}
+	f.loginSMS(t)
+	res, _ := f.request(t, http.MethodPost, "/auth/login/password", `{"phone":"13800000000","password":"right-secret"}`, nil)
+	if res.SubCode != httpx.SubPasswordLocked {
+		t.Fatalf("locked correct password = %+v", res)
+	}
+}
+
+func TestTenantQuotaAndList(t *testing.T) {
+	f := newFixture(t)
+	login := f.loginSMS(t)
+	f.settings.TenantQuotaDefault = 0
+	res, _ := f.request(t, http.MethodPost, "/tenants", `{"name":"华翠"}`, login)
+	if res.SubCode != httpx.SubTenantQuotaExceeded {
+		t.Fatalf("global quota = %+v", res)
+	}
+	override := 1
+	f.accounts.row.TenantQuota = &override
+	res, _ = f.request(t, http.MethodPost, "/tenants", `{"name":"华翠"}`, login)
+	if res.Code != 201 || !strings.Contains(string(res.Data), `"tenant_id":"9007199254740994"`) {
+		t.Fatalf("create = %+v, data=%s", res, res.Data)
+	}
+	res, _ = f.request(t, http.MethodGet, "/tenants", "", login)
+	if res.Code != 200 || string(res.Data) != `[{"tenant_id":"9007199254740994","name":"华翠","status":1,"role":"owner"}]` {
+		t.Fatalf("list = %+v, data=%s", res, res.Data)
+	}
+	f.accounts.row.Status = account.StatusDisabled
+	res, _ = f.request(t, http.MethodGet, "/tenants", "", login)
+	if res.SubCode != httpx.SubNotLoggedIn {
+		t.Fatalf("disabled session = %+v", res)
+	}
+}
+
+func TestPasswordResetRevokesSessionsWhenCacheCleanupFails(t *testing.T) {
+	f := newFixture(t)
+	old := f.loginSMS(t)
+	f.sessionCache.fail = true
+	res, _ := f.request(t, http.MethodPost, "/auth/password",
+		`{"phone":"13800000000","code":"123456","new_password":"newpass"}`, nil)
+	if res.Code != 200 {
+		t.Errorf("password update = %+v", res)
+	}
+	res, _ = f.request(t, http.MethodGet, "/auth/me", "", old)
+	if res.SubCode != httpx.SubNotLoggedIn {
+		t.Errorf("old session after reset = %+v", res)
+	}
+	fresh := f.loginSMS(t)
+	res, _ = f.request(t, http.MethodGet, "/auth/me", "", fresh)
+	if res.Code != 200 {
+		t.Errorf("new session after reset = %+v", res)
+	}
+}
+
+func TestResetSMSResponseDoesNotWaitForProvider(t *testing.T) {
+	f := newFixture(t)
+	f.accounts.row = &account.Account{ID: 1, Phone: phone, Status: account.StatusActive}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	f.codes.sendHook = func() { close(entered); <-release }
+	f.codes.sendErr = sms.ErrTooFrequent
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/sms-code",
+		strings.NewReader(`{"phone":"13800000000","scene":"reset_password","captcha_value":"ABCD"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { defer close(done); f.router.ServeHTTP(w, req) }()
+	select {
+	case <-done:
+		if !strings.Contains(w.Body.String(), `"code":200`) {
+			t.Fatalf("reset response = %s", w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reset response waited for SMS provider")
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("registered account did not attempt SMS delivery")
+	}
+}
+
+func TestConcurrentPasswordAttemptDoesNotStartAnotherCheck(t *testing.T) {
+	f := newFixture(t)
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	f.accounts.lookupHook = func() { entered <- struct{}{}; <-release }
+	body := `{"phone":"13800000000","password":"wrong-secret"}`
+	start := func() <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/password", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			f.router.ServeHTTP(w, req)
+			done <- w
+		}()
+		return done
+	}
+	first := start()
+	defer func() { close(release); <-first }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("first attempt did not reach database")
+	}
+	select {
+	case w := <-start():
+		if !strings.Contains(w.Body.String(), `"subCode":42901`) {
+			t.Fatalf("concurrent attempt = %s", w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("concurrent attempt also entered credential check")
+	}
+}
+
+type fakeAccounts struct {
+	row        *account.Account
+	lookupHook func()
+}
+
+func (f *fakeAccounts) GetByID(_ context.Context, id int64) (*account.Account, error) {
+	if f.row == nil || f.row.ID != id {
+		return nil, account.ErrNotFound
+	}
+	copy := *f.row
+	return &copy, nil
+}
+func (f *fakeAccounts) GetByPhone(ctx context.Context, phone string) (*account.Account, error) {
+	if f.lookupHook != nil {
+		f.lookupHook()
+	}
+	if f.row == nil || f.row.Phone != phone {
+		return nil, account.ErrNotFound
+	}
+	return f.GetByID(ctx, f.row.ID)
+}
+func (f *fakeAccounts) GetOrCreateByPhone(ctx context.Context, phone string) (*account.Account, bool, error) {
+	if f.row != nil {
+		a, err := f.GetByPhone(ctx, phone)
+		return a, false, err
+	}
+	f.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive}
+	a, err := f.GetByID(ctx, f.row.ID)
+	return a, true, err
+}
+func (f *fakeAccounts) UpdatePassword(_ context.Context, _ int64, hash string) error {
+	f.row.PasswordHash = hash
+	return nil
+}
+func (*fakeAccounts) TouchLogin(context.Context, int64, string) error { return nil }
+
+type fakeCaptcha struct{}
+
+func (fakeCaptcha) Challenge(context.Context) (captcha.Challenge, error) {
+	return captcha.Challenge{Provider: "image", CaptchaID: "challenge", Image: "png"}, nil
+}
+func (fakeCaptcha) Verify(_ context.Context, _, value, _ string) error {
+	if value != "ABCD" {
+		return captcha.ErrInvalid
+	}
+	return nil
+}
+
+type fakeSMS struct {
+	sent, verified string
+	sendErr        error
+	sendHook       func()
+}
+
+func (f *fakeSMS) Send(_ context.Context, _, scene, _ string) error {
+	if f.sendHook != nil {
+		f.sendHook()
+	}
+	f.sent = scene
+	return f.sendErr
+}
+func (f *fakeSMS) Verify(_ context.Context, _, scene, code string) error {
+	f.verified = scene
+	if code != "123456" {
+		return sms.ErrInvalidCode
+	}
+	return nil
+}
+
+type fakeSettings struct{ row *platformsetting.Settings }
+
+type failingIndexCache struct {
+	cache.Cache
+	fail bool
+}
+
+func (c *failingIndexCache) DelIndex(ctx context.Context, index string) error {
+	if c.fail {
+		return errors.New("simulated index failure")
+	}
+	return c.Cache.DelIndex(ctx, index)
+}
+
+func (f fakeSettings) Get(context.Context) (*platformsetting.Settings, error) { return f.row, nil }
+
+type fakeTenants struct{ list []tenant.Membership }
+
+func (f *fakeTenants) Create(_ context.Context, p tenant.CreateParams) (*tenant.Tenant, error) {
+	if *p.SelfServiceQuota <= len(f.list) {
+		return nil, tenant.ErrQuotaExceeded
+	}
+	tn := tenant.Tenant{ID: 9007199254740994, Name: p.Name, Status: tenant.StatusActive}
+	f.list = append(f.list, tenant.Membership{Tenant: tn, Role: tenantperm.RoleOwner})
+	return &tn, nil
+}
+func (f *fakeTenants) ListMemberships(context.Context, int64) ([]tenant.Membership, error) {
+	return f.list, nil
+}

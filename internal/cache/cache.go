@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+// Quota 表示一个计数键的上限，以及首次使用时设置的存活时间。
+type Quota struct {
+	Key   string
+	Limit int64
+	TTL   time.Duration
+}
+
 // Cache 是缓存后端的统一接口。
 type Cache interface {
 	// Ping 探测后端是否可达。local 恒成功；redis 实际发一次 PING。
@@ -25,4 +32,22 @@ type Cache interface {
 	ReleaseLock(ctx context.Context, key, token string) error
 	// Incr 原子自增并返回新值，键不存在时从 0 开始。
 	Incr(ctx context.Context, key string) (int64, error)
+	// GetDel 原子地返回并删除键。
+	GetDel(ctx context.Context, key string) (string, bool, error)
+	// CompareAndSwap 仅更新存在且等于 old 的键，保留原 TTL。next 为空时删除键。
+	CompareAndSwap(ctx context.Context, key, old, next string) (bool, error)
+	// IncrWithTTL 原子自增并刷新 TTL。
+	IncrWithTTL(ctx context.Context, key string, ttl time.Duration) (int64, error)
+	// TakeQuota 全部检查通过后才自增。返回首个用尽额度的下标，成功时返回 -1。
+	TakeQuota(ctx context.Context, quotas []Quota) (int, error)
+	// ReturnQuota 退回已预留的额度，保留计数的 TTL，计数归零时删除键。
+	ReturnQuota(ctx context.Context, keys []string) error
+	// SetIndexed 写入键并登记到索引，索引的存活时间覆盖其成员。
+	SetIndexed(ctx context.Context, key, index, value string, ttl time.Duration) error
+	// GetIndexed 读取并续期，索引键由 indexPrefix 和存储值拼接。
+	GetIndexed(ctx context.Context, key, indexPrefix string, ttl time.Duration) (string, bool, error)
+	// DelIndexed 删除键及其在 indexPrefix + 存储值对应索引中的记录。
+	DelIndexed(ctx context.Context, key, indexPrefix string) error
+	// DelIndex 删除索引及其所有成员键。
+	DelIndex(ctx context.Context, index string) error
 }

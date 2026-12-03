@@ -9,8 +9,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **能力全集与实施阶段见父工作区 `docs/capability-inventory.md`，设计见 `docs/superpowers/specs/`——动手前必读。**
 
-**边界**：本服务只做微信服务商通道。用户体系、邀请关系、返利业务、会话签发全部归下游业务服务；
-`code2session` 只返回 `openid`/`unionid`/`session_key`，不建用户、不发 token。
+**边界**：本服务提供微信服务商通道和租户管理账号、会话。授权方终端用户体系、业务邀请关系、返利和业务会话归下游服务。
+`code2session` 返回 `openid`/`unionid`/`session_key`。
 
 ## Development Commands
 
@@ -88,7 +88,7 @@ Repository 持有注入的 `*idgen.Generator`，用 `ids.Insert(ctx, "<table>", 
 
 | 端点 | 信封 | 说明 |
 |------|------|------|
-| `/api/v1/...`、`/api/admin/v1/...` | **标准信封**，HTTP 恒 `200` | 成功 `{code:200,data}`／创建 `{code:201,data}`／无内容 `{code:200,data:null}`／错误 `{code:<400/401/404/429/500>,message,requestId}`。一律用 `httpx.OK/Created/NoData/ErrorL/Fail`，**禁止手写信封** |
+| `/api/v1/...`、`/api/admin/v1/...` | **标准信封**，HTTP 恒 `200` | 成功 `{code:200,data}`／创建 `{code:201,data}`／无内容 `{code:200,data:null}`／错误 `{code,subCode,message,requestId}`。一律用 `httpx.OK/Created/NoData/ErrorL/ErrorS/Fail` |
 | `/inner/...` | **`{code:0, msg, data}`** | **[重要] 下游契约，不可改**：下游业务服务按它解析，`code != 0` 即按失败处理。与标准信封的 `code:200` **刻意不同**，不要"顺手统一"。错误码固定小集合：1001 ticket 未就绪 / 1002 授权方需重新授权 / 1003 微信接口失败 / 1004 参数错误 / **1005 系统未初始化**。1005 由 `middleware.RequireInitialized` 就绪门统一短路；就绪检查失败但**不是**未初始化（读库失败、主密钥解不开密文）走 1003 并记 Error 日志。**当前无鉴权**，靠网络隔离，不对公网暴露 |
 | `/ops/...` 运维接口 | **标准信封**，HTTP 恒 `200` | 供外部定时任务调用（如令牌审计流水清理）。鉴权头 `X-Ops-Token`，仅在环境变量 `OPS_TOKEN` 配了值时才注册；未配时整组路由不存在 |
 | `/wx/...` 微信回调 | **无信封** | **三条出口，不再是「恒返 success」**（2026-08-17 起，见下） |

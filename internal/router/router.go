@@ -12,6 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/middleware"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/userapi"
 )
 
 // RuntimeRegistry 是路由装配真正用得到的那几件能力，由 bootstrap.Registry 实现。
@@ -42,6 +43,9 @@ type Deps struct {
 
 	// Admin 为空时不注册 /api/admin/v1。
 	Admin *adminapi.API
+
+	// User 为空时不注册 /api/v1。
+	User *userapi.API
 
 	// Ops 为空时不注册 /ops。
 	//
@@ -91,6 +95,9 @@ func New(d Deps) *gin.Engine {
 	// setup 那几个端点恰恰要在「未初始化且未登录」时可用。
 	if d.Admin != nil {
 		d.Admin.Register(r.Group("/api/admin/v1"))
+	}
+	if d.User != nil {
+		d.User.Register(r.Group("/api/v1"))
 	}
 
 	// 运维接口：标准信封，靠共享密钥头鉴权，由 opsapi 自己挂在组最前。

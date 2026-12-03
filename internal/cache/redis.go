@@ -50,7 +50,7 @@ func (r *Redis) Get(ctx context.Context, key string) (string, bool, error) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("cache.Redis.Get(%s): %w", key, err)
+		return "", false, fmt.Errorf("cache.Redis.Get: %w", err)
 	}
 	return v, true, nil
 }
@@ -64,7 +64,7 @@ func (r *Redis) Set(ctx context.Context, key, value string, ttl time.Duration) e
 
 func (r *Redis) Del(ctx context.Context, key string) error {
 	if err := r.c.Del(ctx, key).Err(); err != nil {
-		return fmt.Errorf("cache.Redis.Del(%s): %w", key, err)
+		return fmt.Errorf("cache.Redis.Del: %w", err)
 	}
 	return nil
 }
@@ -72,14 +72,14 @@ func (r *Redis) Del(ctx context.Context, key string) error {
 func (r *Redis) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
 	ok, err := r.c.SetNX(ctx, key, value, ttl).Result()
 	if err != nil {
-		return false, fmt.Errorf("cache.Redis.SetNX(%s): %w", key, err)
+		return false, fmt.Errorf("cache.Redis.SetNX: %w", err)
 	}
 	return ok, nil
 }
 
 func (r *Redis) ReleaseLock(ctx context.Context, key, token string) error {
 	if err := releaseLockScript.Run(ctx, r.c, []string{key}, token).Err(); err != nil && !errors.Is(err, redis.Nil) {
-		return fmt.Errorf("cache.Redis.ReleaseLock(%s): %w", key, err)
+		return fmt.Errorf("cache.Redis.ReleaseLock: %w", err)
 	}
 	return nil
 }

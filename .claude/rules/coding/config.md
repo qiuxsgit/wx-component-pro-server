@@ -35,6 +35,16 @@
 | `OPS_TOKEN` | (空) | `/ops` 组的 `X-Ops-Token` 期望值，供外部定时任务调 `POST /ops/token-audit/prune`。**留空即整组不注册**（不是「不鉴权」）。该组随管理端暴露在公网，安全性全压在它身上：`openssl rand -hex 32` 生成，并在 Nginx 再加限速与来源 IP 允许列表 |
 | `SETUP_TOKEN_FILE` | `./data/initial-setup-token` | 初始 token 落盘路径，权限 `0600`，初始化完成后删除。**生产必须填绝对路径**，与 `LOG_FILE` 同坑：启动脚本在 `nohup` 前不做 `cd`，相对路径按「执行脚本时所在目录」解析而非 `$APP_DIR` |
 
+## 租户登录
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `CAPTCHA_PROVIDER` | `image` | 租户 API 人机验证，当前支持图形验证码 |
+| `ALIYUN_SMS_ACCESS_KEY_ID`、`ALIYUN_SMS_ACCESS_KEY_SECRET`、`ALIYUN_SMS_SIGN_NAME`、`ALIYUN_SMS_TEMPLATE_CODE` | (空) | 四项同时设置以启用租户短信，模板变量为 `code`。由 `server` 在加载基础环境后读取 |
+
+租户 API 使用 Secure Cookie，反代 `/api/v1/` 时走 HTTPS。沿用管理端的来源 IP 约定，最外层反代覆盖
+`X-Forwarded-For`，后端端口仅对可信代理开放，验证码和短信的 IP 限频据此区分客户端。
+
 ## 微信开放平台第三方平台凭据
 
 **[重要] 这四项不走环境变量**（2026-08-15 起）。首次启动时服务进入未初始化状态，

@@ -129,11 +129,17 @@ func run() error {
 		TokenAudit:   auditRecorder,
 	})
 
+	userAPI, err := newUserAPI(db, ids, mc, logger)
+	if err != nil {
+		return err
+	}
+
 	r := router.New(router.Deps{
 		Logger:   logger,
 		Registry: registry,
 		Inner:    innerAPI,
 		Admin:    adminAPI,
+		User:     userAPI,
 		Ops:      newOpsAPI(cfg.Ops, auditRepo, logger),
 	})
 
