@@ -1,0 +1,146 @@
+//go:build integration
+
+package account_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
+)
+
+// 测试数据统一用 1990000 开头的手机号，清理按这个前缀删。
+const phonePrefix = "1990000"
+
+func newRepo(t *testing.T) *account.Repository {
+	t.Helper()
+	db := testdb.Open(t)
+	clean := func() { testdb.Exec(t, db, `DELETE FROM account WHERE phone LIKE ?`, phonePrefix+"%") }
+	clean()
+	t.Cleanup(clean)
+	return account.NewRepository(db, testdb.IDGen(t, db, "account"))
+}
+
+func TestCreateAndGet(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+
+	a, err := repo.Create(ctx, phonePrefix+"0001", "")
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if a.ID == 0 || a.Status != account.StatusActive || a.HasPassword() {
+		t.Fatalf("Create() = %+v", a)
+	}
+	if _, err := repo.Create(ctx, phonePrefix+"0001", ""); !errors.Is(err, account.ErrPhoneExists) {
+		t.Fatalf("重复 Create err = %v, want ErrPhoneExists", err)
+	}
+
+	byPhone, err := repo.GetByPhone(ctx, phonePrefix+"0001")
+	if err != nil || byPhone.ID != a.ID {
+		t.Fatalf("GetByPhone() = %+v, %v", byPhone, err)
+	}
+	if _, err := repo.GetByID(ctx, -999); !errors.Is(err, account.ErrNotFound) {
+		t.Fatalf("GetByID(不存在) err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestGetOrCreateByPhoneConcurrent(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	phone := phonePrefix + "0002"
+
+	// 两个并发的首次登录：一个新建，另一个撞唯一键后回查，拿到同一个账号。
+	var wg sync.WaitGroup
+	ids := make([]int64, 2)
+	created := make([]bool, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			a, c, err := repo.GetOrCreateByPhone(ctx, phone)
+			errs[i], created[i] = err, c
+			if a != nil {
+				ids[i] = a.ID
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("第 %d 个 GetOrCreateByPhone() error = %v", i, err)
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("两次拿到的账号不同：%d vs %d", ids[0], ids[1])
+	}
+	if created[0] == created[1] {
+		t.Fatalf("created = %v，应恰好一个为 true", created)
+	}
+}
+
+func TestUpdates(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	a, err := repo.Create(ctx, phonePrefix+"0003", "")
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	quota := 5
+	if err := repo.UpdatePassword(ctx, a.ID, "$2a$12$hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetStatus(ctx, a.ID, account.StatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetTenantQuota(ctx, a.ID, &quota); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.TouchLogin(ctx, a.ID, "203.0.113.1"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.GetByID(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasPassword() || got.Status != account.StatusDisabled || got.TenantQuota == nil ||
+		*got.TenantQuota != 5 || got.LastLoginIP != "203.0.113.1" || got.LastLoginAt == nil {
+		t.Fatalf("更新后 = %+v", got)
+	}
+
+	// 额度置回 nil：回到全局值。
+	if err := repo.SetTenantQuota(ctx, a.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.GetByID(ctx, a.ID); got.TenantQuota != nil {
+		t.Fatalf("TenantQuota = %v, want nil", *got.TenantQuota)
+	}
+}
+
+func TestList(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	for _, suffix := range []string{"0011", "0012", "0013"} {
+		if _, err := repo.Create(ctx, phonePrefix+suffix, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list, total, err := repo.List(ctx, account.ListFilter{PhonePrefix: phonePrefix + "001", Limit: 2})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if total != 3 || len(list) != 2 {
+		t.Fatalf("List() total = %d, len = %d, want 3 / 2", total, len(list))
+	}
+	// 新建的排前面。
+	if list[0].Phone != phonePrefix+"0013" {
+		t.Errorf("list[0] = %s, want 最新建的 %s", list[0].Phone, phonePrefix+"0013")
+	}
+}
