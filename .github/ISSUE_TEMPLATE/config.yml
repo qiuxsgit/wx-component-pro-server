@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题 / Security
+    url: https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/SECURITY.md
+    about: 请不要公开报告漏洞，按 SECURITY.md 发邮件
+  - name: 主仓库（Gitee）
+    url: https://gitee.com/qiuxsgit/wx-component-pro-server
+    about: GitHub 是镜像，Issue 与 PR 优先提到 Gitee

@@ -1,0 +1,19 @@
+name: 功能建议 / Feature request
+description: 提出新能力或改进
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的做法
+  - type: textarea
+    id: scope
+    attributes:
+      label: 是否属于本项目范围
+      description: 本项目只做微信服务商通道；用户体系、业务逻辑归下游服务（见 docs/capability-inventory.md）
