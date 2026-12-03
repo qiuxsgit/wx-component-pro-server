@@ -22,7 +22,7 @@ func TestParseDotEnvLine(t *testing.T) {
 		{name: "等号两侧有空格", line: "DB_NAME = wxcp ", wantKey: "DB_NAME", wantVal: "wxcp", wantOK: true},
 		{name: "export 前缀", line: "export DB_USER=appuser", wantKey: "DB_USER", wantVal: "appuser", wantOK: true},
 		{name: "值里有等号", line: "K=a=b", wantKey: "K", wantVal: "a=b", wantOK: true},
-		// 真实的 .env 里就有 DB_PASSWORD=Pa55@word 这种带符号的值。
+		// 密码里常带 @ 这类符号。
 		{name: "值里有特殊符号", line: "DB_PASSWORD=Pa55@word", wantKey: "DB_PASSWORD", wantVal: "Pa55@word", wantOK: true},
 		{name: "单引号原样", line: `K='a b\n#c'`, wantKey: "K", wantVal: `a b\n#c`, wantOK: true},
 		{name: "双引号转义", line: `K="a\nb"`, wantKey: "K", wantVal: "a\nb", wantOK: true},
