@@ -55,7 +55,7 @@ const errorBodyLimit = 512
 // 刻意是窄接口而非整个 *Service：转发器只该拿到「这个 appid 往哪推、用什么签名」，
 // 拿不到 Save / Delete / RotateSecret —— 数据面在类型层面就够不到管理面。
 type EndpointResolver interface {
-	Resolve(ctx context.Context, appID string) (*Endpoint, error)
+	ResolveDelivery(ctx context.Context, appID string, tenantID *int64) (*Endpoint, error)
 }
 
 // ForwarderDeps 是转发器依赖。
@@ -124,7 +124,7 @@ func (f *Forwarder) HandleWithReply(
 		return nil, callback.Skip("授权方 appid 缺失，无法确定下推地址")
 	}
 
-	ep, err := f.endpoints.Resolve(ctx, appID)
+	ep, err := f.endpoints.ResolveDelivery(ctx, appID, d.TenantID)
 	switch {
 	case errors.Is(err, ErrNoEndpoint):
 		// 地址不会在微信 20 秒的重推窗口里被人配上。补救是 status=3 让管理端筛得出来，

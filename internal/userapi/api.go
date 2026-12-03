@@ -48,22 +48,23 @@ type SMSCodes interface {
 }
 
 type Deps struct {
-	Claims        ClaimStore
-	AuthFlow      AuthorizationFlow
-	RedirectHosts []string
-	Authorizers   adminapi.TenantAuthorizers
-	Profiles      TenantProfileStore
-	Management    ManagementStore
-	Ownership     OwnershipStore
-	Oplog         LogStore
-	Accounts      AccountStore
-	Tenants       TenantStore
-	Settings      SettingStore
-	Cache         cache.Cache
-	Captcha       captcha.Verifier
-	SMS           SMSCodes
-	Sessions      *usersession.Store
-	Logger        *slog.Logger
+	TemplatePolicies adminapi.TemplatePolicies
+	Claims           ClaimStore
+	AuthFlow         AuthorizationFlow
+	RedirectHosts    []string
+	Authorizers      adminapi.TenantAuthorizers
+	Profiles         TenantProfileStore
+	Management       ManagementStore
+	Ownership        OwnershipStore
+	Oplog            LogStore
+	Accounts         AccountStore
+	Tenants          TenantStore
+	Settings         SettingStore
+	Cache            cache.Cache
+	Captcha          captcha.Verifier
+	SMS              SMSCodes
+	Sessions         *usersession.Store
+	Logger           *slog.Logger
 }
 
 type API struct {

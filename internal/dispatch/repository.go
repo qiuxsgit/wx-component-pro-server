@@ -34,11 +34,24 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 
 // Get 按授权方 appid 取配置；无行返回 ErrNoEndpoint。
 func (r *endpointRows) Get(ctx context.Context, appID string) (*Row, error) {
-	const q = `SELECT id, authorizer_appid, url, secret_enc, enabled, public_only, created_at, updated_at
+	return r.get(ctx, appID, nil)
+}
+
+func (r *endpointRows) GetForTenant(ctx context.Context, appID string, tenantID int64) (*Row, error) {
+	return r.get(ctx, appID, &tenantID)
+}
+
+func (r *endpointRows) get(ctx context.Context, appID string, tenantID *int64) (*Row, error) {
+	q := `SELECT id, authorizer_appid, url, secret_enc, enabled, public_only, created_at, updated_at
 		FROM authorizer_endpoint WHERE authorizer_appid = ?`
 
+	args := []any{appID}
+	if tenantID != nil {
+		q += " AND EXISTS (SELECT 1 FROM authorizer a WHERE a.appid=authorizer_endpoint.authorizer_appid AND a.tenant_id=?)"
+		args = append(args, *tenantID)
+	}
 	var row Row
-	err := r.db.QueryRowContext(ctx, q, appID).Scan(
+	err := r.db.QueryRowContext(ctx, q, args...).Scan(
 		&row.ID, &row.AuthorizerAppID, &row.URL, &row.SecretEnc,
 		&row.Enabled, &row.PublicOnly, &row.CreatedAt, &row.UpdatedAt,
 	)

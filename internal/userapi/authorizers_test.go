@@ -13,14 +13,17 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 func TestRegisteredAuthorizerScopes(t *testing.T) {
@@ -32,6 +35,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
+		"POST /commit": tenantperm.MPCodeCommit, "POST /callback-events/:id/replay": tenantperm.CallbackReplay,
 		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
 		"GET /qrcode": PermMember, "GET /domain": PermMember, "GET /privacy": PermMember,
@@ -159,10 +163,14 @@ type matrixAuthorizers struct {
 	adminapi.AuthorizerStore
 	ClaimStore
 	adminapi.EndpointService
+	mp    *matrixMP
 	calls int
 }
 
 func (m *matrixAuthorizers) MPDev(context.Context) (adminapi.MPDevService, error) {
+	if m.mp != nil {
+		return m.mp, nil
+	}
 	m.calls++
 	return nil, mpdev.ErrNotMiniProgram
 }
@@ -213,7 +221,7 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	services := &matrixAuthorizers{}
 	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, Claims: services, Authorizers: admin.TenantAuthorizers()})
+		Management: scopes, Ownership: scopes, Claims: services, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
 	a.Register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
@@ -227,8 +235,12 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 				for _, assigned := range []bool{false, true} {
 					for _, granted := range []bool{false, true} {
 						*scopes = scopeData{role: role, status: tenant.StatusActive, owner: owned, assigned: assigned, granted: granted}
+						services.mp = nil
+						if strings.HasSuffix(route.Path, "/commit") {
+							services.mp = &matrixMP{calls: &services.calls}
+						}
 						services.calls = 0
-						res, _ := f.request(t, route.Method, path, `{"url":"https://notify.example","action":"set"}`, sid)
+						res, _ := f.request(t, route.Method, path, `{"url":"https://notify.example","action":"set","template_id":"42","user_version":"v1"}`, sid)
 						want := 0
 						switch {
 						case owned != 1 || (role == tenantperm.RoleUser && !assigned):
@@ -246,6 +258,101 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+type matrixMP struct {
+	adminapi.MPDevService
+	calls *int
+}
+
+func (m *matrixMP) Commit(_ context.Context, app string, in mpdev.CommitInput) (*mpversion.Version, error) {
+	if app != "wx" || in.TemplateID != 42 {
+		panic("unexpected upload")
+	}
+	(*m.calls)++
+	return &mpversion.Version{}, nil
+}
+func (m *matrixMP) Templates(context.Context, int) ([]wxopen.Template, error) {
+	return []wxopen.Template{{TemplateID: 42}, {TemplateID: 43}, {TemplateID: 44}}, nil
+}
+
+func (m *matrixAuthorizers) Policies(context.Context, []int64) (map[int64]mpdev.TemplatePolicy, error) {
+	return map[int64]mpdev.TemplatePolicy{42: {Visibility: 2, TenantIDs: []int64{1}}, 44: {Visibility: 1}}, nil
+}
+
+type matrixCallbacks struct{ adminapi.CallbackStore }
+
+func (matrixCallbacks) List(_ context.Context, f callback.ListFilter) ([]*callback.Event, error) {
+	if f.Scope == nil || f.Scope.TenantID != 1 || f.Scope.AccountID == nil {
+		panic("missing user scope")
+	}
+	return []*callback.Event{{ID: 7, Payload: []byte("tenant-payload"), RawEncrypted: "secret-envelope"}}, nil
+}
+func (matrixCallbacks) CountByFilter(_ context.Context, f callback.ListFilter) (int, error) {
+	if f.Scope == nil || f.Scope.TenantID != 1 || f.Scope.AccountID == nil {
+		panic("missing user scope")
+	}
+	return 1, nil
+}
+func (matrixCallbacks) GetFiltered(_ context.Context, id int64, f callback.ListFilter) (*callback.Event, error) {
+	if id != 7 || f.Scope == nil || f.Scope.TenantID != 1 || (f.AuthorizerAppID != "" && f.AuthorizerAppID != "wx") {
+		return nil, callback.ErrEventNotFound
+	}
+	return &callback.Event{ID: id, Payload: []byte("tenant-payload"), RawEncrypted: "secret-envelope", AuthorizerAppID: "wx"}, nil
+}
+func (matrixCallbacks) MarkProcessed(context.Context, int64, int8, string) error { return nil }
+func (m *matrixAuthorizers) CallbackRepo() adminapi.CallbackStore                { return matrixCallbacks{} }
+func (m *matrixAuthorizers) Replayer(context.Context) (adminapi.Replayer, error) { return m, nil }
+func (m *matrixAuthorizers) ReplayEvent(_ context.Context, e *callback.Event, tid *int64) error {
+	if tid == nil || *tid != 1 || e.ID != 7 {
+		panic("unexpected replay scope")
+	}
+	m.calls++
+	return nil
+}
+
+func TestTenantTemplateListAndHiddenResources(t *testing.T) {
+	f := newFixture(t)
+	scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
+	services := &matrixAuthorizers{}
+	services.mp = &matrixMP{calls: &services.calls}
+	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
+	f.router = gin.New()
+	a.Register(f.router.Group("/api/v1"))
+	cookie := f.loginSMS(t)
+	list, _ := f.request(t, "GET", "/tenants/1/templates", "", cookie)
+	var d struct {
+		Items []struct {
+			ID string `json:"template_id"`
+		}
+	}
+	if err := json.Unmarshal(list.Data, &d); err != nil || len(d.Items) != 2 || d.Items[0].ID != "42" || d.Items[1].ID != "44" {
+		t.Fatalf("template list %s %v", list.Data, err)
+	}
+	scopes.role, scopes.granted, scopes.assigned = tenantperm.RoleUser, true, true
+	page, _ := f.request(t, "GET", "/tenants/1/callback-events", "", cookie)
+	if page.Code != 200 || strings.Contains(string(page.Data), "payload") || strings.Contains(string(page.Data), "secret-envelope") {
+		t.Fatalf("callback page %+v", page)
+	}
+	detail, _ := f.request(t, "GET", "/tenants/1/callback-events/7", "", cookie)
+	if detail.Code != 200 || !strings.Contains(string(detail.Data), "tenant-payload") || strings.Contains(string(detail.Data), "secret-envelope") {
+		t.Fatalf("callback detail %+v", detail)
+	}
+	denied, _ := f.request(t, "GET", "/tenants/1/callback-events/8", "", cookie)
+	if denied.SubCode != 40401 {
+		t.Fatalf("hidden detail %+v", denied)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"/tenants/1/authorizers/wx/commit", `{"template_id":"43","user_version":"v1"}`},
+		{"/tenants/1/authorizers/wx/callback-events/8/replay", ""},
+		{"/tenants/1/authorizers/wxother/callback-events/7/replay", ""},
+	} {
+		res, _ := f.request(t, "POST", tc.path, tc.body, cookie)
+		if res.SubCode != 40401 || services.calls != 0 {
+			t.Fatalf("%s %+v calls=%d", tc.path, res, services.calls)
 		}
 	}
 }

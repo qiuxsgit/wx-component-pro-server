@@ -356,6 +356,10 @@ func TestTenantSavePersistsPublicNetworkPolicy(t *testing.T) {
 	}
 }
 
+func (m *memStore) GetForTenant(ctx context.Context, appID string, _ int64) (*dispatch.Row, error) {
+	return m.Get(ctx, appID)
+}
+
 func (m *memStore) WithTenant(_ context.Context, _ int64, _ string, op func(dispatch.Store) error) error {
 	return op(m)
 }

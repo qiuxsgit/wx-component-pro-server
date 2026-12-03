@@ -32,9 +32,9 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 // 三种模式与后续行为见 InsertMode 的注释。
 func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode, error) {
 	const q = `INSERT INTO callback_event
-		(id, source, authorizer_appid, info_type, msg_type, idempotency_key,
+		(id, tenant_id, source, authorizer_appid, info_type, msg_type, idempotency_key,
 		 raw_encrypted, payload, process_status, process_error, received_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	var duplicated bool
 	err := r.ids.Insert(ctx, "callback_event", func(id int64) error {
@@ -44,7 +44,7 @@ func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode,
 		}
 
 		_, err := r.db.ExecContext(ctx, q,
-			id, e.Source, e.AuthorizerAppID, e.InfoType, e.MsgType, e.IdempotencyKey,
+			id, e.TenantID, e.Source, e.AuthorizerAppID, e.InfoType, e.MsgType, e.IdempotencyKey,
 			e.RawEncrypted, payload, e.ProcessStatus, e.ProcessError, e.ReceivedAt)
 		if err != nil {
 			// 幂等键撞了不是错误，交给下面回查那一行判断。
@@ -65,7 +65,7 @@ func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode,
 		return ModeFresh, nil
 	}
 
-	id, status, err := r.findByIdempotencyKey(ctx, e.IdempotencyKey)
+	id, status, err := r.findByIdempotencyKey(ctx, e)
 	if err != nil {
 		return 0, err
 	}
@@ -104,12 +104,12 @@ func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode,
 }
 
 // findByIdempotencyKey 按幂等键回查行 id 与当前处理状态。
-func (r *Repository) findByIdempotencyKey(ctx context.Context, key string) (int64, int8, error) {
-	const q = `SELECT id, process_status FROM callback_event WHERE idempotency_key = ?`
+func (r *Repository) findByIdempotencyKey(ctx context.Context, event *Event) (int64, int8, error) {
+	const q = `SELECT id, process_status, tenant_id FROM callback_event WHERE idempotency_key = ?`
 
 	var id int64
 	var status int8
-	err := r.db.QueryRowContext(ctx, q, key).Scan(&id, &status)
+	err := r.db.QueryRowContext(ctx, q, event.IdempotencyKey).Scan(&id, &status, &event.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 撞了唯一键却查不到那一行：只可能是它在这两步之间被删掉了
 		// （本服务没有内置清理命令，留存期由部署方按 received_at 手工分批删除，
@@ -157,6 +157,14 @@ const listColumns = `id, source, authorizer_appid, info_type, msg_type, idempote
 func buildFilter(f ListFilter) (string, []any) {
 	where := " WHERE 1=1"
 	args := make([]any, 0, 3)
+	if f.Scope != nil {
+		where += " AND tenant_id = ?"
+		args = append(args, f.Scope.TenantID)
+		if f.Scope.AccountID != nil {
+			where += " AND EXISTS (SELECT 1 FROM member_authorizer m WHERE m.tenant_id=callback_event.tenant_id AND m.account_id=? AND m.authorizer_appid=callback_event.authorizer_appid)"
+			args = append(args, *f.Scope.AccountID)
+		}
+	}
 	if f.InfoType != "" {
 		where += " AND info_type = ?"
 		args = append(args, f.InfoType)
@@ -217,14 +225,19 @@ func (r *Repository) CountByFilter(ctx context.Context, f ListFilter) (int, erro
 
 // GetByID 取单条流水，**含 payload 与 raw_encrypted**——详情页要看内容，重放要用密文。
 func (r *Repository) GetByID(ctx context.Context, id int64) (*Event, error) {
-	const q = `SELECT id, source, authorizer_appid, info_type, msg_type, idempotency_key,
+	return r.GetFiltered(ctx, id, ListFilter{})
+}
+
+func (r *Repository) GetFiltered(ctx context.Context, id int64, f ListFilter) (*Event, error) {
+	where, args := buildFilter(f)
+	q := `SELECT id, tenant_id, source, authorizer_appid, info_type, msg_type, idempotency_key,
 		raw_encrypted, payload, process_status, process_error, received_at
-		FROM callback_event WHERE id = ?`
+		FROM callback_event` + where + " AND id=?"
 
 	var e Event
 	var raw sql.NullString
-	err := r.db.QueryRowContext(ctx, q, id).Scan(
-		&e.ID, &e.Source, &e.AuthorizerAppID, &e.InfoType, &e.MsgType, &e.IdempotencyKey,
+	err := r.db.QueryRowContext(ctx, q, append(args, id)...).Scan(
+		&e.ID, &e.TenantID, &e.Source, &e.AuthorizerAppID, &e.InfoType, &e.MsgType, &e.IdempotencyKey,
 		&raw, &e.Payload, &e.ProcessStatus, &e.ProcessError, &e.ReceivedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

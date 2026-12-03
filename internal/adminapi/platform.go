@@ -13,6 +13,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 )
 
 // 分页上限。管理端只服务自己的账号，没有一次拉几千行的正当理由。
@@ -96,7 +97,12 @@ func clampInt(raw string, def, minVal, maxVal int) int {
 }
 
 func (a *API) listCallbackEvents(c *gin.Context) {
+	a.callbackEvents(c, nil)
+}
+
+func (a *API) callbackEvents(c *gin.Context, scope *callback.TenantScope) {
 	f := callback.ListFilter{
+		Scope:           scope,
 		InfoType:        c.Query("info_type"),
 		AuthorizerAppID: c.Query("authorizer_appid"),
 		Limit:           clampInt(c.Query("limit"), defaultPageSize, 1, maxPageSize),
@@ -159,22 +165,27 @@ func idParam(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-// getCallbackEvent 返回单条流水，含 payload。
-//
-// [重要] payload 按设计存的是全量解密内容，含 ticket 等凭据。这是**唯一**
-// 会把它带出服务端的端点，前提是调用方已通过管理员会话鉴权 ——
-// 排障与审计需要看到原文，这是建表时就做过的取舍（见 develop.sql 注释）。
-// 列表接口刻意不带它，见 callback.listColumns 的注释。
-func (a *API) getCallbackEvent(c *gin.Context) {
+func callbackNotFound(c *gin.Context, scope *callback.TenantScope) {
+	if scope != nil {
+		httpx.ErrorS(c, httpx.SubNotFound, "流水不存在")
+		return
+	}
+	httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
+}
+
+// getCallbackEvent returns the platform detail, including the full payload.
+func (a *API) getCallbackEvent(c *gin.Context) { a.callbackDetail(c, nil) }
+
+func (a *API) callbackDetail(c *gin.Context, scope *callback.TenantScope) {
 	id, ok := idParam(c)
 	if !ok {
 		return
 	}
 
-	e, err := a.d.Registry.CallbackRepo().GetByID(c.Request.Context(), id)
+	e, err := a.d.Registry.CallbackRepo().GetFiltered(c.Request.Context(), id, callback.ListFilter{Scope: scope})
 	if err != nil {
 		if errors.Is(err, callback.ErrEventNotFound) {
-			httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
+			callbackNotFound(c, scope)
 			return
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水详情失败", err)
@@ -204,20 +215,29 @@ func (a *API) getCallbackEvent(c *gin.Context) {
 // **对事件下推特别有用**：业务消息没有那个 10 分钟时效问题。微信已直推一段时间，
 // callback_event 里攒着一批落进「未注册/未配置」分支的业务消息 ——
 // 下推配好之后这批可以直接回放补投给下游。
-func (a *API) replayCallbackEvent(c *gin.Context) {
+func (a *API) replayCallbackEvent(c *gin.Context) { a.replayEvent(c, nil) }
+
+func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 	id, ok := idParam(c)
 	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
 
-	// 先取流水、再取管线：GetByID 不需要管线，这样在未初始化的实例上重放一个
+	// 先取流水、再取管线：查库不需要管线，这样在未初始化的实例上重放一个
 	// 不存在的 id 会正确地回 404「流水不存在」，而不是 409「尚未初始化」——
 	// 404 与 409 各归其位。
-	e, err := a.d.Registry.CallbackRepo().GetByID(ctx, id)
+	oplog.SetDetail(c, map[string]any{"event_id": strconv.FormatInt(id, 10)})
+	filter := callback.ListFilter{Scope: scope}
+	var tid *int64
+	if scope != nil {
+		filter.AuthorizerAppID = c.Param("appid")
+		tid = &scope.TenantID
+	}
+	e, err := a.d.Registry.CallbackRepo().GetFiltered(ctx, id, filter)
 	if err != nil {
 		if errors.Is(err, callback.ErrEventNotFound) {
-			httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
+			callbackNotFound(c, scope)
 			return
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水失败", err)
@@ -244,7 +264,7 @@ func (a *API) replayCallbackEvent(c *gin.Context) {
 
 	// source 与 eventID 都来自刚读出来的这一行：前者让授权方的未注册报文能落到
 	// 下推转发器（而不是直接返 ErrNoHandler），后者拼进投递上下文交给下游做去重。
-	if err := replayer.Replay(ctx, e.RawEncrypted, e.AuthorizerAppID, e.Source, e.ID); err != nil {
+	if err := replayer.ReplayEvent(ctx, e, tid); err != nil {
 		a.d.Logger.Error("adminapi: 重放失败", "event_id", id, "info_type", e.InfoType, "err", err)
 		// 重放失败要把原因写回流水，否则界面上看不出这次重放做了什么。
 		if markErr := a.d.Registry.CallbackRepo().MarkProcessed(

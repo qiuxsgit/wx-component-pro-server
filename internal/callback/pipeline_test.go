@@ -684,3 +684,30 @@ func (h *flakyHandler) Handle(context.Context, *callback.Message) error {
 	}
 	return nil
 }
+
+func TestTenantSnapshotAtIngress(t *testing.T) {
+	for _, tc := range []struct {
+		source    int8
+		lookupErr error
+		want      bool
+	}{
+		{callback.SourceAuthorizer, nil, true}, {callback.SourceComponent, nil, false}, {callback.SourceAuthorizer, errors.New("lookup failed"), false},
+	} {
+		repo := &recordingRepo{}
+		_, c := newPipeline(t, repo)
+		calls := 0
+		p := callback.NewPipeline(callback.PipelineDeps{Crypto: c, Repo: repo, MC: cache.NewLocal(), Logger: slog.Default(),
+			TenantOf: func(context.Context, string) (*int64, error) { calls++; id := int64(19); return &id, tc.lookupErr },
+		})
+		in := authorizerIncoming(t, c, testAppID, textMsgXML)
+		in.Source = tc.source
+		_, err := p.Process(t.Context(), in)
+		if err != nil || len(repo.events) != 1 {
+			t.Fatalf("persisted %d events, err=%v", len(repo.events), err)
+		}
+		id := repo.events[0].TenantID
+		if (id != nil) != tc.want || (id != nil && *id != 19) || (calls == 1) != (tc.source == callback.SourceAuthorizer) {
+			t.Fatalf("source=%v err=%v tenant=%v calls=%v", tc.source, tc.lookupErr, id, calls)
+		}
+	}
+}

@@ -27,6 +27,7 @@ const (
 // Event 是一条回调流水。
 // Payload 落全量解密内容（含凭据），用于审计与重放，这是明确的产品决定。
 type Event struct {
+	TenantID        *int64
 	ID              int64
 	Source          int8
 	AuthorizerAppID string
@@ -43,8 +44,15 @@ type Event struct {
 // ErrEventNotFound 表示按 id 找不到流水。
 var ErrEventNotFound = errors.New("callback: 流水不存在")
 
+// TenantScope limits reads to the tenant snapshot and optionally the user assignment.
+type TenantScope struct {
+	TenantID  int64
+	AccountID *int64
+}
+
 // ListFilter 是回调流水的查询条件。零值表示不过滤该维度。
 type ListFilter struct {
+	Scope           *TenantScope
 	InfoType        string
 	AuthorizerAppID string
 	// Status 为 nil 表示不按处理状态过滤；指向 StatusFailed 即只看失败的。
@@ -90,6 +98,7 @@ const (
 // 「这次投递的元信息」。塞进去会跟着 payloadJSON() 一起落进 payload 列
 // （自己的 id 出现在自己的 payload 里），语义是脏的。
 type Delivery struct {
+	TenantID       *int64 // Nil for legacy callbacks and explicit platform replay.
 	EventID        int64
 	IdempotencyKey string
 	Attempt        Attempt

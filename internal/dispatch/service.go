@@ -9,6 +9,7 @@ import (
 
 // Store 是 Service 需要的持久化能力，便于测试替换。
 type Store interface {
+	GetForTenant(context.Context, string, int64) (*Row, error)
 	Get(ctx context.Context, appID string) (*Row, error)
 	Save(ctx context.Context, row *Row, allowPrivate bool) (bool, error)
 	SaveSecret(ctx context.Context, appID, secretEnc string) error
@@ -191,7 +192,17 @@ func (s *Service) Delete(ctx context.Context, appID string) error {
 // **刻意不缓存**：每条回调一次单行查询 + 一次 AES-GCM 解密不到 1ms，而缓存会带来
 // 「管理端改了地址不生效」这种最难查的运维问题。授权方数量是几十的量级。
 func (s *Service) Resolve(ctx context.Context, appID string) (*Endpoint, error) {
-	row, err := s.store.Get(ctx, appID)
+	return s.ResolveDelivery(ctx, appID, nil)
+}
+
+func (s *Service) ResolveDelivery(ctx context.Context, appID string, tenantID *int64) (*Endpoint, error) {
+	var row *Row
+	var err error
+	if tenantID == nil {
+		row, err = s.store.Get(ctx, appID)
+	} else {
+		row, err = s.store.GetForTenant(ctx, appID, *tenantID)
+	}
 	if err != nil {
 		return nil, err
 	}

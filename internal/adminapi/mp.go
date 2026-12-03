@@ -10,6 +10,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -153,6 +154,7 @@ func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 		return
 	}
 
+	oplog.SetDetail(c, map[string]any{"template_id": req.TemplateID, "user_version": req.UserVersion})
 	if !visible(c, templateID) {
 		return
 	}

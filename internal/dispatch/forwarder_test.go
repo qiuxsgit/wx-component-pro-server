@@ -31,7 +31,7 @@ type staticResolver struct {
 	err error
 }
 
-func (r staticResolver) Resolve(context.Context, string) (*dispatch.Endpoint, error) {
+func (r staticResolver) ResolveDelivery(context.Context, string, *int64) (*dispatch.Endpoint, error) {
 	if r.err != nil {
 		return nil, r.err
 	}

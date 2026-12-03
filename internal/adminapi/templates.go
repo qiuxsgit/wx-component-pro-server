@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -9,8 +10,10 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 // registerPlatformOps 挂平台区里"要打微信"的那几个端点。
@@ -169,19 +172,57 @@ func (a *API) platformDrafts(c *gin.Context) {
 }
 
 func (a *API) platformTemplates(c *gin.Context) {
+	list, ok := a.templateList(c)
+	if !ok {
+		return
+	}
+	items := make([]gin.H, 0, len(list))
+	for _, t := range list {
+		items = append(items, templateJSON(t))
+	}
+	httpx.OK(c, gin.H{"items": items})
+}
+
+type TemplatePolicies interface {
+	Policies(context.Context, []int64) (map[int64]mpdev.TemplatePolicy, error)
+}
+
+func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePolicies) {
+	list, ok := h.api.templateList(c)
+	if !ok {
+		return
+	}
+	ids := make([]int64, 0, len(list))
+	for _, t := range list {
+		ids = append(ids, t.TemplateID)
+	}
+	policies, err := store.Policies(c.Request.Context(), ids)
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "查询模板可见性失败", err)
+		return
+	}
+	items := make([]gin.H, 0, len(list))
+	for _, t := range list {
+		if policies[t.TemplateID].VisibleTo(tid) {
+			items = append(items, templateJSON(t))
+		}
+	}
+	httpx.OK(c, gin.H{"items": items})
+}
+
+func (a *API) templateList(c *gin.Context) ([]wxopen.Template, bool) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
 		upstreamerr.MPFail(c, err)
-		return
+		return nil, false
 	}
-
 	// -1 表示不带 template_type 参数，由微信按默认返回。
 	templateType := -1
 	if raw := c.Query("template_type"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 || n > 1 {
 			httpx.ErrorL(c, http.StatusBadRequest, "template_type 须为 0（普通）或 1（标准）")
-			return
+			return nil, false
 		}
 		templateType = n
 	}
@@ -189,24 +230,24 @@ func (a *API) platformTemplates(c *gin.Context) {
 	list, err := svc.Templates(c.Request.Context(), templateType)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
-		return
+		return nil, false
 	}
-	items := make([]gin.H, 0, len(list))
-	for _, t := range list {
-		items = append(items, gin.H{
-			"template_id":              strconv.FormatInt(t.TemplateID, 10),
-			"user_version":             t.UserVersion,
-			"user_desc":                t.UserDesc,
-			"create_time":              t.CreateTime,
-			"developer":                t.Developer,
-			"template_type":            t.TemplateType,
-			"audit_status":             t.AuditStatus,
-			"reason":                   t.Reason,
-			"source_miniprogram":       t.SourceMiniprogram,
-			"source_miniprogram_appid": t.SourceMiniprogramAppID,
-		})
+	return list, true
+}
+
+func templateJSON(t wxopen.Template) gin.H {
+	return gin.H{
+		"template_id":              strconv.FormatInt(t.TemplateID, 10),
+		"user_version":             t.UserVersion,
+		"user_desc":                t.UserDesc,
+		"create_time":              t.CreateTime,
+		"developer":                t.Developer,
+		"template_type":            t.TemplateType,
+		"audit_status":             t.AuditStatus,
+		"reason":                   t.Reason,
+		"source_miniprogram":       t.SourceMiniprogram,
+		"source_miniprogram_appid": t.SourceMiniprogramAppID,
 	}
-	httpx.OK(c, gin.H{"items": items})
 }
 
 func (a *API) platformAddTemplate(c *gin.Context) {

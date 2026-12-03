@@ -29,7 +29,7 @@ type AuthorizerStore interface {
 type CallbackStore interface {
 	List(ctx context.Context, f callback.ListFilter) ([]*callback.Event, error)
 	CountByFilter(ctx context.Context, f callback.ListFilter) (int, error)
-	GetByID(ctx context.Context, id int64) (*callback.Event, error)
+	GetFiltered(ctx context.Context, id int64, filter callback.ListFilter) (*callback.Event, error)
 	MarkProcessed(ctx context.Context, id int64, status int8, processErr string) error
 }
 
@@ -45,7 +45,7 @@ type ComponentSecretStore interface {
 // source 与 eventID 都取自流水行（handler 那边已经读了整行，是免费的）：
 // 前者决定授权方的未注册报文要不要走兜底转发器，后者拼进投递上下文交给下游做去重。
 type Replayer interface {
-	Replay(ctx context.Context, rawEncrypted, authorizerAppID string, source int8, eventID int64) error
+	ReplayEvent(ctx context.Context, e *callback.Event, tenantID *int64) error
 }
 
 // EndpointService 是管理端要的事件下推配置能力。

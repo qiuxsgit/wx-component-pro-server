@@ -115,14 +115,16 @@ type Result struct {
 
 // PipelineDeps 是管线依赖。
 type PipelineDeps struct {
-	Crypto *wxcrypto.Crypto
-	Repo   EventStore
-	MC     cache.Cache
-	Logger *slog.Logger
+	TenantOf func(context.Context, string) (*int64, error)
+	Crypto   *wxcrypto.Crypto
+	Repo     EventStore
+	MC       cache.Cache
+	Logger   *slog.Logger
 }
 
 // Pipeline 串起验签 → 解密 → AppId 校验 → 幂等 → 落库 → 路由。
 type Pipeline struct {
+	tenantOf func(context.Context, string) (*int64, error)
 	crypto   *wxcrypto.Crypto
 	repo     EventStore
 	mc       cache.Cache
@@ -137,6 +139,7 @@ type Pipeline struct {
 // NewPipeline 构造管线。
 func NewPipeline(d PipelineDeps) *Pipeline {
 	return &Pipeline{
+		tenantOf: d.TenantOf,
 		crypto:   d.Crypto,
 		repo:     d.Repo,
 		mc:       d.MC,
@@ -252,6 +255,14 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		ReceivedAt:      time.Now(),
 	}
 
+	if in.Source == SourceAuthorizer && p.tenantOf != nil {
+		id, err := p.tenantOf(ctx, in.AuthorizerAppID)
+		if err != nil {
+			p.logger.Warn("callback: 获取租户快照失败", "appid", in.AuthorizerAppID, "err", err)
+		} else {
+			event.TenantID = id
+		}
+	}
 	insertCtx, cancelInsert := persistCtx(ctx)
 	mode, err := p.repo.InsertOrReclaim(insertCtx, event)
 	cancelInsert()
@@ -281,6 +292,7 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	}
 
 	d := Delivery{
+		TenantID:       event.TenantID,
 		EventID:        event.ID,
 		IdempotencyKey: key,
 		Attempt:        attemptOf(mode),
@@ -471,7 +483,11 @@ var ErrNoHandler = errors.New("callback: 该回调类型未注册处理器")
 func (p *Pipeline) Replay(
 	ctx context.Context, rawEncrypted, authorizerAppID string, source int8, eventID int64,
 ) error {
-	plain, msgAppID, err := p.crypto.Decrypt(rawEncrypted)
+	return p.ReplayEvent(ctx, &Event{ID: eventID, Source: source, RawEncrypted: rawEncrypted, AuthorizerAppID: authorizerAppID}, nil)
+}
+
+func (p *Pipeline) ReplayEvent(ctx context.Context, e *Event, tenantID *int64) error {
+	plain, msgAppID, err := p.crypto.Decrypt(e.RawEncrypted)
 	if err != nil {
 		return fmt.Errorf("callback.Replay 解密: %w", err)
 	}
@@ -484,14 +500,15 @@ func (p *Pipeline) Replay(
 	if err != nil {
 		return fmt.Errorf("callback.Replay 解析: %w", err)
 	}
-	if m.AuthorizerAppid == "" && authorizerAppID != "" {
-		m.AuthorizerAppid = authorizerAppID
+	if m.AuthorizerAppid == "" && e.AuthorizerAppID != "" {
+		m.AuthorizerAppid = e.AuthorizerAppID
 	}
 
 	// 幂等键是报文的纯函数，重算出来的值与流水行里存的那个逐字节相同，
 	// 所以不必再多传一个参数进来。
 	d := Delivery{
-		EventID:        eventID,
+		TenantID:       tenantID,
+		EventID:        e.ID,
 		IdempotencyKey: m.idempotencyKey(),
 		Attempt:        AttemptReplay,
 	}
@@ -499,7 +516,7 @@ func (p *Pipeline) Replay(
 	route := m.routingKey()
 	h, ok := p.handlers[route]
 	if !ok {
-		if source != SourceAuthorizer || p.authorizerFallback == nil {
+		if e.Source != SourceAuthorizer || p.authorizerFallback == nil {
 			return fmt.Errorf("callback.Replay(%s): %w", route, ErrNoHandler)
 		}
 		// [重要] 回包在这里被**显式丢弃**：一条迟到几小时的被动回复没有任何地方

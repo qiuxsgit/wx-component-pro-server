@@ -234,7 +234,7 @@ func (f *fakeCallbacks) CountByFilter(_ context.Context, _ callback.ListFilter) 
 	return len(f.events), nil
 }
 
-func (f *fakeCallbacks) GetByID(_ context.Context, id int64) (*callback.Event, error) {
+func (f *fakeCallbacks) GetFiltered(_ context.Context, id int64, _ callback.ListFilter) (*callback.Event, error) {
 	for _, e := range f.events {
 		if e.ID == id {
 			return e, nil
@@ -287,9 +287,9 @@ type fakeReplayer struct {
 	lastEventID int64
 }
 
-func (f *fakeReplayer) Replay(_ context.Context, _, _ string, source int8, eventID int64) error {
-	f.lastSource = source
-	f.lastEventID = eventID
+func (f *fakeReplayer) ReplayEvent(_ context.Context, e *callback.Event, _ *int64) error {
+	f.lastSource = e.Source
+	f.lastEventID = e.ID
 	return f.err
 }
 

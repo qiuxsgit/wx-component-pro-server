@@ -24,10 +24,11 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	}
 
 	pipeline := callback.NewPipeline(callback.PipelineDeps{
-		Crypto: crypto,
-		Repo:   r.callbackRepo,
-		MC:     r.mc,
-		Logger: r.logger,
+		Crypto:   crypto,
+		TenantOf: r.authorizerRepo.TenantOf,
+		Repo:     r.callbackRepo,
+		MC:       r.mc,
+		Logger:   r.logger,
 	})
 
 	componentTokenSvc := component.NewTokenService(
