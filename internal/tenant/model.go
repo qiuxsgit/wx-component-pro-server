@@ -79,3 +79,36 @@ type CreateParams struct {
 	// nil 表示平台代建：creator_account_id 为 NULL，不校验额度。
 	SelfServiceQuota *int
 }
+
+// InvitationStatus 是手机号邀请的处理状态。过期由 ExpiresAt 判定。
+type InvitationStatus int8
+
+const (
+	InvitationPending InvitationStatus = iota
+	InvitationAccepted
+	InvitationDeclined
+	InvitationRevoked
+)
+
+type Invitation struct {
+	ID               int64
+	TenantID         int64
+	TenantName       string
+	Phone            string
+	Role             tenantperm.Role
+	InviterAccountID int64
+	Status           InvitationStatus
+	ExpiresAt        time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+var (
+	ErrOwnerCannotLeave     = errors.New("tenant: owner 不能退出租户")
+	ErrInvitationClosed     = errors.New("tenant: 邀请已处理或已过期")
+	ErrAlreadyMember        = errors.New("tenant: 该手机号已是租户成员")
+	ErrInvitationPending    = errors.New("tenant: 该手机号已有待处理邀请")
+	ErrTenantHasAuthorizers = errors.New("tenant: 名下仍有授权方")
+	ErrForbidden            = errors.New("tenant: 没有权限")
+	ErrInvalidAssignment    = errors.New("tenant: 分配目标必须是 user 且授权方须属于本租户")
+)

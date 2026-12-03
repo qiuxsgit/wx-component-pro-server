@@ -34,14 +34,16 @@ func newEnv(t *testing.T) env {
 	db := testdb.Open(t)
 	clean := func() {
 		const sub = `(SELECT id FROM tenant WHERE name LIKE ?)`
-		testdb.Exec(t, db, `DELETE FROM tenant_role_permission WHERE tenant_id IN `+sub, namePrefix+"%")
+		for _, table := range []string{"member_authorizer", "tenant_invitation", "template_tenant", "operation_log", "tenant_role_permission"} {
+			testdb.Exec(t, db, `DELETE FROM `+table+` WHERE tenant_id IN `+sub, namePrefix+"%")
+		}
 		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+sub, namePrefix+"%")
 		testdb.Exec(t, db, `DELETE FROM tenant WHERE name LIKE ?`, namePrefix+"%")
 		testdb.Exec(t, db, `DELETE FROM account WHERE phone LIKE ?`, phonePrefix+"%")
 	}
 	clean()
 	t.Cleanup(clean)
-	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account")
+	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account", "tenant_invitation", "member_authorizer")
 	return env{db: db, tenants: tenant.NewRepository(db, ids), accounts: account.NewRepository(db, ids)}
 }
 
