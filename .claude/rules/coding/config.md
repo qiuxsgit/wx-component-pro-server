@@ -111,17 +111,24 @@ Go runtime 在 `main` 之前就把 `GOMEMLIMIT` / `GOGC` 读完了，那时 `con
 
 ## 生产配置下发（可选）
 
-`scripts/deploy.sh` / `scripts/deploy-lib.sh` 支持可选地下发一份准备好的 `.env` 到目标机，机制如下：
+`scripts/deploy.sh` / `scripts/deploy-lib.sh` 支持可选地下发一份准备好的 `.env`（或整个配置目录）到目标机，机制如下：
 
 - `wxc_env_file`：指向一份准备好的 `.env` 文件（由调用方——CI 或人工——准备）。给了就在重启前由
   `scripts/deploy-lib.sh` 的 `sync_env_file` rsync 到每台的 `.env`（权限 `0600`）；不给则沿用目标机现有 `.env`
+- `wxc_config_dir`：指向一个配置目录（如配置中心某版本下载下来的多个文件），与 `wxc_env_file` **二选一**，两个都给构建前即失败。
+  `sync_config_dir` 把目录顶层文件逐个 rsync 到每台的 `$APP_DIR/`（权限 `0600`），**不带 `--delete`**：
+  目标机上目录里没有的文件原样保留。可选的摘流量配置 `.lb.conf` 也可以这样随配置下发（各台拿到同一份）。
+  构建前由 `check_config_dir` 校验，失败时报出文件名（不回显内容）：
+  - 只收顶层**普通文件**，子目录与符号链接一律拒绝；文件名须匹配 `^[A-Za-z0-9._-]+$`
+  - 拒绝部署自己管的名字：`bin` `scripts` `logs` `run` `data` `.env.host`（每台专属，部署从不碰）及 `.deployed-*`
+  - **必须含 `.env`**，非空且有 `CONFIG_ENCRYPTION_KEY`；下面的主密钥守卫对目录里的 `.env` 同样生效
 - `wxc_config_version`：该配置的版本标识（任意字符串，如 `v3`），下发成功后写进目标机
   `$APP_DIR/.deployed-config-version`，仅用于记录，不影响行为
 - **[重要] 主密钥守卫**：目标机已有 `CONFIG_ENCRYPTION_KEY` 且与新配置不同 → **拒绝覆盖、不重启**，
   防止一次误改主密钥就让所有实例一起起不来。只比对 sha256，值不进日志。确属有意更换：删掉目标机 `.env`，
   或设 `wxc_allow_key_change=1`
 - `ONLY_ADMIN=1` 时不下发也不替换配置：只构建部署 `admin-cli`，不重启 `server`，避免磁盘与进程内的配置对不上
-- 手工跑 `scripts/deploy.sh` 不给 `wxc_env_file` 时沿用目标机现有 `.env`
+- 手工跑 `scripts/deploy.sh` 不给 `wxc_env_file` / `wxc_config_dir` 时沿用目标机现有 `.env`
 
 ## 装载流程
 

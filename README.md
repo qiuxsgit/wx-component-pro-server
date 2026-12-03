@@ -194,7 +194,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bin
 部署目录（下文 `$APP_DIR`）的布局是 `bin/`、`scripts/server.sh`、`.env`（权限 0600）、`.env.host`、`logs/`、`run/`、`data/`。两个脚本：
 
 - `scripts/server.sh start|stop|restart|status`：在目标机上启停。`start` 加载 `.env` 与 `.env.host` 后后台启动，轮询 `/health` 最多 60 秒；`status` 健康返回 0，不健康返回 1，未运行返回 3。它不负责崩溃后自动拉起。
-- `scripts/deploy.sh`：在构建机上运行，构建两个二进制，再逐台 ssh 到目标机同步并重启。必填 `wxc_server_host`（逗号分隔的 ssh 目标）与 `wxc_deploy_path`（目标机上的部署目录绝对路径）；可选 `wxc_env_file`（下发一份 `.env`）、`wxc_config_version`、`ONLY_ADMIN=1`（只部署 `admin-cli`）。下发的 `.env` 与目标机现有主密钥不同时拒绝覆盖。
+- `scripts/deploy.sh`：在构建机上运行，构建两个二进制，再逐台 ssh 到目标机同步并重启。必填 `wxc_server_host`（逗号分隔的 ssh 目标）与 `wxc_deploy_path`（目标机上的部署目录绝对路径）；可选 `wxc_env_file`（下发一份 `.env`）或 `wxc_config_dir`（下发整个配置目录，须含 `.env`，不删目标机上的其它文件）、`wxc_config_version`、`ONLY_ADMIN=1`（只部署 `admin-cli`）。下发的 `.env` 与目标机现有主密钥不同时拒绝覆盖。
 
 ```bash
 wxc_server_host=root@web1,root@web2 \

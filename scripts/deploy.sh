@@ -22,6 +22,8 @@
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 构建/同步/重启。
 #                    用途：发版前先在目标机跑 sync-authorizers 这类数据处理
 #   wxc_env_file     下发到目标机的 .env（由调用方——CI 或人工——准备）；不给则沿用目标机现有 .env
+#   wxc_config_dir   下发整个配置目录（如 .env、.lb.conf）到目标机部署目录，不删多余文件；必须含 .env。
+#                    与 wxc_env_file 二选一
 #   wxc_config_version  该配置的版本标识（任意字符串，如 v3），写进目标机 .deployed-config-version，仅用于记录
 #
 # 目标机必须已配好免密 ssh（公钥）。
@@ -65,6 +67,7 @@ if [[ "$ONLY_ADMIN" == "1" ]]; then
   log "ONLY_ADMIN=1 → 只构建并部署 admin-cli，跳过 server 构建/同步/重启"
 else
   check_env_file
+  check_config_dir
   stamp_version
   build_server
 fi

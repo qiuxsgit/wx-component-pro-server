@@ -18,7 +18,7 @@
 #   STOP_TIMEOUT   等待退出的秒数    缺省：30
 #   POLL_INTERVAL  轮询间隔秒        缺省：1
 #
-#   LB_CONF_FILE   摘流量配置（本机专属，部署从不碰它）   缺省：$APP_DIR/.lb.conf
+#   LB_CONF_FILE   摘流量配置（手工放在本机，或随 deploy.sh 的 wxc_config_dir 下发）   缺省：$APP_DIR/.lb.conf
 #
 # 摘流量（发布时先把本机端口 NAT 到一个固定返回 502 的地址，让上游 Nginx 的被动健康检查
 # 尽快把本机摘掉）是**可选**的：没有 $LB_CONF_FILE 就不摘。需要时在该文件里写：

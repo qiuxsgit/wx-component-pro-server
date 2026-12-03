@@ -194,7 +194,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bin
 The deploy directory (`$APP_DIR` below) contains `bin/`, `scripts/server.sh`, `.env` (mode 0600), `.env.host`, `logs/`, `run/` and `data/`. Two scripts:
 
 - `scripts/server.sh start|stop|restart|status` runs on the target host. `start` loads `.env` and `.env.host`, starts the process in the background and polls `/health` for up to 60 seconds. `status` returns 0 when healthy, 1 when running but unhealthy, 3 when not running. It does not restart the process after a crash.
-- `scripts/deploy.sh` runs on a build machine: it builds both binaries, then syncs and restarts each target host over ssh. Required: `wxc_server_host` (comma-separated ssh targets) and `wxc_deploy_path` (absolute deploy directory on the targets). Optional: `wxc_env_file` (ship a `.env`), `wxc_config_version`, `ONLY_ADMIN=1` (deploy `admin-cli` only). It refuses to overwrite a target's `.env` whose master key differs from the new one.
+- `scripts/deploy.sh` runs on a build machine: it builds both binaries, then syncs and restarts each target host over ssh. Required: `wxc_server_host` (comma-separated ssh targets) and `wxc_deploy_path` (absolute deploy directory on the targets). Optional: `wxc_env_file` (ship a `.env`) or `wxc_config_dir` (ship a whole config directory that must contain `.env`; other files on the target are left alone), `wxc_config_version`, `ONLY_ADMIN=1` (deploy `admin-cli` only). It refuses to overwrite a target's `.env` whose master key differs from the new one.
 
 ```bash
 wxc_server_host=root@web1,root@web2 \

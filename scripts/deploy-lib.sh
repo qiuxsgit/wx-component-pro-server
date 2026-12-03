@@ -15,6 +15,8 @@
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 二进制、控制脚本与重启
 #   wxc_env_file     要下发到目标机 $wxc_deploy_path/.env 的配置文件（由调用方——CI 或人工——准备）；
 #                    不给则沿用目标机现有 .env。ONLY_ADMIN=1 时不下发
+#   wxc_config_dir   要下发的整个配置目录（如 .env、.lb.conf），顶层文件逐个同步到 $wxc_deploy_path/，
+#                    不删目标机上目录里没有的文件；必须含 .env。与 wxc_env_file 二选一。ONLY_ADMIN=1 时不下发
 #   wxc_config_version  该配置的版本标识（任意字符串，如 v3），写进目标机 .deployed-config-version，仅用于记录
 #   wxc_allow_key_change  "1" 才允许新配置的 CONFIG_ENCRYPTION_KEY 与目标机现有值不同
 
@@ -98,7 +100,8 @@ parse_hosts() {
 
 # --- 配置文件（由调用方准备）---------------------------------------------------------
 #
-# 调用方（CI 或人工）把准备好的 .env 路径放进 wxc_env_file；手工跑本脚本不给它时沿用目标机现有 .env。
+# 调用方（CI 或人工）把准备好的 .env 路径放进 wxc_env_file，或把整个配置目录放进 wxc_config_dir（二选一）；
+# 手工跑本脚本两个都不给时沿用目标机现有配置。
 
 sha256_hex() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
@@ -114,14 +117,52 @@ check_env_file() {
   log "config: ${wxc_env_file}（版本 ${wxc_config_version:-未知}）"
 }
 
+# wxc_config_dir 校验通过后的顶层文件名，sync_config_dir 按它逐个同步。
+CONFIG_DIR_FILES=()
+
+# 同 check_env_file，构建之前就查整个目录。只报文件名（名字不是秘密），绝不回显内容。
+# 只收顶层普通文件：子目录与符号链接一律拒绝 —— 前者 rsync 不会按预期铺开，后者会把构建机上
+# 链接指向的任意文件发出去。部署自己管的名字（bin、scripts、logs、run、data、.deployed-*）
+# 与每台专属的 .env.host 也拒绝，免得一份配置把它们盖掉。
+check_config_dir() {
+  [[ -n "${wxc_config_dir:-}" ]] || return 0
+  [[ -z "${wxc_env_file:-}" ]] || die "wxc_config_dir 与 wxc_env_file 只能给一个（.env 已包含在配置目录里）"
+
+  # 正则放进变量再引用：bash 3.2 与 4+ 对 =~ 右侧引号的处理不同，这样写两边一致
+  local dir="${wxc_config_dir%/}" entry name name_re='^[A-Za-z0-9._-]+$'
+  [[ -n "$dir" && -d "$dir" ]] || die "wxc_config_dir 不是目录：${wxc_config_dir}"
+
+  CONFIG_DIR_FILES=()
+  for entry in "$dir"/* "$dir"/.*; do
+    name="${entry##*/}"
+    case "$name" in .|..) continue ;; esac
+    # 没匹配上的通配符会原样留下（如字面量 *），它并不存在
+    [[ -e "$entry" || -L "$entry" ]] || continue
+
+    [[ ! -L "$entry" ]] || die "wxc_config_dir 里的 ${name} 是符号链接，只接受普通文件"
+    [[ -f "$entry" ]] || die "wxc_config_dir 里的 ${name} 不是普通文件（不接受子目录）"
+    [[ "$name" =~ $name_re ]] || die "wxc_config_dir 里的文件名不合法：${name}（只允许 A-Z a-z 0-9 . _ -）"
+    case "$name" in
+      bin|scripts|logs|run|data|.env.host|.deployed-*)
+        die "wxc_config_dir 里的 ${name} 是部署保留的名字，不能由配置下发" ;;
+    esac
+    CONFIG_DIR_FILES+=("$name")
+  done
+
+  [[ -f "$dir/.env" && -s "$dir/.env" ]] || die "wxc_config_dir 里没有 .env 或 .env 为空：${wxc_config_dir}"
+  [[ -n "$(env_key_value "$dir/.env")" ]] || die "wxc_config_dir 的 .env 里没有 CONFIG_ENCRYPTION_KEY —— server 与 admin-cli 都起不来"
+  log "config dir: ${wxc_config_dir}（版本 ${wxc_config_version:-未知}）：${CONFIG_DIR_FILES[*]}"
+}
+
 # [重要] 先比对主密钥再覆盖。CONFIG_ENCRYPTION_KEY 一旦与库里密文对不上，
 # 新进程启动即失败（setup.Prepare 解不开 system_config），而旧进程已被 stop 掉 ——
 # 在新配置里误改一次主密钥就是两台一起停服。所以目标机已有主密钥且与新配置不同时**拒绝覆盖**。
 # 只比 sha256，两边的值都不出现在日志里。
 # 确属有意更换（例如尚未走 /setup 就发现填错）：先删目标机上的 .env，或设 wxc_allow_key_change=1。
-sync_env_file() {
-  local host="$1" local_digest remote_digest
-  local_digest="$(env_key_value "$wxc_env_file" | tr -d '\n' | sha256_hex)"
+# 用法：guard_master_key <host> <本地新 .env 路径>；返回非 0 即不得覆盖。
+guard_master_key() {
+  local host="$1" new_env="$2" local_digest remote_digest
+  local_digest="$(env_key_value "$new_env" | tr -d '\n' | sha256_hex)"
 
   # shellcheck disable=SC2086
   remote_digest="$(ssh $SSH_OPTS "$host" "bash -s" <<REMOTE
@@ -140,12 +181,36 @@ REMOTE
     fi
     log "[$host] WARN: 主密钥变更（wxc_allow_key_change=1），已初始化的库将无法解密 system_config"
   fi
+}
+
+sync_env_file() {
+  local host="$1"
+  guard_master_key "$host" "$wxc_env_file" || return $?
 
   log "[$host] syncing .env (${wxc_config_version:-未标版本})"
   # rsync 先写临时文件再 rename，server.sh 不会读到写了一半的 .env。
   # shellcheck disable=SC2086
   rsync -az --chmod=F600 -e "ssh $SSH_OPTS" \
     "$wxc_env_file" "$host:$wxc_deploy_path/.env" || return $?
+}
+
+# 整个配置目录：先用目录里的 .env 过主密钥守卫，再把 check_config_dir 列出的文件一次 rsync 过去。
+# 逐个列文件而不是传「目录/」：后者会把本地目录的属主与权限套到 $wxc_deploy_path 本身上。
+# 刻意**不加 --delete**：目标机上目录里没有的文件（.env.host、.deployed-*、bin 等）原样保留。
+sync_config_dir() {
+  local host="$1" dir="${wxc_config_dir%/}" name
+  [[ ${#CONFIG_DIR_FILES[@]} -gt 0 ]] || check_config_dir
+  guard_master_key "$host" "$dir/.env" || return $?
+
+  local -a srcs=()
+  for name in "${CONFIG_DIR_FILES[@]}"; do
+    srcs+=("$dir/$name")
+  done
+
+  log "[$host] syncing config dir (${wxc_config_version:-未标版本}): ${CONFIG_DIR_FILES[*]}"
+  # shellcheck disable=SC2086
+  rsync -az --chmod=F600 -e "ssh $SSH_OPTS" \
+    "${srcs[@]}" "$host:$wxc_deploy_path/" || return $?
 }
 
 # --- 单台部署 -----------------------------------------------------------------
@@ -180,10 +245,12 @@ deploy_to_host() {
     rsync -avz --chmod=F755 -e "ssh $SSH_OPTS" \
       "$CONTROL_SCRIPT" "$host:$wxc_deploy_path/scripts/server.sh" || return $?
 
-    if [[ -n "${wxc_env_file:-}" ]]; then
+    if [[ -n "${wxc_config_dir:-}" ]]; then
+      sync_config_dir "$host" || return $?
+    elif [[ -n "${wxc_env_file:-}" ]]; then
       sync_env_file "$host" || return $?
     else
-      log "[$host] 未提供 wxc_env_file → 沿用目标机上现有的 .env"
+      log "[$host] 未提供 wxc_env_file / wxc_config_dir → 沿用目标机上现有的配置"
     fi
 
     log "[$host] restarting service"
