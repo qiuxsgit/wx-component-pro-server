@@ -319,6 +319,9 @@ type fakeEndpoints struct {
 	deleteCalls       int
 }
 
+func (f *fakeEndpoints) GetForTenant(ctx context.Context, _ int64, app string) (*dispatch.Endpoint, error) {
+	return f.Get(ctx, app)
+}
 func (f *fakeEndpoints) Get(context.Context, string) (*dispatch.Endpoint, error) {
 	if f.ep == nil {
 		return nil, dispatch.ErrNoEndpoint

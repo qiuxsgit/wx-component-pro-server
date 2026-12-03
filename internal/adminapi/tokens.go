@@ -63,6 +63,9 @@ func (a *API) refreshAuthorizer(c *gin.Context, admin bool) {
 		return
 	}
 
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	expiresAt, err := a.d.Registry.ForceRefreshAuthorizerToken(c.Request.Context(), appID)
 	if admin {
 		a.recordForceRefresh(c, tokenaudit.TokenAuthorizer, appID, err)

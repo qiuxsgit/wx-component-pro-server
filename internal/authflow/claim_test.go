@@ -118,10 +118,13 @@ func TestClaimAndEventExchangeOnce(t *testing.T) {
 			}
 			claim := func() error {
 				app, err := browser.Exchange(ctx, "sample")
-				if err == nil && app != "wxauth" {
+				if err != nil {
+					return err
+				}
+				if app != "wxauth" {
 					t.Errorf("appid=%q", app)
 				}
-				return err
+				return authflow.ReserveClaim(ctx, mc, "sample")
 			}
 			var first, second error
 			switch order {

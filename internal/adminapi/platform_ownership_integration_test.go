@@ -93,7 +93,10 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM account WHERE id=?", owner.ID) })
+	t.Cleanup(func() {
+		testdb.Exec(t, db, "DELETE FROM operation_log WHERE actor_type=2 AND actor_id=?", owner.ID)
+		testdb.Exec(t, db, "DELETE FROM account WHERE id=?", owner.ID)
+	})
 	makeTenant := func(name string) *tenant.Tenant {
 		t.Helper()
 		row, err := tenants.Create(ctx, tenant.CreateParams{Name: name, OwnerAccountID: owner.ID})
@@ -147,7 +150,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 		}
 	})
 	customer := &http.Cookie{Name: usersession.CookieName, Value: sid}
-	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Sessions: us, Cache: mc, Oplog: logs, TemplatePolicies: policies, Authorizers: admin.TenantAuthorizers()}).Register(r.Group("/api/v1"))
+	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Ownership: profiles, Claims: profiles, AuthFlow: reg, RedirectHosts: []string{"portal.example"}, Sessions: us, Cache: mc, Oplog: logs, TemplatePolicies: policies, Authorizers: admin.TenantAuthorizers()}).Register(r.Group("/api/v1"))
 	call := func(cookie *http.Cookie, method, path, body string, want int) json.RawMessage {
 		t.Helper()
 		w := doWithCookie(r, method, path, body, cookie)
@@ -191,10 +194,9 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			t.Fatal(p)
 		}
 	})
-	state := func(target string) string {
+	stateFromLink := func(data json.RawMessage) string {
 		t.Helper()
-		v := decodeMap(t, req("GET", "/platform/auth-url?redirect_uri=https%3A%2F%2Fadmin.example%2Ffinish%3Fk%3Dv"+target, "", 200))
-		link, err := url.Parse(v["url"].(string))
+		link, err := url.Parse(decodeMap(t, data)["url"].(string))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,11 +204,60 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 		if err != nil || redirect.Query().Get("k") != "v" || redirect.Query().Get("state") == "" {
 			t.Fatalf("invalid redirect %v %v", redirect, err)
 		}
-		return fmt.Sprintf(`{"state":%q,"auth_code":"test-private-code"}`, redirect.Query().Get("state"))
+		return redirect.Query().Get("state")
+	}
+	platformState := func(target string) string {
+		return stateFromLink(req("GET", "/platform/auth-url?redirect_uri=https%3A%2F%2Fadmin.example%2Ffinish%3Fk%3Dv"+target, "", 200))
+	}
+	claimBody := func(state, code string) string { return fmt.Sprintf(`{"state":%q,"auth_code":%q}`, state, code) }
+	freshClaim := func(target string) string {
+		st := platformState(target)
+		return claimBody(st, "test-private-code-"+st)
 	}
 	const claim = "/platform/authorizers/claim"
 	const move = "/authorizers/" + app + "/ownership"
 	tidA, tidB := fmt.Sprint(a.ID), fmt.Sprint(b.ID)
+	// Browser claims share a single use across tenants and platform.
+	{
+		tenantBase := "/api/v1/tenants/" + tidA
+		tenantState := func() string {
+			return stateFromLink(call(customer, "GET", tenantBase+"/auth-url?redirect_uri=https%3A%2F%2Fportal.example%2Ffinish%3Fk%3Dv", "", 200))
+		}
+		tenantClaim := tenantBase + "/authorizers/claim"
+		first := tenantState()
+		code := "test-code-" + first
+		call(customer, "POST", tenantClaim, claimBody(first, code), 200)
+		call(customer, "DELETE", tenantBase+"/authorizers/"+app+"/ownership", "", 200)
+		call(customer, "POST", tenantClaim, claimBody(tenantState(), code), 40003)
+		req("POST", claim, claimBody(platformState(""), code), 40003)
+		if owner, err := profiles.TenantOf(ctx, app); err != nil || owner != nil {
+			t.Fatalf("reclaimed owner %v err %v", owner, err)
+		}
+		first = platformState("")
+		code = "test-code-" + first
+		req("POST", claim, claimBody(first, code), 200)
+		call(customer, "POST", tenantClaim, claimBody(tenantState(), code), 40003)
+		// Two fresh platform states race for one browser claim; both can read the exchange memo.
+		one, two := platformState(""), platformState("")
+		code = "test-code-" + one
+		responses := make(chan *httptest.ResponseRecorder, 2)
+		for _, st := range []string{one, two} {
+			go func() { responses <- doWithCookie(r, "POST", base+claim, claimBody(st, code), operator) }()
+		}
+		winners, spent := 0, 0
+		for range 2 {
+			got := decode(t, <-responses)
+			if got.Code == 200 {
+				winners++
+			}
+			if got.SubCode == 40003 {
+				spent++
+			}
+		}
+		if winners != 1 || spent != 1 {
+			t.Fatalf("winners=%d spent=%d", winners, spent)
+		}
+	}
 	for _, body := range []string{`{}`, `null`, `{"tenant_id":2}`, `{"tenant_id":"0"}`} {
 		req("PUT", move, body, 400)
 	}
@@ -216,10 +267,10 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	if !strings.Contains(string(raw), app) || !strings.Contains(string(raw), `"tenant_id":null`) {
 		t.Fatalf("unbound result %s", raw)
 	}
-	body := state("&tenant_id=" + tidA)
+	body := freshClaim("&tenant_id=" + tidA)
 	call(secondOperator, "POST", base+claim, body, 40003)
 	req("POST", claim, body, 40003)
-	body = state("&tenant_id=" + tidA)
+	body = freshClaim("&tenant_id=" + tidA)
 	claimCtx, cancelClaim := context.WithCancel(ctx)
 	defer cancelClaim()
 	reg.afterExchange = cancelClaim
@@ -233,7 +284,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	}
 	reg.afterExchange = nil
 	req("POST", claim, body, 40003)
-	req("POST", claim, state(""), 200)
+	req("POST", claim, freshClaim(""), 200)
 	raw = req("GET", "/authorizers?tenant_id="+tidA, "", 200)
 	if !strings.Contains(string(raw), fmt.Sprintf(`"tenant_id":%q`, tidA)) || !strings.Contains(string(raw), a.Name) {
 		t.Fatal(string(raw))
@@ -252,7 +303,10 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	if err := tenants.SetStatus(ctx, b.ID, tenant.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
-	req("POST", claim, state("&tenant_id="+tidB), 40907)
+	conflictingState := platformState("&tenant_id=" + tidB)
+	conflictingCode := "test-conflict-" + conflictingState
+	req("POST", claim, claimBody(conflictingState, conflictingCode), 40907)
+	req("POST", claim, claimBody(platformState("&tenant_id="+tidA), conflictingCode), 40003)
 	testdb.Exec(t, db, "INSERT INTO member_authorizer(id,tenant_id,account_id,authorizer_appid,created_at,updated_at) VALUES(-50919,?,?,?,NOW(6),NOW(6))", a.ID, owner.ID, app)
 	testdb.Exec(t, db, "INSERT INTO authorizer_endpoint(id,authorizer_appid,url,secret_enc,created_at,updated_at) VALUES(-50919,?,'https://example.test','unused',NOW(6),NOW(6))", app)
 	req("PUT", move, fmt.Sprintf(`{"tenant_id":%q}`, tidB), 200)
@@ -262,7 +316,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			t.Fatalf("%s count %d err %v", table, count, err)
 		}
 	}
-	req("POST", claim, state("&tenant_id="+tidB), 200)
+	req("POST", claim, freshClaim("&tenant_id="+tidB), 200)
 	req("POST", "/authorizers/"+app+"/token/refresh", "", 200)
 	req("PUT", "/authorizers/"+app+"/endpoint", `{"url":"https://private-example.test/example"}`, 200)
 	req("POST", "/platform"+eventPath+"/replay", "", 200)

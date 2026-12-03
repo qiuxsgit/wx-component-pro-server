@@ -8,8 +8,25 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
+
+func authCodeKey(code string) string {
+	return fmt.Sprintf("wxcp:authcode:%x", sha256.Sum256([]byte(code)))
+}
+
+// ReserveClaim consumes the browser claim while keeping the signed callback's exchange memo readable.
+func ReserveClaim(ctx context.Context, mc cache.Cache, code string) error {
+	reserved, err := mc.SetNX(ctx, authCodeKey(code)+":claimed", "1", claimTTL)
+	if err != nil {
+		return fmt.Errorf("保留授权认领标记: %w", err)
+	}
+	if !reserved {
+		return ErrInvalidState
+	}
+	return nil
+}
 
 // Exchange serializes WeChat's single-use code across callbacks and browser claims.
 func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
@@ -17,7 +34,7 @@ func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
 }
 
 func (s *Service) exchange(ctx context.Context, code string, allowEventFallback bool) (string, error) {
-	key := fmt.Sprintf("wxcp:authcode:%x", sha256.Sum256([]byte(code)))
+	key := authCodeKey(code)
 	lock := key + ":lock"
 	owner := randomToken()
 	var deadline time.Time

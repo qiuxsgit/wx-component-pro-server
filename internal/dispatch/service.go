@@ -41,7 +41,14 @@ func NewService(store TenantStore, box *secretbox.Box) *Service {
 //
 // 这个方法喂的是管理端 GET，所以恒掩码 —— 明文只在生成的那一次响应里出，见 RotateSecret。
 func (s *Service) Get(ctx context.Context, appID string) (*Endpoint, error) {
-	row, err := s.store.Get(ctx, appID)
+	return s.getMasked(s.store.Get(ctx, appID))
+}
+
+func (s *Service) GetForTenant(ctx context.Context, tid int64, appID string) (*Endpoint, error) {
+	return s.getMasked(s.store.GetForTenant(ctx, appID, tid))
+}
+
+func (s *Service) getMasked(row *Row, err error) (*Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}

@@ -158,6 +158,14 @@ func (a *API) platformClaim(c *gin.Context) {
 	// 微信已消费授权码，给归属事务独立的提交时限。
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if err := authflow.ReserveClaim(save, a.d.MC, body.Code); err != nil {
+		if errors.Is(err, authflow.ErrInvalidState) {
+			httpx.ErrorS(c, httpx.SubAuthStateInvalid, err.Error())
+		} else {
+			httpx.Fail(c, http.StatusInternalServerError, "记录授权认领失败", err)
+		}
+		return
+	}
 	change, err := a.d.Profiles.ClaimOwnershipForPlatform(save, app, tid)
 	if err != nil {
 		oplog.SetTarget(c, oplog.Target{TenantID: change.Previous, AppID: app})

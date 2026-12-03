@@ -178,6 +178,14 @@ func (a *API) updateTenant(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if a.d.Oplog != nil {
+		row, err := a.d.Tenants.Get(c.Request.Context(), id)
+		if err == nil {
+			oplog.SetTarget(c, oplog.Target{TenantID: &row.ID})
+		} else if !errors.Is(err, tenant.ErrNotFound) {
+			a.d.Logger.ErrorContext(c.Request.Context(), "读取租户状态操作的审计归属失败", "tenant_id", id, "err", err)
+		}
+	}
 	var body struct {
 		Status *tenant.Status `json:"status"`
 	}

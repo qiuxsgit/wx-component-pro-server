@@ -21,13 +21,19 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 	a.reg(g, "POST", list+"/claim", tenantperm.AuthorizerAuthorize, "", a.claimAuthorizer)
 	a.reg(g, "DELETE", list+"/:appid/ownership", tenantperm.AuthorizerUnbind, "", a.unbindAuthorizer)
 	a.reg(g, "GET", list, PermMember, "", a.listAuthorizers)
-	h := a.deps.Authorizers
+	h := a.deps.Authorizers.WithOwnershipCheck(func(c *gin.Context) bool {
+		if err := a.checkOwnership(c.Request.Context(), c.Param("appid"), tenantID(c)); err != nil {
+			fail(c, err)
+			return false
+		}
+		return true
+	})
 	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) { h.Templates(c, tenantID(c), a.deps.TemplatePolicies) })
 	a.reg(g, "POST", list+"/:appid/commit", tenantperm.MPCodeCommit, "", h.CommitIfVisible(a.templateVisible))
 	a.reg(g, "GET", "/tenants/:tid/callback-events", tenantperm.CallbackView, "", func(c *gin.Context) { h.CallbackEvents(c, callbackScope(c)) })
 	a.reg(g, "GET", "/tenants/:tid/callback-events/:id", tenantperm.CallbackView, "", func(c *gin.Context) { h.CallbackDetail(c, callbackScope(c)) })
 	a.reg(g, "POST", list+"/:appid/callback-events/:id/replay", tenantperm.CallbackReplay, "", func(c *gin.Context) { h.ReplayEvent(c, callbackScope(c)) })
-	for _, r := range a.deps.Authorizers.Routes(PermMember, tenantID) {
+	for _, r := range h.Routes(PermMember, tenantID) {
 		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
 	}
 }

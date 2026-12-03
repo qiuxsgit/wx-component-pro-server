@@ -94,7 +94,7 @@ func TestTenantAuthorizeClaim(t *testing.T) {
 		if state == "" || redirect.Query().Get("keep") != "1" {
 			t.Fatal("bad redirect")
 		}
-		body := fmt.Sprintf(`{"state":%q,"auth_code":"fakecode"}`, state)
+		body := fmt.Sprintf(`{"state":%q,"auth_code":"fakecode-%t"}`, state, conflict)
 		if conflict {
 			biz.claimErr = authorizer.ErrOwnedByOther
 		}

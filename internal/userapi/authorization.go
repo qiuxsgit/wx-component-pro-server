@@ -99,6 +99,10 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 	// 微信已消费授权码，给归属事务独立的提交时限。
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if err := authflow.ReserveClaim(save, a.deps.Cache, body.Code); err != nil {
+		fail(c, err)
+		return
+	}
 	if _, err := a.deps.Claims.ClaimOwnership(save, app, actor.TenantID); err != nil {
 		fail(c, err)
 		return

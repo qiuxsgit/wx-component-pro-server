@@ -56,6 +56,7 @@ type Replayer interface {
 // 边界收死在「只在生成的那一次」——Get 恒出掩码。详见 dispatch.Service.RotateSecret。
 type EndpointService interface {
 	Get(ctx context.Context, appID string) (*dispatch.Endpoint, error)
+	GetForTenant(ctx context.Context, tid int64, appID string) (*dispatch.Endpoint, error)
 	Save(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
 	SaveAllowPrivate(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
 	SaveForTenant(ctx context.Context, tid int64, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)

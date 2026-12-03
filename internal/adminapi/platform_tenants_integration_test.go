@@ -138,6 +138,10 @@ func TestPlatformTenantOperations(t *testing.T) {
 	}
 	path := "/tenants/" + tid
 	call("PATCH", path, `{"status":2}`, 400)
+	var failed int
+	if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE actor_type=1 AND actor_id=? AND tenant_id=? AND action=? AND result=0 AND error_code=40000", admin.ID, tid, oplog.ActionPlatformTenantStatus).Scan(&failed); err != nil || failed != 1 {
+		t.Errorf("tenant status validation audits=%d, err=%v", failed, err)
+	}
 	call("PATCH", path, `{"status":0}`, 200)
 	list = decodeMap(t, call("GET", "/tenants?q=operations-first&status=0", "", 200))
 	if list["total"] != float64(1) || !strings.Contains(fmt.Sprint(list["items"]), phone) {

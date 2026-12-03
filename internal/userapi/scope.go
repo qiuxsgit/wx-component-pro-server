@@ -149,15 +149,8 @@ func (a *API) authorize(c *gin.Context, perm tenantperm.Key, authorizerPath bool
 	c.Set("tenant.membership", &tenant.Membership{Tenant: *tn, Role: member.Role})
 	if authorizerPath {
 		appID := c.Param("appid")
-		owner, err := a.deps.Ownership.TenantOf(ctx, appID)
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, authorizer.ErrNotFound) {
-			return tenant.ErrNotFound
-		}
-		if err != nil {
+		if err := a.checkOwnership(ctx, appID, id); err != nil {
 			return err
-		}
-		if owner == nil || *owner != id {
-			return tenant.ErrNotFound
 		}
 		oplog.SetTarget(c, oplog.Target{TenantID: &id, AppID: appID})
 		if member.Role == tenantperm.RoleUser {
@@ -182,6 +175,20 @@ func (a *API) authorize(c *gin.Context, perm tenantperm.Key, authorizerPath bool
 	}
 	if !granted {
 		return tenant.ErrForbidden
+	}
+	return nil
+}
+
+func (a *API) checkOwnership(ctx context.Context, appID string, id int64) error {
+	owner, err := a.deps.Ownership.TenantOf(ctx, appID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, authorizer.ErrNotFound) {
+		return tenant.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if owner == nil || *owner != id {
+		return tenant.ErrNotFound
 	}
 	return nil
 }

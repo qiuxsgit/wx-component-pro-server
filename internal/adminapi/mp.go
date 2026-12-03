@@ -156,7 +156,7 @@ func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 	}
 
 	oplog.SetDetail(c, map[string]any{"template_id": req.TemplateID, "user_version": req.UserVersion})
-	if !visible(c, templateID) {
+	if !visible(c, templateID) || !a.allowAuthorizerWrite(c) {
 		return
 	}
 	v, err := svc.Commit(c.Request.Context(), appID, mpdev.CommitInput{
@@ -218,6 +218,9 @@ func (a *API) mpSubmitAudit(c *gin.Context) {
 		in.ItemList = req.ItemList
 	}
 
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	v, err := svc.SubmitAudit(c.Request.Context(), appID, in)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
@@ -234,6 +237,9 @@ func (a *API) mpWithdrawAudit(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	v, err := svc.WithdrawAudit(c.Request.Context(), appID)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
@@ -246,6 +252,9 @@ func (a *API) mpWithdrawAudit(c *gin.Context) {
 func (a *API) mpRelease(c *gin.Context) {
 	svc, appID, ok := a.mpService(c)
 	if !ok {
+		return
+	}
+	if !a.allowAuthorizerWrite(c) {
 		return
 	}
 	v, err := svc.Release(c.Request.Context(), appID)
@@ -299,6 +308,9 @@ func (a *API) mpRevert(c *gin.Context) {
 	}
 
 	oplog.SetDetail(c, map[string]any{"app_version": req.AppVersion})
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	if err := svc.Revert(c.Request.Context(), appID, req.AppVersion); err != nil {
 		upstreamerr.MPFail(c, err)
 		return
@@ -311,6 +323,9 @@ func (a *API) mpRevert(c *gin.Context) {
 func (a *API) mpSync(c *gin.Context) {
 	svc, appID, ok := a.mpService(c)
 	if !ok {
+		return
+	}
+	if !a.allowAuthorizerWrite(c) {
 		return
 	}
 	res, err := svc.SyncFromWeixin(c.Request.Context(), appID)
@@ -392,6 +407,9 @@ func (a *API) mpSetDomain(c *gin.Context) {
 		return
 	}
 
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	out, err := svc.SetDomains(c.Request.Context(), appID, req.Action, wxopen.Domains{
 		RequestDomain:   req.RequestDomain,
 		WsRequestDomain: req.WsRequestDomain,
@@ -487,6 +505,9 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		}
 	}
 
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	p, err := svc.SetPrivacy(c.Request.Context(), appID, wxopen.PrivacyOwnerSetting{
 		ContactEmail:         req.OwnerSetting.ContactEmail,
 		ContactPhone:         req.OwnerSetting.ContactPhone,

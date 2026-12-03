@@ -45,13 +45,22 @@ func endpointView(ep *dispatch.Endpoint) gin.H {
 // **未配置返回 data: null 而非 404**：「这个账号还没配下推」是前端要正常渲染的一种
 // 页面状态（表单空着等人填），不是一次请求错误。回 404 会让页面把它当失败处理，
 // 使用者看到的是一条报错而不是一个空表单。
-func (a *API) getEndpoint(c *gin.Context) {
+func (a *API) getEndpoint(c *gin.Context) { a.getEndpointFor(c, nil) }
+
+func (a *API) getEndpointFor(c *gin.Context, tid *int64) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
 	}
 
-	ep, err := a.d.Registry.Endpoints().Get(c.Request.Context(), appID)
+	svc := a.d.Registry.Endpoints()
+	var ep *dispatch.Endpoint
+	var err error
+	if tid == nil {
+		ep, err = svc.Get(c.Request.Context(), appID)
+	} else {
+		ep, err = svc.GetForTenant(c.Request.Context(), *tid, appID)
+	}
 	if errors.Is(err, dispatch.ErrNoEndpoint) {
 		httpx.OK(c, nil)
 		return

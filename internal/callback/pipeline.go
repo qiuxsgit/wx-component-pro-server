@@ -462,6 +462,9 @@ func (p *Pipeline) sealReply(plainXML []byte, timestamp, nonce string) ([]byte, 
 // ErrNoHandler 表示该回调类型没有注册处理器，无法重放。
 var ErrNoHandler = errors.New("callback: 该回调类型未注册处理器")
 
+// ErrTenantLocalReplay prevents a historical local callback from updating current authorizer state.
+var ErrTenantLocalReplay = errors.New("callback: 租户无法重放本地处理的回调")
+
 // Replay 重放一条已落库的回调。
 //
 // [重要] 它与 Process 的差别是刻意的，三处都不做：
@@ -531,6 +534,9 @@ func (p *Pipeline) ReplayEvent(ctx context.Context, e *Event, tenantID *int64) e
 			return fmt.Errorf("callback.Replay 转发 %s: %w", route, err)
 		}
 		return nil
+	}
+	if tenantID != nil {
+		return ErrTenantLocalReplay
 	}
 	if err := h.Handle(ctx, m); err != nil {
 		return fmt.Errorf("callback.Replay 处理 %s: %w", route, err)

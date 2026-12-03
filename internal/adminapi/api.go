@@ -80,7 +80,10 @@ type Deps struct {
 }
 
 // API 持有 /api/admin/v1 组的处理器。
-type API struct{ d Deps }
+type API struct {
+	d                Deps
+	recheckOwnership func(*gin.Context) bool
+}
 
 // New 构造 API。
 func New(d Deps) *API { return &API{d: d} }

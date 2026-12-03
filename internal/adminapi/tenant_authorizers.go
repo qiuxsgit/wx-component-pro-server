@@ -8,9 +8,19 @@ import (
 )
 
 // TenantAuthorizers exposes only operations on an already scoped authorizer.
-type TenantAuthorizers struct{ api *API }
+type TenantAuthorizers struct{ api API }
 
-func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{api: a} }
+func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{api: *a} }
+
+// WithOwnershipCheck binds the tenant's operation-boundary check to this copy of the shared handlers.
+func (h TenantAuthorizers) WithOwnershipCheck(check func(*gin.Context) bool) TenantAuthorizers {
+	h.api.recheckOwnership = check
+	return h
+}
+
+func (a *API) allowAuthorizerWrite(c *gin.Context) bool {
+	return a.recheckOwnership == nil || a.recheckOwnership(c)
+}
 
 type AuthorizerRoute struct {
 	Method, Path string
@@ -20,7 +30,7 @@ type AuthorizerRoute struct {
 
 // Routes are relative to the tenant's /authorizers/:appid. userapi adds scope and audit.
 func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Context) int64) []AuthorizerRoute {
-	a := h.api
+	a := &h.api
 	return []AuthorizerRoute{
 		{"GET", "", member, a.getAuthorizer},
 		{"GET", "/funcinfo", member, a.getAuthorizerFuncInfo},
@@ -31,7 +41,7 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 		{"GET", "/qrcode", member, a.mpQRCode},
 		{"GET", "/domain", member, a.mpGetDomain},
 		{"GET", "/privacy", member, a.mpGetPrivacy},
-		{"GET", "/endpoint", tenantperm.DispatchManage, a.getEndpoint},
+		{"GET", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.getEndpointFor(c, &id) }},
 		{"POST", "/audit", tenantperm.MPAudit, a.mpSubmitAudit},
 		{"DELETE", "/audit", tenantperm.MPAudit, a.mpWithdrawAudit},
 		{"POST", "/sync", tenantperm.MPAudit, a.mpSync},

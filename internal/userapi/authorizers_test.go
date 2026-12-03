@@ -163,8 +163,9 @@ type matrixAuthorizers struct {
 	adminapi.AuthorizerStore
 	ClaimStore
 	adminapi.EndpointService
-	mp    *matrixMP
-	calls int
+	onPolicies func()
+	mp         *matrixMP
+	calls      int
 }
 
 func (m *matrixAuthorizers) MPDev(context.Context) (adminapi.MPDevService, error) {
@@ -184,6 +185,9 @@ func (m *matrixAuthorizers) ForceRefreshAuthorizerToken(context.Context, string)
 	return time.Time{}, nil
 }
 func (m *matrixAuthorizers) Endpoints() adminapi.EndpointService { return m }
+func (f *matrixAuthorizers) GetForTenant(ctx context.Context, _ int64, app string) (*dispatch.Endpoint, error) {
+	return f.Get(ctx, app)
+}
 func (m *matrixAuthorizers) Get(context.Context, string) (*dispatch.Endpoint, error) {
 	m.calls++
 	return &dispatch.Endpoint{}, nil
@@ -279,6 +283,9 @@ func (m *matrixMP) Templates(context.Context, int) ([]wxopen.Template, error) {
 }
 
 func (m *matrixAuthorizers) Policies(context.Context, []int64) (map[int64]mpdev.TemplatePolicy, error) {
+	if m.onPolicies != nil {
+		m.onPolicies()
+	}
 	return map[int64]mpdev.TemplatePolicy{42: {Visibility: 2, TenantIDs: []int64{1}}, 44: {Visibility: 1}}, nil
 }
 
@@ -354,5 +361,19 @@ func TestTenantTemplateListAndHiddenResources(t *testing.T) {
 		if res.SubCode != 40401 || services.calls != 0 {
 			t.Fatalf("%s %+v calls=%d", tc.path, res, services.calls)
 		}
+	}
+}
+
+func TestCommitAfterOwnershipMovesDuringValidation(t *testing.T) {
+	f := newFixture(t)
+	scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
+	biz := &matrixAuthorizers{onPolicies: func() { scopes.owner = 2 }}
+	biz.mp = &matrixMP{calls: &biz.calls}
+	admin := adminapi.New(adminapi.Deps{Registry: biz, Logger: slog.Default()})
+	f.router = gin.New()
+	New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes, TemplatePolicies: biz, Authorizers: admin.TenantAuthorizers()}).Register(f.router.Group("/api/v1"))
+	got, _ := f.request(t, "POST", "/tenants/1/authorizers/wx/commit", `{"template_id":"42","user_version":"v1"}`, f.loginSMS(t))
+	if got.SubCode != 40401 || biz.calls != 0 {
+		t.Fatalf("response=%+v uploads=%d after tenant changed", got, biz.calls)
 	}
 }

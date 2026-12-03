@@ -304,7 +304,14 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 
 	// source 与 eventID 都来自刚读出来的这一行：前者让授权方的未注册报文能落到
 	// 下推转发器（而不是直接返 ErrNoHandler），后者拼进投递上下文交给下游做去重。
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	if err := replayer.ReplayEvent(ctx, e, tid); err != nil {
+		if scope != nil && errors.Is(err, callback.ErrTenantLocalReplay) {
+			httpx.ErrorS(c, httpx.SubReplayUnavailable, "租户无法重放本地处理的回调")
+			return
+		}
 		a.d.Logger.Error("adminapi: 重放失败", "event_id", id, "info_type", e.InfoType, "err", err)
 		// 重放失败要把原因写回流水，否则界面上看不出这次重放做了什么。
 		if markErr := a.d.Registry.CallbackRepo().MarkProcessed(

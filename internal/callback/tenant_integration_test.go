@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -23,6 +24,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
@@ -129,7 +132,7 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 		t.Fatalf("reclaim %+v %v", latest, err)
 	}
 	t.Run("platform replay diagnostic", func(t *testing.T) {
-		reg := callbackRegistry{repo: repo, pipeline: p}
+		reg := callbackRegistry{repo: repo, pipeline: p, endpoints: ep}
 		sessions := adminsession.NewStore(cache.NewLocal(), "test:session:", adminsession.TTLAdmin)
 		users := adminuser.NewRepository(db, testdb.IDGen(t, db, "admin_user"))
 		operator, err := users.Create(ctx, "p6-replay-test", "unused")
@@ -145,6 +148,12 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 		r := gin.New()
 		api.Register(r.Group("/admin"))
 		h := api.TenantAuthorizers()
+		for _, route := range h.Routes("member", func(*gin.Context) int64 { return first }) {
+			if route.Method == "GET" && route.Path == "/endpoint" {
+				r.GET("/stale/:appid/endpoint", route.Handler)
+			}
+		}
+		r.POST("/tenant/:appid/events/:id/replay", func(c *gin.Context) { h.ReplayEvent(c, callback.TenantScope{TenantID: second}) })
 		r.GET("/tenant/events", func(c *gin.Context) { h.CallbackEvents(c, callback.TenantScope{TenantID: first}) })
 		r.GET("/tenant/events/:id", func(c *gin.Context) { h.CallbackDetail(c, callback.TenantScope{TenantID: first}) })
 		request := func(method, path string, code int) string {
@@ -159,11 +168,59 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 			}
 			return w.Body.String()
 		}
+		// A passed the route guard before migration. The masked view must still read by (A, app).
+		if body := request("GET", "/stale/"+app+"/endpoint", 200); !strings.Contains(body, `"data":null`) {
+			t.Errorf("old tenant read new tenant endpoint: %s", body)
+		}
+		versions := mpversion.NewRepository(db, testdb.IDGen(t, db, "mp_version"))
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM mp_version WHERE authorizer_appid=?", app) })
+		mp := mpdev.NewService(mpdev.Deps{Versions: versions})
+		p.RegisterEvent(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mp, slog.Default()))
+		xml := "<xml><MsgType>event</MsgType><Event>weapp_audit_success</Event></xml>"
+		raw, err := crypto.Encrypt([]byte(xml), testAppID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var eventID int64
+		for i, status := range []int8{callback.StatusSucceeded, callback.StatusFailed} {
+			if i == 1 {
+				if err := versions.Insert(ctx, &mpversion.Version{AuthorizerAppID: app, Stage: mpversion.StageAuditing, UserVersion: "new-trial"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := &callback.Event{Source: callback.SourceAuthorizer, TenantID: &second, AuthorizerAppID: app, MsgType: "event", IdempotencyKey: fmt.Sprintf("p6-audit-%d", status), RawEncrypted: raw, ReceivedAt: time.Now()}
+			if _, err := repo.InsertOrReclaim(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.MarkProcessed(ctx, e.ID, status, "original"); err != nil {
+				t.Fatal(err)
+			}
+			path := fmt.Sprintf("/tenant/%s/events/%d/replay", app, e.ID)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+			if !strings.Contains(w.Body.String(), `"subCode":40915`) {
+				t.Errorf("tenant replay status=%d: %s", status, w.Body)
+			}
+			rows, err := versions.List(ctx, app, false, 10, 0)
+			if err != nil || len(rows) != i || (i == 1 && (rows[0].Stage != mpversion.StageAuditing || rows[0].UserVersion != "new-trial")) {
+				t.Fatalf("tenant local replay modified versions: %v err=%v", rows, err)
+			}
+			eventID = e.ID
+			row, err := repo.GetByID(ctx, e.ID)
+			if err != nil || row.ProcessStatus != status || row.ProcessError != "original" {
+				t.Fatalf("changed historical result: %+v %v", row, err)
+			}
+		}
 		suffix := fmt.Sprintf("/%d", id)
 		if !strings.Contains(request("GET", "/tenant/events"+suffix, 200), `"process_error":"已跳过处理"`) {
 			t.Fatal("missing tenant skip summary")
 		}
 		platform := "/admin/platform/callback-events"
+		request("POST", fmt.Sprintf("%s/%d/replay", platform, eventID), 200)
+		row, err := versions.Latest(ctx, app)
+		if err != nil || row.Stage != mpversion.StageAuditOK {
+			t.Fatalf("platform local replay: %+v err=%v", row, err)
+		}
 		request("POST", platform+suffix+"/replay", 409)
 		if hits.Load() != 1 {
 			t.Fatalf("platform replay delivered %d times", hits.Load())
@@ -211,10 +268,12 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 
 type callbackRegistry struct {
 	adminapi.Registry
-	repo     *callback.Repository
-	pipeline *callback.Pipeline
+	repo      *callback.Repository
+	pipeline  *callback.Pipeline
+	endpoints adminapi.EndpointService
 }
 
+func (r callbackRegistry) Endpoints() adminapi.EndpointService  { return r.endpoints }
 func (r callbackRegistry) Ready(context.Context) error          { return nil }
 func (r callbackRegistry) CallbackRepo() adminapi.CallbackStore { return r.repo }
 func (r callbackRegistry) Replayer(context.Context) (adminapi.Replayer, error) {
