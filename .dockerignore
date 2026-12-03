@@ -1,0 +1,12 @@
+.git
+.claude
+.superpowers
+bin
+logs
+run
+data
+.env
+.env.host
+.lb.conf
+*.test
+*.out

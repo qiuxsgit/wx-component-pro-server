@@ -108,6 +108,7 @@ DDL 放在 `.sql` 文件里，**不用** ORM 迁移系统。版本切分由**归
 
 - `sqls/develop/develop.sql`——**只放上次归档之后新增的 DDL**，对存量库整份跑即可。**所有新 DDL 追加到该文件**。
 - `sqls/release/v<version>.sql`——已冻结脚本，永不修改。
+- `sqls/full/v<version>.sql`——该版本的完整 schema，**新装**在空库上执行一次即可；由归档脚本按「上一版完整脚本 + 本版增量」拼接生成，永不手改。存量库升级仍用 `release/` 增量。
 - 归档时：将 `develop/develop.sql` 固化为 `release/v<version>.sql`，随后把它重置为占位进入下一轮
   （由 **`/sql-archive`** 技能完成；版本号从 `release/` 下已有文件名推导，不读 git tag）。
 - **[重要] 归档 ≠ 已上线**：冻结只是挪文件并标版本号，目标库执行与否要另行确认。
