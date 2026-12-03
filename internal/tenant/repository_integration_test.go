@@ -310,7 +310,9 @@ func TestDeletedTenantIsInvisible(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	owner := e.newAccount(t, "0031")
-	tn, err := e.tenants.Create(ctx, tenant.CreateParams{Name: namePrefix + "d", OwnerAccountID: owner.ID})
+	tn, err := e.tenants.Create(ctx, tenant.CreateParams{
+		Name: namePrefix + "d", OwnerAccountID: owner.ID, SelfServiceQuota: intPtr(1),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,5 +341,24 @@ func TestDeletedTenantIsInvisible(t *testing.T) {
 		Name: namePrefix + "d3", OwnerAccountID: owner.ID, SelfServiceQuota: intPtr(1),
 	}); err != nil {
 		t.Errorf("注销后再建 err = %v", err)
+	}
+}
+
+func TestDeletedTenantCannotBeReactivated(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := e.newAccount(t, "0032")
+	tn, err := e.tenants.Create(ctx, tenant.CreateParams{Name: namePrefix + "deleted", OwnerAccountID: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusDeleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusActive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tenants.Get(ctx, tn.ID); !errors.Is(err, tenant.ErrNotFound) {
+		t.Errorf("试图启用已注销租户后 Get() err = %v, want ErrNotFound", err)
 	}
 }
