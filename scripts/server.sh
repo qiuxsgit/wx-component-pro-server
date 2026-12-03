@@ -129,7 +129,8 @@ report_init_hint() {
 
   log "⚠️  服务已启动但**尚未初始化**：所有 /inner 会返 1005，微信回调会被丢弃（仍回 success，不会报错）。"
   log "    初始 token 取法（二选一）："
-  log "      grep 'INITIAL SETUP TOKEN' $LOGFILE"
+  log "      grep 'INITIAL SETUP TOKEN' ${LOG_FILE:-$LOGFILE}"
+  log "      （若配了 LOG_FILE 但该路径不可写，应用日志会回退到 stdout，即 ${LOGFILE}；两个都找一下）"
   log "      cat ${SETUP_TOKEN_FILE:-$APP_DIR/data/initial-setup-token}"
   log "    然后走 POST /api/admin/v1/setup/unlock → /setup/complete。"
   log "    注意必须走 HTTPS —— 会话 Cookie 带 Secure，纯 HTTP 下浏览器与 curl 都不会回传。"
@@ -221,6 +222,10 @@ cmd_start() {
       rm -f "$PIDFILE"
       log "process exited during startup — last log lines:" >&2
       tail -n 30 "$LOGFILE" >&2 || true
+      if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "$LOGFILE" ]]; then
+        log "    （应用日志单独写 LOG_FILE=${LOG_FILE}，若不可写会回退到上面这份；两边都看一下）" >&2
+        tail -n 30 "$LOG_FILE" >&2 2>/dev/null || true
+      fi
       warn_still_drained
       die "server failed to start"
     fi
@@ -236,6 +241,10 @@ cmd_start() {
 
   log "health check timed out after ${START_TIMEOUT}s — terminating (pid $pid)" >&2
   tail -n 30 "$LOGFILE" >&2 || true
+  if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "$LOGFILE" ]]; then
+    log "    （应用日志单独写 LOG_FILE=${LOG_FILE}，若不可写会回退到上面这份；两边都看一下）" >&2
+    tail -n 30 "$LOG_FILE" >&2 2>/dev/null || true
+  fi
   kill -TERM "$pid" 2>/dev/null || true
   warn_still_drained
   die "server did not become healthy in time"
