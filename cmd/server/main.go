@@ -21,6 +21,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
@@ -121,6 +122,7 @@ func run() error {
 		Setup:        setupSvc,
 		Users:        adminuser.NewRepository(db, ids),
 		Registry:     adminapi.FromRegistry(registry),
+		Oplog:        oplog.NewRepository(db, ids),
 		AdminSession: adminsession.NewStore(mc, "wxcp:adminsess:", adminsession.TTLAdmin),
 		SetupSession: adminsession.NewStore(mc, "wxcp:setupsess:", adminsession.TTLSetup),
 		MC:           mc,

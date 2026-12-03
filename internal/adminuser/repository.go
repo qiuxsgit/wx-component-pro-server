@@ -11,7 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-// Repository 只做 SQL，不含业务判断。
+// Repository 持久化管理员账号，并在事务内保护可用账号数量。
 type Repository struct {
 	db  *sql.DB
 	ids *idgen.Generator
@@ -22,11 +22,11 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 	return &Repository{db: db, ids: ids}
 }
 
-const userColumns = `id, username, password_hash, last_login_at, last_login_ip, created_at, updated_at`
+const userColumns = `id, username, password_hash, status, session_version, last_login_at, last_login_ip, created_at, updated_at`
 
-func scanUser(row *sql.Row) (*User, error) {
+func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash,
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Status, &u.SessionVersion,
 		&u.LastLoginAt, &u.LastLoginIP, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -48,18 +48,26 @@ func (r *Repository) GetByUsername(ctx context.Context, username string) (*User,
 	return u, err
 }
 
-// [已删除 Count] 它曾带着一句「setup 用它判断是不是已经建过管理员了」的注释，
-// 但全仓没有任何调用方 —— 那句话断言了一条根本没人在守的不变量，比没有注释更坏。
-//
-// 没有改成「真的用它拒绝建第二个账号」，理由是那样只会换来一个同样守不住的守卫：
-// Count 是非原子读，两个并发的 setup.Complete 都能读到 0 然后各建一个 ——
-// 这正是本轮 A3 从 system_config 上拆掉的那种「读判断当并发裁判」的写法，
-// 不该在隔壁重新造一个。真要钉死「只能有一行」，得给 admin_user 也加
-// singleton 列 + 唯一键（DDL 改动，本轮范围外，已在验收清单登记）。
-//
-// 眼下这条不变量靠 setup.Complete 的顺序兜住：Validate 在建账号之前，
-// 凭据填错不会留下账号；而写 system_config 是 insert-only 的，
-// 抢输的那次初始化不会重新打开向导。
+func (r *Repository) GetByID(ctx context.Context, id int64) (*User, error) {
+	return scanUser(r.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM admin_user WHERE id = ?", id))
+}
+
+func (r *Repository) List(ctx context.Context) ([]User, error) {
+	rows, err := r.db.QueryContext(ctx, "SELECT "+userColumns+" FROM admin_user ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	users := []User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, *u)
+	}
+	return users, rows.Err()
+}
 
 // Create 插入账号。用户名已存在返回 ErrUserExists。
 func (r *Repository) Create(ctx context.Context, username, passwordHash string) (*User, error) {
@@ -68,7 +76,7 @@ func (r *Repository) Create(ctx context.Context, username, passwordHash string) 
 		(id, username, password_hash, last_login_ip, created_at, updated_at)
 		VALUES (?, ?, ?, '', ?, ?)`
 
-	u := &User{Username: username, PasswordHash: passwordHash, CreatedAt: now, UpdatedAt: now}
+	u := &User{Status: 1, Username: username, PasswordHash: passwordHash, CreatedAt: now, UpdatedAt: now}
 	err := r.ids.Insert(ctx, "admin_user", func(id int64) error {
 		if _, err := r.db.ExecContext(ctx, q, id, username, passwordHash, now, now); err != nil {
 			return err
@@ -103,10 +111,66 @@ func (r *Repository) TouchLogin(ctx context.Context, id int64, ip string) error 
 // 管理员账号已经建出来了，此时按用户名覆盖密码而不是报「账号已存在」把人卡死。
 // 能走到这里的前提是持有初始 token，所以覆盖是安全的。
 func (r *Repository) UpdatePassword(ctx context.Context, id int64, passwordHash string) error {
-	const q = `UPDATE admin_user SET password_hash = ?, updated_at = ? WHERE id = ?`
+	const q = `UPDATE admin_user SET password_hash = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?`
 
 	if _, err := r.db.ExecContext(ctx, q, passwordHash, time.Now(), id); err != nil {
 		return fmt.Errorf("adminuser.Repository.UpdatePassword(%d): %w", id, err)
 	}
 	return nil
+}
+
+// Update 修改状态或密码。返回提交前的会话版本供清理，状态未变时返回 nil。
+func (r *Repository) Update(ctx context.Context, actorID, id int64, status *int, hash string) (*int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // Commit 后事务已关闭
+
+	var activeCount int
+	if status != nil && *status == 0 {
+		if actorID == id {
+			return nil, ErrCannotDisable
+		}
+		// 所有停用操作按主键顺序锁住当前可用账号，直到更新提交。
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM admin_user WHERE status = 1 ORDER BY id FOR UPDATE")
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			activeCount++
+		}
+		// Next 读到末尾时会关闭游标并保留错误。
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	var currentStatus int
+	var oldVersion int64
+	err = tx.QueryRowContext(ctx, "SELECT status, session_version FROM admin_user WHERE id = ? FOR UPDATE", id).Scan(&currentStatus, &oldVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != nil {
+		if *status == currentStatus {
+			return nil, nil
+		}
+		if *status == 0 && activeCount <= 1 {
+			return nil, ErrCannotDisable
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE admin_user SET status = ?, session_version = session_version + 1, updated_at = NOW(6) WHERE id = ?", *status, id)
+	} else {
+		_, err = tx.ExecContext(ctx, "UPDATE admin_user SET password_hash = ?, session_version = session_version + 1, updated_at = NOW(6) WHERE id = ?", hash, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &oldVersion, nil
 }

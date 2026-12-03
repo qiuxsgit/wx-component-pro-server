@@ -19,6 +19,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 )
@@ -32,7 +33,10 @@ type SetupService interface {
 
 // UserStore 是 adminapi 需要的账号能力。
 type UserStore interface {
-	GetByUsername(ctx context.Context, username string) (*adminuser.User, error)
+	adminsession.UserReader
+	List(context.Context) ([]adminuser.User, error)
+	Create(ctx context.Context, username, hash string) (*adminuser.User, error)
+	Update(ctx context.Context, actorID, id int64, status *int, hash string) (*int64, error)
 	TouchLogin(ctx context.Context, id int64, ip string) error
 }
 
@@ -60,6 +64,7 @@ type Deps struct {
 	// TokenAudit 收管理员人工作废重取的留痕。为 nil 时用 tokenaudit.Nop 兜底，
 	// 现有的一大票 handler 单测因此不必各自造一个 Recorder。
 	TokenAudit tokenaudit.Recorder
+	Oplog      oplog.Writer
 }
 
 // API 持有 /api/admin/v1 组的处理器。
@@ -120,17 +125,25 @@ func (a *API) Register(g *gin.RouterGroup) {
 
 	auth := g.Group("")
 	auth.Use(a.requireInitialized())
-	auth.Use(adminsession.Require(a.d.AdminSession, adminsession.CookieAdmin))
+	auth.Use(adminsession.Require(a.d.AdminSession, a.d.Users))
 	auth.POST("/auth/logout", a.logout)
 	auth.GET("/auth/me", a.me)
 
 	// 管理端数据接口都要求管理员会话，故一律接 auth 分组。
 	// 实现分别在 authorizers.go / platform.go / templates.go / tokens.go /
 	// dispatch.go / mp.go。
+	a.registerAdminUsers(auth)
 	a.registerAuthorizers(auth)
 	a.registerPlatform(auth)
 	a.registerPlatformOps(auth)
 	a.registerTokens(auth)
 	a.registerDispatch(auth)
 	a.registerMP(auth)
+}
+
+// write 注册已认证的平台写操作。操作人取自通过本次会话鉴权的数据库记录。
+func (a *API) write(g *gin.RouterGroup, method, path, action string, handler gin.HandlerFunc) {
+	g.Handle(method, path, oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
+		return oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}, oplog.Target{AppID: c.Param("appid")}
+	}, a.d.Logger), handler)
 }

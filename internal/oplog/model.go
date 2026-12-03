@@ -13,6 +13,8 @@ const (
 
 // 没有对应权限点的操作使用固定动作名。
 const (
+	ActionPlatformAdminCreate   = "platform.admin.create"
+	ActionPlatformAdminUpdate   = "platform.admin.update"
 	ActionAccountPassword       = "account.password"
 	ActionTenantCreate          = "tenant.create"
 	ActionTenantTransfer        = "tenant.transfer"

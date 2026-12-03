@@ -18,7 +18,7 @@ import (
 // 2 个汉字（6 字节）刚好够下限，25 个汉字（75 字节）会超上限 —— 中文口令
 // 是现实选择，改这两个常量或校验时务必记住这条。
 //
-// 下限 6 只是「防手滑」的兜底，不是强度策略：本服务只有一个运维账号，
+// 下限 6 只是「防手滑」的兜底，不是强度策略：
 // 口令强度由使用者自己把握，不靠这里挡。
 //
 // 上限 72 不是我们定的偏好，是 bcrypt 的硬约束：`bcrypt.GenerateFromPassword`
@@ -35,6 +35,7 @@ const bcryptCost = 12
 
 // 哨兵错误。
 var (
+	ErrCannotDisable    = errors.New("不能停用自己或最后一个可用的平台账号")
 	ErrNotFound         = errors.New("adminuser: 账号不存在")
 	ErrUserExists       = errors.New("adminuser: 账号已存在")
 	ErrPasswordTooShort = fmt.Errorf("adminuser: 密码至少 %d 字节（一个汉字算 3 字节）", MinPasswordLen)
@@ -49,13 +50,15 @@ var (
 
 // User 是一个管理员账号。PasswordHash 只出现在本包与库里，绝不进响应体。
 type User struct {
-	ID           int64
-	Username     string
-	PasswordHash string
-	LastLoginAt  *time.Time
-	LastLoginIP  string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID             int64
+	Username       string
+	PasswordHash   string `json:"-"`
+	Status         int
+	SessionVersion int64 `json:"-"`
+	LastLoginAt    *time.Time
+	LastLoginIP    string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // HashPassword 校验长度后用 bcrypt 哈希明文密码。

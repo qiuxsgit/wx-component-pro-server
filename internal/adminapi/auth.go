@@ -18,20 +18,9 @@ import (
 //
 // [重要] 「用户不存在」与「密码错误」必须共用它。区分开等于免费送一个
 // 用户名枚举接口 —— 攻击者靠响应差异就能确认哪个用户名是真的。
-//
-// [已知取舍，不是疏漏] 文案统一挡不住**时序**差异：用户不存在时直接返回，
-// 而密码错误要跑 bcrypt cost 12（约 200-300ms），两条路径差两个数量级，
-// 拿秒表就能区分。标准修法是对不存在的用户也跑一次针对固定假哈希的 bcrypt
-// 把耗时拉平，但那会让这个**未鉴权**端点变成 250ms/请求的 CPU 消耗点。
-// 权衡后接受该侧信道，改为用下面的失败限速压制枚举速度：只有一个管理员账号、
-// 管理端在 Nginx 同域内网、且 /setup/status 本就公开暴露初始化状态，
-// 枚举出「admin 存在」的收益极低。若将来管理端对公网开放或引入多账号，
-// 这个决定必须重新评估。
 const badCredentialsMsg = "用户名或密码错误"
 
 // 登录失败限速：同一 (用户名, 来源 IP) 5 分钟内最多 10 次失败。
-// 来自设计文档 §5.3。它同时是上面那条时序取舍成立的前提 —— 没有它，
-// 侧信道可以被高频利用。
 const (
 	loginFailWindow = 5 * time.Minute
 	loginFailMax    = 10
@@ -117,9 +106,31 @@ func (a *API) login(c *gin.Context) {
 		return
 	}
 
-	id, err := a.d.AdminSession.Create(ctx, user.Username)
+	if user.Status != 1 {
+		httpx.ErrorS(c, httpx.SubAccountDisabled, "账号已停用")
+		return
+	}
+	id, err := a.d.AdminSession.CreateAdmin(ctx, user.ID, user.SessionVersion)
 	if err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, "创建会话失败", err)
+		return
+	}
+	// 签发期间可能发生停用、改密。重读验证后才把 Cookie 交给客户端。
+	current, err := a.d.Users.GetByID(ctx, user.ID)
+	if err != nil || current.Status != 1 || current.SessionVersion != user.SessionVersion {
+		if cleanupErr := a.d.AdminSession.DestroyAdmin(ctx, id); cleanupErr != nil {
+			a.d.Logger.Warn("清理未下发的管理员会话失败", "err", cleanupErr)
+		}
+		switch {
+		case errors.Is(err, adminuser.ErrNotFound):
+			httpx.ErrorS(c, httpx.SubBadCredentials, badCredentialsMsg)
+		case err != nil:
+			httpx.Fail(c, http.StatusInternalServerError, "登录失败", err)
+		case current.Status != 1:
+			httpx.ErrorS(c, httpx.SubAccountDisabled, "账号已停用")
+		default:
+			httpx.ErrorS(c, httpx.SubBadCredentials, badCredentialsMsg)
+		}
 		return
 	}
 	a.d.AdminSession.SetCookie(c, adminsession.CookieAdmin, id)
@@ -139,7 +150,7 @@ func (a *API) login(c *gin.Context) {
 
 func (a *API) logout(c *gin.Context) {
 	if sid, err := c.Cookie(adminsession.CookieAdmin); err == nil {
-		if err := a.d.AdminSession.Destroy(c.Request.Context(), sid); err != nil {
+		if err := a.d.AdminSession.DestroyAdmin(c.Request.Context(), sid); err != nil {
 			a.d.Logger.Error("adminapi: 销毁会话失败", "err", err)
 		}
 	}

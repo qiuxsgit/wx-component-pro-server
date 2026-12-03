@@ -183,9 +183,10 @@ func (f *fakeSetup) Complete(_ context.Context, in setup.CompleteInput) error {
 	return nil
 }
 
-// fakeUsers 顶替 *adminuser.Repository。只存一个账号：管理端本来就是单账号形态。
+// fakeUsers 提供既有接口测试用的登录账号；账号管理端点另用真实仓储集成测试。
 // 密码存的是真实 bcrypt 哈希，登录路径上跑的是货真价实的 adminuser.VerifyPassword。
 type fakeUsers struct {
+	adminapi.UserStore
 	username string
 	hash     string
 }
@@ -194,7 +195,14 @@ func (f *fakeUsers) GetByUsername(_ context.Context, username string) (*adminuse
 	if f.username == "" || username != f.username {
 		return nil, adminuser.ErrNotFound
 	}
-	return &adminuser.User{ID: 1, Username: f.username, PasswordHash: f.hash}, nil
+	return &adminuser.User{ID: 1, Status: 1, Username: f.username, PasswordHash: f.hash}, nil
+}
+
+func (f *fakeUsers) GetByID(ctx context.Context, id int64) (*adminuser.User, error) {
+	if id != 1 {
+		return nil, adminuser.ErrNotFound
+	}
+	return f.GetByUsername(ctx, f.username)
 }
 
 func (f *fakeUsers) TouchLogin(_ context.Context, _ int64, _ string) error { return nil }
@@ -515,6 +523,9 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	}
 
 	users := &fakeUsers{username: env.adminUser}
+	if env.loggedIn && users.username == "" {
+		users.username = testAdminSubject
+	}
 	if env.adminUser != "" {
 		hash, err := adminuser.HashPassword(env.adminPasswrd)
 		if err != nil {

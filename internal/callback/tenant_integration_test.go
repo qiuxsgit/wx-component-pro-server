@@ -18,6 +18,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
@@ -130,11 +131,17 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 	t.Run("platform replay diagnostic", func(t *testing.T) {
 		reg := callbackRegistry{repo: repo, pipeline: p}
 		sessions := adminsession.NewStore(cache.NewLocal(), "test:session:", adminsession.TTLAdmin)
-		sid, err := sessions.Create(ctx, "operator")
+		users := adminuser.NewRepository(db, testdb.IDGen(t, db, "admin_user"))
+		operator, err := users.Create(ctx, "p6-replay-test", "unused")
 		if err != nil {
 			t.Fatal(err)
 		}
-		api := adminapi.New(adminapi.Deps{Registry: reg, AdminSession: sessions, Logger: slog.Default()})
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", operator.ID) })
+		sid, err := sessions.CreateAdmin(ctx, operator.ID, operator.SessionVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := adminapi.New(adminapi.Deps{Registry: reg, Users: users, AdminSession: sessions, Logger: slog.Default()})
 		r := gin.New()
 		api.Register(r.Group("/admin"))
 		h := api.TenantAuthorizers()

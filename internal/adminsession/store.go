@@ -54,16 +54,23 @@ func (s *Store) key(id string) string { return s.prefix + id }
 
 // Create 新建会话，返回会话 ID。
 func (s *Store) Create(ctx context.Context, subject string) (string, error) {
-	buf := make([]byte, sessionIDBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("adminsession.Create 取随机数: %w", err)
+	id, err := randomID()
+	if err != nil {
+		return "", err
 	}
-	id := hex.EncodeToString(buf)
 
 	if err := s.mc.Set(ctx, s.key(id), subject, s.ttl); err != nil {
 		return "", fmt.Errorf("adminsession.Create: %w", err)
 	}
 	return id, nil
+}
+
+func randomID() (string, error) {
+	var buf [sessionIDBytes]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("adminsession.Create 取随机数: %w", err)
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 // Resolve 解析会话并滑动续期。不存在返回 ErrNoSession。

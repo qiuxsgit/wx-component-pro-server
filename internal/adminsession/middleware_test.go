@@ -11,7 +11,20 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 )
+
+type aliceReader struct{}
+
+func (aliceReader) GetByID(context.Context, int64) (*adminuser.User, error) {
+	return nil, adminuser.ErrNotFound
+}
+func (aliceReader) GetByUsername(_ context.Context, username string) (*adminuser.User, error) {
+	if username == "alice" {
+		return &adminuser.User{ID: 1, Status: 1, Username: username}, nil
+	}
+	return nil, adminuser.ErrNotFound
+}
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
@@ -28,7 +41,7 @@ type errorEnvelope struct {
 // 这是本文件所有用例的核心断言载体——只看状态码测不出「Abort 被删掉」这种回归。
 func newRequireRouter(store *adminsession.Store, downstreamCalled *bool, gotSubject *string) *gin.Engine {
 	r := gin.New()
-	r.Use(adminsession.Require(store, adminsession.CookieAdmin))
+	r.Use(adminsession.Require(store, aliceReader{}))
 	r.GET("/protected", func(c *gin.Context) {
 		*downstreamCalled = true
 		if gotSubject != nil {

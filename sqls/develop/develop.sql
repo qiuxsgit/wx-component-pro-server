@@ -204,3 +204,6 @@ ALTER TABLE admin_user
 
 ALTER TABLE authorizer_endpoint
   ADD COLUMN public_only BOOLEAN NOT NULL DEFAULT 0 COMMENT '租户配置只允许公网目标' AFTER enabled;
+
+-- 管理员密码或状态变更后，使旧版本会话永久失效。
+ALTER TABLE admin_user ADD COLUMN session_version BIGINT NOT NULL DEFAULT 0 AFTER status;
