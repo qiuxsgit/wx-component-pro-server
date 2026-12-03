@@ -201,3 +201,6 @@ ALTER TABLE callback_event
 
 ALTER TABLE admin_user
   ADD COLUMN status TINYINT NOT NULL DEFAULT 1 COMMENT '1 正常 / 0 停用' AFTER password_hash;
+
+ALTER TABLE authorizer_endpoint
+  ADD COLUMN public_only BOOLEAN NOT NULL DEFAULT 0 COMMENT '租户配置只允许公网目标' AFTER enabled;

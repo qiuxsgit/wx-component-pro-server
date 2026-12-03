@@ -31,6 +31,7 @@ func (m *memStore) Save(_ context.Context, row *dispatch.Row) (bool, error) {
 	if m.row != nil && m.row.AuthorizerAppID == row.AuthorizerAppID {
 		m.row.URL = row.URL
 		m.row.Enabled = row.Enabled
+		m.row.PublicOnly = row.PublicOnly
 		return false, nil
 	}
 	cp := *row
@@ -321,5 +322,36 @@ func TestSaveRejectsInvalidURLBeforeWriting(t *testing.T) {
 	}
 	if store.row != nil {
 		t.Fatal("非法地址仍落库了")
+	}
+}
+
+func TestTenantSavePersistsPublicNetworkPolicy(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	for _, host := range []string{"127.0.0.1", "10.0.0.1", "169.254.1.1", "100.64.0.1", "0.1.2.3", "192.0.2.1", "240.0.0.1", "[::ffff:127.0.0.1]", "[2001:db8::1]", "[2002::1]", "[fc00::1]", "[64:ff9b::1]"} {
+		_, err := s.SavePublic(ctx, svcAppID, "https://"+host, true)
+		var invalid *dispatch.InvalidURLError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("host %s returned %v", host, err)
+		}
+	}
+	for i, write := range []struct {
+		url    string
+		public bool
+	}{
+		{"https://notify.example", true}, {"http://127.0.0.1", false}, {"https://8.8.8.8", true},
+	} {
+		save := s.Save
+		if write.public {
+			save = s.SavePublic
+		}
+		res, err := save(ctx, svcAppID, write.url, true)
+		if err != nil || res.Created != (i == 0) || (res.Secret != "") != (i == 0) {
+			t.Fatalf("save %+v %v", res, err)
+		}
+		ep, err := s.Resolve(ctx, svcAppID)
+		if err != nil || ep.PublicOnly != write.public || ep.URL != write.url {
+			t.Fatalf("resolve %+v %v", ep, err)
+		}
 	}
 }

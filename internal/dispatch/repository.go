@@ -24,13 +24,13 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 
 // Get 按授权方 appid 取配置；无行返回 ErrNoEndpoint。
 func (r *Repository) Get(ctx context.Context, appID string) (*Row, error) {
-	const q = `SELECT id, authorizer_appid, url, secret_enc, enabled, created_at, updated_at
+	const q = `SELECT id, authorizer_appid, url, secret_enc, enabled, public_only, created_at, updated_at
 		FROM authorizer_endpoint WHERE authorizer_appid = ?`
 
 	var row Row
 	err := r.db.QueryRowContext(ctx, q, appID).Scan(
 		&row.ID, &row.AuthorizerAppID, &row.URL, &row.SecretEnc,
-		&row.Enabled, &row.CreatedAt, &row.UpdatedAt,
+		&row.Enabled, &row.PublicOnly, &row.CreatedAt, &row.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoEndpoint
@@ -61,12 +61,12 @@ func (r *Repository) Save(ctx context.Context, row *Row) (bool, error) {
 
 	now := time.Now()
 	const insertQ = `INSERT INTO authorizer_endpoint
-		(id, authorizer_appid, url, secret_enc, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`
+		(id, authorizer_appid, url, secret_enc, enabled, public_only, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 
 	insertErr := r.ids.Insert(ctx, "authorizer_endpoint", func(id int64) error {
 		if _, err := r.db.ExecContext(ctx, insertQ,
-			id, row.AuthorizerAppID, row.URL, row.SecretEnc, row.Enabled, now, now); err != nil {
+			id, row.AuthorizerAppID, row.URL, row.SecretEnc, row.Enabled, row.PublicOnly, now, now); err != nil {
 			return err
 		}
 		row.ID = id
@@ -89,12 +89,12 @@ func (r *Repository) Save(ctx context.Context, row *Row) (bool, error) {
 	return false, r.update(ctx, existing.ID, row)
 }
 
-// update 只改 url / enabled。见 Save 的注释：这里不碰 secret_enc。
+// update 只改 url / enabled / public_only。见 Save 的注释：这里不碰 secret_enc。
 func (r *Repository) update(ctx context.Context, id int64, row *Row) error {
-	const q = `UPDATE authorizer_endpoint SET url = ?, enabled = ?, updated_at = ? WHERE id = ?`
+	const q = `UPDATE authorizer_endpoint SET url = ?, enabled = ?, public_only = ?, updated_at = ? WHERE id = ?`
 
 	now := time.Now()
-	if _, err := r.db.ExecContext(ctx, q, row.URL, row.Enabled, now, id); err != nil {
+	if _, err := r.db.ExecContext(ctx, q, row.URL, row.Enabled, row.PublicOnly, now, id); err != nil {
 		return fmt.Errorf("dispatch.Repository.update(%d): %w", id, err)
 	}
 	row.ID = id

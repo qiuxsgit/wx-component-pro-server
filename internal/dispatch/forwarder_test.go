@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,5 +373,22 @@ func TestForwardSkipsWhenNothingToDo(t *testing.T) {
 				t.Fatalf("Reason = %q, 不该带包名前缀（它直接进 process_error 给人看）", skip.Reason)
 			}
 		})
+	}
+}
+
+func TestForwarderSelectsPublicTransportForTenantDestination(t *testing.T) {
+	var requests atomic.Int32
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); w.WriteHeader(204) }))
+	defer downstream.Close()
+	ep := &dispatch.Endpoint{AuthorizerAppID: fwAppID, URL: strings.Replace(downstream.URL, "127.0.0.1", "localhost", 1), Secret: fwSecret}
+	f := dispatch.NewForwarder(dispatch.ForwarderDeps{Endpoints: staticResolver{ep: ep}, Logger: slog.Default(), Timeout: time.Second})
+	if _, err := f.HandleWithReply(context.Background(), newMessage(), newDelivery()); err != nil || requests.Load() != 1 {
+		t.Fatalf("platform delivery count %d error %v", requests.Load(), err)
+	}
+	ep.PublicOnly = true
+	_, err := f.HandleWithReply(context.Background(), newMessage(), newDelivery())
+	var invalid *dispatch.InvalidURLError
+	if !errors.As(err, &invalid) || requests.Load() != 1 {
+		t.Fatalf("tenant delivery count %d error %v", requests.Load(), err)
 	}
 }

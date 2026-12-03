@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ type Row struct {
 	URL             string
 	SecretEnc       string
 	Enabled         bool
+	PublicOnly      bool
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -57,6 +59,7 @@ type Endpoint struct {
 	URL             string
 	Secret          string
 	Enabled         bool
+	PublicOnly      bool
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -114,7 +117,12 @@ func badURL(format string, args ...any) error {
 //
 // 拒绝 user:pass@ 与 fragment 的理由是它们对一个「服务端 POST 目标」毫无意义，
 // 出现即说明填错了；早拒比让它在转发时静默失败好查。
-func ValidateURL(raw string) error {
+func ValidateURL(raw string) error { return validateURL(raw, false) }
+
+// ValidatePublicURL checks tenant-supplied endpoint URLs. Hostnames are also checked at connection time.
+func ValidatePublicURL(raw string) error { return validateURL(raw, true) }
+
+func validateURL(raw string, publicOnly bool) error {
 	if raw == "" {
 		return badURL("不能为空")
 	}
@@ -136,6 +144,15 @@ func ValidateURL(raw string) error {
 	}
 	if u.Fragment != "" || strings.Contains(raw, "#") {
 		return badURL("不得带 # 片段")
+	}
+	if publicOnly {
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+			return badURL("租户下推地址须指向公网")
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && !isPublicIP(ip) {
+			return badURL("租户下推地址须指向公网")
+		}
 	}
 	return nil
 }

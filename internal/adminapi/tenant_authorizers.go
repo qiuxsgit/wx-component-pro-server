@@ -38,7 +38,7 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key) []AuthorizerRoute {
 		{"POST", "/revert", tenantperm.MPRelease, a.mpRevert},
 		{"POST", "/domain", tenantperm.MPDomain, a.mpSetDomain},
 		{"POST", "/privacy", tenantperm.MPPrivacy, a.mpSetPrivacy},
-		{"PUT", "/endpoint", tenantperm.DispatchManage, a.putEndpoint},
+		{"PUT", "/endpoint", tenantperm.DispatchManage, h.putEndpoint},
 		{"DELETE", "/endpoint", tenantperm.DispatchManage, a.deleteEndpoint},
 		{"POST", "/endpoint/secret", tenantperm.DispatchManage, a.rotateEndpointSecret},
 		{"POST", "/token/refresh", tenantperm.TokenRefresh, h.refreshToken},

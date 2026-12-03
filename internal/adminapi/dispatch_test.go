@@ -2,10 +2,14 @@ package adminapi_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 )
 
@@ -264,5 +268,24 @@ func TestEndpointRejectsBadAppID(t *testing.T) {
 	bad := "/api/admin/v1/authorizers/wx$bad!/endpoint"
 	if e := decode(t, doAuthed(r, http.MethodGet, bad, "")); e.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400, message = %s", e.Code, e.Message)
+	}
+}
+
+func TestTenantPutEndpointRejectsLocalDestination(t *testing.T) {
+	tenant := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{endpoints: &fakeEndpoints{}}, Logger: slog.Default()}).TenantAuthorizers()
+	r := gin.New()
+	for _, route := range tenant.Routes("member") {
+		if route.Method == "PUT" && route.Path == "/endpoint" {
+			r.PUT("/authorizers/:appid/endpoint", route.Handler)
+		}
+	}
+	res := decode(t, doAuthed(r, http.MethodPut, "/authorizers/wx/endpoint", `{"url":"http://127.0.0.1/notify"}`))
+	if res.Code != 400 {
+		t.Fatalf("tenant endpoint code = %d, want 400", res.Code)
+	}
+	platform := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	res = decode(t, doAuthed(platform, http.MethodPut, endpointPath, `{"url":"http://127.0.0.1/notify"}`))
+	if res.Code != 200 {
+		t.Fatalf("platform endpoint code = %d, want 200", res.Code)
 	}
 }

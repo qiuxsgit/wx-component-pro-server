@@ -75,6 +75,14 @@ type putEndpointRequest struct {
 // 那条明文与「任何端点都不返回 token」的铁律不冲突，边界的完整论证在
 // dispatch.Service.RotateSecret 的注释里 —— 改这块之前先读它。
 func (a *API) putEndpoint(c *gin.Context) {
+	a.saveEndpoint(c, false)
+}
+
+func (h TenantAuthorizers) putEndpoint(c *gin.Context) {
+	h.api.saveEndpoint(c, true)
+}
+
+func (a *API) saveEndpoint(c *gin.Context, publicOnly bool) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
@@ -90,7 +98,12 @@ func (a *API) putEndpoint(c *gin.Context) {
 		enabled = *req.Enabled
 	}
 
-	res, err := a.d.Registry.Endpoints().Save(c.Request.Context(), appID, req.URL, enabled)
+	endpoints := a.d.Registry.Endpoints()
+	save := endpoints.Save
+	if publicOnly {
+		save = endpoints.SavePublic
+	}
+	res, err := save(c.Request.Context(), appID, req.URL, enabled)
 	if err != nil {
 		a.endpointFail(c, "保存事件下推配置失败", err)
 		return

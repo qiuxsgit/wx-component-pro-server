@@ -42,6 +42,7 @@ func (s *Service) Get(ctx context.Context, appID string) (*Endpoint, error) {
 		URL:             row.URL,
 		Secret:          MaskSecret(s.openOrMasked(row)),
 		Enabled:         row.Enabled,
+		PublicOnly:      row.PublicOnly,
 		CreatedAt:       row.CreatedAt,
 		UpdatedAt:       row.UpdatedAt,
 	}, nil
@@ -77,7 +78,16 @@ type SaveResult struct {
 // 也就不存在「查到不存在 → 别人抢先插入 → 我返回了一个没落库的密钥」这个窗口。
 // 白生成 32 字节随机数的代价可以忽略。
 func (s *Service) Save(ctx context.Context, appID, rawURL string, enabled bool) (*SaveResult, error) {
-	if err := ValidateURL(rawURL); err != nil {
+	return s.save(ctx, appID, rawURL, enabled, false)
+}
+
+// SavePublic keeps the tenant network boundary on both new and existing destinations.
+func (s *Service) SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*SaveResult, error) {
+	return s.save(ctx, appID, rawURL, enabled, true)
+}
+
+func (s *Service) save(ctx context.Context, appID, rawURL string, enabled, publicOnly bool) (*SaveResult, error) {
+	if err := validateURL(rawURL, publicOnly); err != nil {
 		return nil, err
 	}
 
@@ -90,7 +100,7 @@ func (s *Service) Save(ctx context.Context, appID, rawURL string, enabled bool) 
 		return nil, fmt.Errorf("dispatch.Save 加密密钥: %w", err)
 	}
 
-	row := &Row{AuthorizerAppID: appID, URL: rawURL, SecretEnc: secretEnc, Enabled: enabled}
+	row := &Row{AuthorizerAppID: appID, URL: rawURL, SecretEnc: secretEnc, Enabled: enabled, PublicOnly: publicOnly}
 	created, err := s.store.Save(ctx, row)
 	if err != nil {
 		return nil, err
@@ -101,6 +111,7 @@ func (s *Service) Save(ctx context.Context, appID, rawURL string, enabled bool) 
 			AuthorizerAppID: row.AuthorizerAppID,
 			URL:             row.URL,
 			Enabled:         row.Enabled,
+			PublicOnly:      row.PublicOnly,
 			CreatedAt:       row.CreatedAt,
 			UpdatedAt:       row.UpdatedAt,
 		},
@@ -181,6 +192,7 @@ func (s *Service) Resolve(ctx context.Context, appID string) (*Endpoint, error) 
 		URL:             row.URL,
 		Secret:          secret,
 		Enabled:         row.Enabled,
+		PublicOnly:      row.PublicOnly,
 		CreatedAt:       row.CreatedAt,
 		UpdatedAt:       row.UpdatedAt,
 	}, nil

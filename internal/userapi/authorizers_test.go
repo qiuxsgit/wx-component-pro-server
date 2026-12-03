@@ -13,6 +13,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -146,5 +149,85 @@ func TestAuthorizedListAndTokenRefresh(t *testing.T) {
 	rec := f.logs.rows[0]
 	if rec.Actor.ID != f.accounts.row.ID || rec.Actor.Type != oplog.ActorTenant || rec.Target.AppID != "wx" || rec.Action != "token.refresh" {
 		t.Fatalf("audit %+v", rec)
+	}
+}
+
+// Register uses the real handlers. Count entries at their service boundary; the MP
+// registry returns an identifiable business error without constructing a WeChat client.
+type matrixAuthorizers struct {
+	adminapi.Registry
+	adminapi.AuthorizerStore
+	adminapi.EndpointService
+	calls int
+}
+
+func (m *matrixAuthorizers) MPDev(context.Context) (adminapi.MPDevService, error) {
+	m.calls++
+	return nil, mpdev.ErrNotMiniProgram
+}
+func (m *matrixAuthorizers) AuthorizerRepo() adminapi.AuthorizerStore { return m }
+func (m *matrixAuthorizers) GetProfile(context.Context, string) (*authorizer.Profile, error) {
+	m.calls++
+	return &authorizer.Profile{AppID: "wx"}, nil
+}
+func (m *matrixAuthorizers) ForceRefreshAuthorizerToken(context.Context, string) (time.Time, error) {
+	m.calls++
+	return time.Time{}, nil
+}
+func (m *matrixAuthorizers) Endpoints() adminapi.EndpointService { return m }
+func (m *matrixAuthorizers) Get(context.Context, string) (*dispatch.Endpoint, error) {
+	m.calls++
+	return &dispatch.Endpoint{}, nil
+}
+func (m *matrixAuthorizers) SavePublic(context.Context, string, string, bool) (*dispatch.SaveResult, error) {
+	m.calls++
+	return &dispatch.SaveResult{Endpoint: &dispatch.Endpoint{}}, nil
+}
+func (m *matrixAuthorizers) RotateSecret(context.Context, string) (string, error) {
+	m.calls++
+	return "test-only", nil
+}
+func (m *matrixAuthorizers) Delete(context.Context, string) error { m.calls++; return nil }
+
+func TestBusinessDispatchMatrix(t *testing.T) {
+	f := newFixture(t)
+	scopes := &scopeData{}
+	services := &matrixAuthorizers{}
+	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
+		Management: scopes, Ownership: scopes, Authorizers: admin.TenantAuthorizers()})
+	f.router = gin.New()
+	a.Register(f.router.Group("/api/v1"))
+	sid := f.loginSMS(t)
+	for _, route := range a.routes {
+		if !strings.Contains(route.Path, ":appid") {
+			continue
+		}
+		path := strings.NewReplacer(":tid", "1", ":appid", "wx", ":id", "7").Replace(route.Path)
+		for _, role := range []tenantperm.Role{tenantperm.RoleOwner, tenantperm.RoleAdmin, tenantperm.RoleUser} {
+			for _, owned := range []int64{1, 2} {
+				for _, assigned := range []bool{false, true} {
+					for _, granted := range []bool{false, true} {
+						*scopes = scopeData{role: role, status: tenant.StatusActive, owner: owned, assigned: assigned, granted: granted}
+						services.calls = 0
+						res, _ := f.request(t, route.Method, path, `{"url":"https://notify.example","action":"set"}`, sid)
+						want := 0
+						switch {
+						case owned != 1 || (role == tenantperm.RoleUser && !assigned):
+							want = httpx.SubNotFound
+						case role != tenantperm.RoleOwner && route.Perm != PermMember && !granted:
+							want = httpx.SubForbidden
+						}
+						if want == 0 && services.calls == 1 && (res.Code == 200 || res.SubCode == httpx.SubNotMiniProgram) {
+							continue
+						}
+						if want != 0 && services.calls == 0 && res.SubCode == want {
+							continue
+						}
+						t.Fatalf("%s %s role=%v owner=%d assigned=%t granted=%t result=%+v calls=%d wantSub=%d", route.Method, path, role, owned, assigned, granted, res, services.calls, want)
+					}
+				}
+			}
+		}
 	}
 }

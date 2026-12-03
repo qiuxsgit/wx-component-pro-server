@@ -313,6 +313,13 @@ func (f *fakeEndpoints) Get(context.Context, string) (*dispatch.Endpoint, error)
 	return f.ep, nil
 }
 
+func (f *fakeEndpoints) SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {
+	if err := dispatch.ValidatePublicURL(rawURL); err != nil {
+		return nil, err
+	}
+	return f.Save(ctx, appID, rawURL, enabled)
+}
+
 func (f *fakeEndpoints) Save(_ context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {
 	if f.saveErr != nil {
 		return nil, f.saveErr

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,9 +69,10 @@ type ForwarderDeps struct {
 // Forwarder 把授权方消息同步转发给下游，并把下游的回复交回给管线。
 // 它实现 callback.ReplyingHandler，装在管线的授权方兜底槽位上。
 type Forwarder struct {
-	endpoints EndpointResolver
-	client    *http.Client
-	logger    *slog.Logger
+	endpoints    EndpointResolver
+	client       *http.Client
+	publicClient *http.Client
+	logger       *slog.Logger
 }
 
 // NewForwarder 构造转发器。
@@ -86,19 +88,23 @@ func NewForwarder(d ForwarderDeps) *Forwarder {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &Forwarder{
-		endpoints: d.Endpoints,
-		logger:    d.Logger,
-		client: &http.Client{
+	newClient := func(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+		return &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
+				DialContext:         dial,
 				MaxIdleConnsPerHost: 32,
 				IdleConnTimeout:     90 * time.Second,
 			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	dialer := &net.Dialer{Control: checkPublicSocket}
+	return &Forwarder{
+		endpoints:    d.Endpoints,
+		logger:       d.Logger,
+		client:       newClient(nil),
+		publicClient: newClient(dialer.DialContext),
 	}
 }
 
@@ -181,7 +187,11 @@ func (f *Forwarder) post(
 	req.Header.Set(HeaderNonce, nonce)
 	req.Header.Set(HeaderSignature, Sign(ep.Secret, timestamp, nonce, body))
 
-	res, err := f.client.Do(req)
+	client := f.client
+	if ep.PublicOnly {
+		client = f.publicClient
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("dispatch: 请求下游失败: %w", err)
 	}

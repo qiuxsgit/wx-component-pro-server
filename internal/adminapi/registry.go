@@ -57,6 +57,7 @@ type Replayer interface {
 type EndpointService interface {
 	Get(ctx context.Context, appID string) (*dispatch.Endpoint, error)
 	Save(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
+	SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
 	RotateSecret(ctx context.Context, appID string) (string, error)
 	Delete(ctx context.Context, appID string) error
 }

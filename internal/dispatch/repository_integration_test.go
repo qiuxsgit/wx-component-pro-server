@@ -92,6 +92,7 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 		AuthorizerAppID: repoAppID,
 		URL:             "https://a.example/wx",
 		SecretEnc:       "enc-first",
+		PublicOnly:      true,
 		Enabled:         true,
 	}
 	created, err := repo.Save(ctx, first)
@@ -103,6 +104,11 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 	}
 	if first.ID == 0 {
 		t.Fatal("Row.ID 没被回填")
+	}
+
+	persisted, err := repo.Get(ctx, repoAppID)
+	if err != nil || !persisted.PublicOnly {
+		t.Fatalf("inserted public policy %+v, %v", persisted, err)
 	}
 
 	second := &dispatch.Row{
@@ -128,7 +134,7 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
-	if got.URL != "https://b.example/wx" || got.Enabled {
+	if got.URL != "https://b.example/wx" || got.Enabled || got.PublicOnly {
 		t.Fatalf("url/enabled = %q/%v, want b.example/false", got.URL, got.Enabled)
 	}
 	if got.SecretEnc != "enc-first" {
