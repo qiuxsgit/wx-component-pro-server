@@ -64,7 +64,9 @@ func New(d Deps) *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	// 微信回调：无信封，一律返回明文 success。
+	// 微信回调：无信封，三条出口（见 CLAUDE.md > API Conventions）——
+	// 处理器返回错误：空 body，让微信重推；下游给了被动回复：加密 XML 回包；
+	// 其余一切（验签/解密失败、幂等命中、无处理器等）：明文 success。
 	// 路由无条件注册 —— 未初始化时也必须回 success，否则微信会持续重推。
 	// 管线在请求时才解析，见 callback.NewGinHandler 的 resolver 参数。
 	if d.Registry != nil {

@@ -45,7 +45,10 @@ wx-component-pro-server/
 │   ├── middleware/           # RequestID / Recovery / AccessLog
 │   └── router/               # 路由注册（router.New 装配依赖 → 路由）
 ├── pkg/                      # 可复用库：wxopen(微信客户端) · wxcrypto(加解密) · idgen(取号)
-└── sqls/develop/develop.sql  # 开发期唯一累积 DDL（发布时冻结进 release/）
+└── sqls/
+    ├── develop/develop.sql   # 开发期唯一累积 DDL（发布时冻结进 release/）
+    ├── release/              # 已冻结的增量脚本，存量库按版本升级用
+    └── full/                 # 每版完整 schema，新装在空库上用
 ```
 
 每个业务域固定分层：`handler.go`（Gin 收发）→ `service.go`（业务）→ `repository.go`（纯 SQL）→ `model.go`（结构体）。
