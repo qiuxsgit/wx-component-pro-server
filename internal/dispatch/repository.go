@@ -50,11 +50,11 @@ func (r *Repository) Get(ctx context.Context, appID string) (*Row, error) {
 // 调用方每次都可以带一个新生成的候选密钥进来，只有真的走了 INSERT 分支它才会落库，
 // 于是 created=false 时那个候选密钥自然作废、也不必回滚。没有这条保证，两个管理员
 // 同时给同一个新 appid 提交配置时，输的那个会拿到一个「界面上给了、库里没有」的密钥。
-func (r *Repository) Save(ctx context.Context, row *Row) (bool, error) {
+func (r *Repository) Save(ctx context.Context, row *Row, allowPrivate bool) (bool, error) {
 	existing, err := r.Get(ctx, row.AuthorizerAppID)
 	switch {
 	case err == nil:
-		return false, r.update(ctx, existing.ID, row)
+		return false, r.update(ctx, existing.ID, row, allowPrivate)
 	case !errors.Is(err, ErrNoEndpoint):
 		return false, fmt.Errorf("dispatch.Repository.Save 查重: %w", err)
 	}
@@ -86,15 +86,18 @@ func (r *Repository) Save(ctx context.Context, row *Row) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("dispatch.Repository.Save 冲突后回查: %w", err)
 	}
-	return false, r.update(ctx, existing.ID, row)
+	return false, r.update(ctx, existing.ID, row, allowPrivate)
 }
 
 // update 只改 url / enabled / public_only。见 Save 的注释：这里不碰 secret_enc。
-func (r *Repository) update(ctx context.Context, id int64, row *Row) error {
-	const q = `UPDATE authorizer_endpoint SET url = ?, enabled = ?, public_only = ?, updated_at = ? WHERE id = ?`
+func (r *Repository) update(ctx context.Context, id int64, row *Row, allowPrivate bool) error {
+	// Evaluate the stored policy under the UPDATE's row lock. An ordinary platform save
+	// preserves the boundary even when the tenant changed the row after our initial Get.
+	const q = `UPDATE authorizer_endpoint SET url = ?, enabled = ?,
+        public_only = IF(?, FALSE, public_only OR ?), updated_at = ? WHERE id = ?`
 
 	now := time.Now()
-	if _, err := r.db.ExecContext(ctx, q, row.URL, row.Enabled, row.PublicOnly, now, id); err != nil {
+	if _, err := r.db.ExecContext(ctx, q, row.URL, row.Enabled, allowPrivate, row.PublicOnly, now, id); err != nil {
 		return fmt.Errorf("dispatch.Repository.update(%d): %w", id, err)
 	}
 	row.ID = id

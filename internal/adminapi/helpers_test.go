@@ -300,10 +300,11 @@ type fakeEndpoints struct {
 	rotateErr error
 	deleteErr error
 
-	lastURL     string
-	lastEnabled bool
-	rotateCalls int
-	deleteCalls int
+	lastURL           string
+	lastEnabled       bool
+	allowPrivateCalls int
+	rotateCalls       int
+	deleteCalls       int
 }
 
 func (f *fakeEndpoints) Get(context.Context, string) (*dispatch.Endpoint, error) {
@@ -311,6 +312,11 @@ func (f *fakeEndpoints) Get(context.Context, string) (*dispatch.Endpoint, error)
 		return nil, dispatch.ErrNoEndpoint
 	}
 	return f.ep, nil
+}
+
+func (f *fakeEndpoints) SaveAllowPrivate(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {
+	f.allowPrivateCalls++
+	return f.Save(ctx, appID, rawURL, enabled)
 }
 
 func (f *fakeEndpoints) SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {

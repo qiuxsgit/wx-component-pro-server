@@ -66,8 +66,9 @@ func (a *API) getEndpoint(c *gin.Context) {
 // Enabled 用指针：不带这个字段时默认**启用**。若用裸 bool，前端漏传就静默变成
 // 「配好了但没开」，表现是消息一条都不下推而界面看着正常。
 type putEndpointRequest struct {
-	URL     string `json:"url"`
-	Enabled *bool  `json:"enabled"`
+	URL          string `json:"url"`
+	Enabled      *bool  `json:"enabled"`
+	AllowPrivate bool   `json:"allow_private"`
 }
 
 // putEndpoint 保存地址与启用状态；首次创建时在响应里**明文返回密钥一次**。
@@ -102,6 +103,8 @@ func (a *API) saveEndpoint(c *gin.Context, publicOnly bool) {
 	save := endpoints.Save
 	if publicOnly {
 		save = endpoints.SavePublic
+	} else if req.AllowPrivate {
+		save = endpoints.SaveAllowPrivate
 	}
 	res, err := save(c.Request.Context(), appID, req.URL, enabled)
 	if err != nil {

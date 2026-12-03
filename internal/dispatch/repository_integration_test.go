@@ -16,6 +16,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 // 本文件专盯 Repository 的「先查后写」与撞唯一键转 UPDATE —— 两者都是数据库行为，
@@ -95,7 +96,7 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 		PublicOnly:      true,
 		Enabled:         true,
 	}
-	created, err := repo.Save(ctx, first)
+	created, err := repo.Save(ctx, first, false)
 	if err != nil {
 		t.Fatalf("首次 Save() error = %v", err)
 	}
@@ -119,7 +120,7 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 		SecretEnc: "enc-candidate-should-be-ignored",
 		Enabled:   false,
 	}
-	created, err = repo.Save(ctx, second)
+	created, err = repo.Save(ctx, second, true)
 	if err != nil {
 		t.Fatalf("再次 Save() error = %v", err)
 	}
@@ -181,7 +182,7 @@ func TestRepositorySaveRecoversFromDuplicateKey(t *testing.T) {
 				URL:             "https://downstream.example/wx",
 				SecretEnc:       fmt.Sprintf("enc-candidate-%d", i),
 				Enabled:         true,
-			})
+			}, false)
 		}(i)
 	}
 	close(start)
@@ -222,7 +223,7 @@ func TestRepositorySaveSecretOnlyTouchesSecret(t *testing.T) {
 		SecretEnc:       "enc-old",
 		Enabled:         false,
 	}
-	if _, err := repo.Save(ctx, row); err != nil {
+	if _, err := repo.Save(ctx, row, false); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	if err := repo.SaveSecret(ctx, repoAppID, "enc-new"); err != nil {
@@ -267,7 +268,7 @@ func TestRepositoryDelete(t *testing.T) {
 		SecretEnc:       "enc-old",
 		Enabled:         true,
 	}
-	if _, err := repo.Save(ctx, row); err != nil {
+	if _, err := repo.Save(ctx, row, false); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	if err := repo.Delete(ctx, repoAppID); err != nil {
@@ -275,5 +276,38 @@ func TestRepositoryDelete(t *testing.T) {
 	}
 	if _, err := repo.Get(ctx, repoAppID); !errors.Is(err, dispatch.ErrNoEndpoint) {
 		t.Fatalf("Get err = %v, want ErrNoEndpoint", err)
+	}
+}
+
+func TestPlatformTogglePreservesTenantDestinationPolicy(t *testing.T) {
+	box, err := secretbox.New(testMasterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	svc := dispatch.NewService(newIntegrationRepo(t, openTestDB(t)), box)
+	for i, step := range []struct {
+		save                func(context.Context, string, string, bool) (*dispatch.SaveResult, error)
+		url                 string
+		enabled, wantPublic bool
+	}{
+		{svc.SavePublic, "https://notify.example/Hook", true, true},
+		{svc.Save, "https://notify.example/Hook", false, true},
+		{svc.Save, "https://notify.example/new?next=1", true, true},
+		{svc.SaveAllowPrivate, "http://10.0.0.1/Hook", true, false},
+		{svc.SavePublic, "https://notify.example/Hook", true, true},
+		{svc.Save, "https://other.example/hook", true, true},
+	} {
+		res, err := step.save(ctx, repoAppID, step.url, step.enabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Get(ctx, repoAppID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PublicOnly != step.wantPublic || res.Endpoint.PublicOnly != step.wantPublic || got.Enabled != step.enabled || got.URL != step.url || res.Created != (i == 0) {
+			t.Fatalf("step %d: persisted public_only=%t, returned=%t; want %t, enabled %t, url %q", i, got.PublicOnly, res.Endpoint.PublicOnly, step.wantPublic, step.enabled, step.url)
+		}
 	}
 }

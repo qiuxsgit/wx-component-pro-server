@@ -272,20 +272,28 @@ func TestEndpointRejectsBadAppID(t *testing.T) {
 }
 
 func TestTenantPutEndpointRejectsLocalDestination(t *testing.T) {
-	tenant := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{endpoints: &fakeEndpoints{}}, Logger: slog.Default()}).TenantAuthorizers()
+	eps := &fakeEndpoints{}
+	tenant := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{endpoints: eps}, Logger: slog.Default()}).TenantAuthorizers()
 	r := gin.New()
 	for _, route := range tenant.Routes("member") {
 		if route.Method == "PUT" && route.Path == "/endpoint" {
 			r.PUT("/authorizers/:appid/endpoint", route.Handler)
 		}
 	}
-	res := decode(t, doAuthed(r, http.MethodPut, "/authorizers/wx/endpoint", `{"url":"http://127.0.0.1/notify"}`))
+	res := decode(t, doAuthed(r, http.MethodPut, "/authorizers/wx/endpoint", `{"url":"http://127.0.0.1/notify","allow_private":true}`))
 	if res.Code != 400 {
 		t.Fatalf("tenant endpoint code = %d, want 400", res.Code)
 	}
-	platform := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	platform := newTestRouter(t, testEnv{initialized: true, loggedIn: true, endpoints: eps})
 	res = decode(t, doAuthed(platform, http.MethodPut, endpointPath, `{"url":"http://127.0.0.1/notify"}`))
 	if res.Code != 200 {
 		t.Fatalf("platform endpoint code = %d, want 200", res.Code)
+	}
+	if eps.allowPrivateCalls != 0 {
+		t.Fatal("private override used without platform intent")
+	}
+	res = decode(t, doAuthed(platform, http.MethodPut, endpointPath, `{"url":"http://127.0.0.1/notify","allow_private":true}`))
+	if res.Code != 200 || eps.allowPrivateCalls != 1 {
+		t.Fatalf("explicit platform override: %+v, calls=%d", res, eps.allowPrivateCalls)
 	}
 }

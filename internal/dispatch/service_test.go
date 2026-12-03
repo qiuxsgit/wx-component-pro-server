@@ -27,11 +27,11 @@ func (m *memStore) Get(_ context.Context, appID string) (*dispatch.Row, error) {
 	return &cp, nil
 }
 
-func (m *memStore) Save(_ context.Context, row *dispatch.Row) (bool, error) {
+func (m *memStore) Save(_ context.Context, row *dispatch.Row, allowPrivate bool) (bool, error) {
 	if m.row != nil && m.row.AuthorizerAppID == row.AuthorizerAppID {
 		m.row.URL = row.URL
 		m.row.Enabled = row.Enabled
-		m.row.PublicOnly = row.PublicOnly
+		m.row.PublicOnly = !allowPrivate && (m.row.PublicOnly || row.PublicOnly)
 		return false, nil
 	}
 	cp := *row
@@ -341,7 +341,7 @@ func TestTenantSavePersistsPublicNetworkPolicy(t *testing.T) {
 	}{
 		{"https://notify.example", true}, {"http://127.0.0.1", false}, {"https://8.8.8.8", true},
 	} {
-		save := s.Save
+		save := s.SaveAllowPrivate
 		if write.public {
 			save = s.SavePublic
 		}

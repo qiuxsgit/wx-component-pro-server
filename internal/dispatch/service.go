@@ -10,7 +10,7 @@ import (
 // Store 是 Service 需要的持久化能力，便于测试替换。
 type Store interface {
 	Get(ctx context.Context, appID string) (*Row, error)
-	Save(ctx context.Context, row *Row) (bool, error)
+	Save(ctx context.Context, row *Row, allowPrivate bool) (bool, error)
 	SaveSecret(ctx context.Context, appID, secretEnc string) error
 	Delete(ctx context.Context, appID string) error
 }
@@ -78,16 +78,29 @@ type SaveResult struct {
 // 也就不存在「查到不存在 → 别人抢先插入 → 我返回了一个没落库的密钥」这个窗口。
 // 白生成 32 字节随机数的代价可以忽略。
 func (s *Service) Save(ctx context.Context, appID, rawURL string, enabled bool) (*SaveResult, error) {
-	return s.save(ctx, appID, rawURL, enabled, false)
+	return s.save(ctx, appID, rawURL, enabled, preservePolicy)
 }
 
 // SavePublic keeps the tenant network boundary on both new and existing destinations.
 func (s *Service) SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*SaveResult, error) {
-	return s.save(ctx, appID, rawURL, enabled, true)
+	return s.save(ctx, appID, rawURL, enabled, requirePublic)
 }
 
-func (s *Service) save(ctx context.Context, appID, rawURL string, enabled, publicOnly bool) (*SaveResult, error) {
-	if err := validateURL(rawURL, publicOnly); err != nil {
+// SaveAllowPrivate explicitly removes a tenant network restriction on a platform edit.
+func (s *Service) SaveAllowPrivate(ctx context.Context, appID, rawURL string, enabled bool) (*SaveResult, error) {
+	return s.save(ctx, appID, rawURL, enabled, allowPrivate)
+}
+
+type destinationPolicy int
+
+const (
+	preservePolicy destinationPolicy = iota
+	requirePublic
+	allowPrivate
+)
+
+func (s *Service) save(ctx context.Context, appID, rawURL string, enabled bool, policy destinationPolicy) (*SaveResult, error) {
+	if err := validateURL(rawURL, policy == requirePublic); err != nil {
 		return nil, err
 	}
 
@@ -100,37 +113,34 @@ func (s *Service) save(ctx context.Context, appID, rawURL string, enabled, publi
 		return nil, fmt.Errorf("dispatch.Save 加密密钥: %w", err)
 	}
 
-	row := &Row{AuthorizerAppID: appID, URL: rawURL, SecretEnc: secretEnc, Enabled: enabled, PublicOnly: publicOnly}
-	created, err := s.store.Save(ctx, row)
+	row := &Row{AuthorizerAppID: appID, URL: rawURL, SecretEnc: secretEnc, Enabled: enabled, PublicOnly: policy == requirePublic}
+	created, err := s.store.Save(ctx, row, policy == allowPrivate)
 	if err != nil {
 		return nil, err
 	}
 
-	out := &SaveResult{
+	if !created {
+		// An update keeps the existing secret and may keep the stored public-only policy.
+		// Read both from the same persisted endpoint snapshot.
+		ep, err := s.Get(ctx, appID)
+		if err != nil {
+			return nil, err
+		}
+		return &SaveResult{Endpoint: ep}, nil
+	}
+	return &SaveResult{
+		Created: true,
+		Secret:  secret,
 		Endpoint: &Endpoint{
 			AuthorizerAppID: row.AuthorizerAppID,
 			URL:             row.URL,
+			Secret:          MaskSecret(secret),
 			Enabled:         row.Enabled,
 			PublicOnly:      row.PublicOnly,
 			CreatedAt:       row.CreatedAt,
 			UpdatedAt:       row.UpdatedAt,
 		},
-		Created: created,
-	}
-	if created {
-		out.Secret = secret
-		out.Endpoint.Secret = MaskSecret(secret)
-		return out, nil
-	}
-
-	// 不是新建：掩码得取库里那个真值，不能拿刚生成的候选值糊弄 ——
-	// 掩码带前后 4 位，糊弄出来的掩码与下游手里的密钥对不上，等于给了个错线索。
-	cur, err := s.store.Get(ctx, appID)
-	if err != nil {
-		return nil, err
-	}
-	out.Endpoint.Secret = MaskSecret(s.openOrMasked(cur))
-	return out, nil
+	}, nil
 }
 
 // RotateSecret 重置密钥，**明文返回一次**。未配置返回 ErrNoEndpoint。
