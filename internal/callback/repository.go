@@ -112,7 +112,8 @@ func (r *Repository) findByIdempotencyKey(ctx context.Context, key string) (int6
 	err := r.db.QueryRowContext(ctx, q, key).Scan(&id, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 撞了唯一键却查不到那一行：只可能是它在这两步之间被删掉了
-		// （admin-cli prune-callback-events 正好扫到）。当成跳过，不是故障。
+		// （本服务没有内置清理命令，留存期由部署方按 received_at 手工分批删除，
+		// 正好删在这个间隙）。当成跳过，不是故障。
 		return 0, 0, nil
 	}
 	if err != nil {

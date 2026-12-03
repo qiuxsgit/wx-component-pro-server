@@ -16,6 +16,8 @@
 
 # Local environment config (never commit secrets)
 .env
+.env.host
+.lb.conf
 
 # Build output
 bin/
@@ -25,6 +27,7 @@ bin/
 # Runtime directories
 logs/
 run/
+data/
 
 # SDD 本地草稿数据
 .superpowers/
