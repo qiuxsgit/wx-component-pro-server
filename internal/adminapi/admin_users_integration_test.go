@@ -96,12 +96,15 @@ func TestPlatformAdminUsers(t *testing.T) {
 		}
 		return e
 	}
-	newUser := request(ownerCookie, "POST", "/admin-users", `{"username":"1:0","password":"initialpassword"}`, 201)
+	// 登录页会 trim。输入先去除首尾空白，再按数据库列宽验证。
+	padded := strings.Repeat(" ", 64) + otherName + "  "
+	newUser := request(ownerCookie, "POST", "/admin-users", fmt.Sprintf(`{"username":%q,"password":"initialpassword"}`, padded), 201)
 	var created struct{ ID string }
 	if err := json.Unmarshal(newUser.Data, &created); err != nil || created.ID == "" {
 		t.Fatalf("create: %s (%v)", newUser.Data, err)
 	}
 	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", created.ID) })
+	request(ownerCookie, "POST", "/admin-users", `{"username":"   ","password":"initialpassword"}`, 400)
 	list := request(ownerCookie, "GET", "/admin-users", "", 200)
 	if strings.Contains(string(list.Data), "password") || strings.Contains(string(list.Data), "$2") || !strings.Contains(string(list.Data), otherName) {
 		t.Fatalf("list: %s", list.Data)

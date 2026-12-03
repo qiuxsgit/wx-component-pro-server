@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -61,11 +63,16 @@ func hashAdminPassword(c *gin.Context, password string) (string, bool) {
 
 func (a *API) createAdminUser(c *gin.Context) {
 	var req struct {
-		Username string `json:"username" binding:"required,max=64"`
+		Username string `json:"username"`
 		Password string `json:"password" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "用户名或密码格式错误")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || utf8.RuneCountInString(req.Username) > 64 {
+		httpx.ErrorL(c, http.StatusBadRequest, "用户名须为 1 至 64 个字符")
 		return
 	}
 	hash, ok := hashAdminPassword(c, req.Password)

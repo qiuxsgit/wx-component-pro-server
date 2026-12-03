@@ -113,3 +113,11 @@ func TestAdminSubCodes(t *testing.T) {
 		assertSub(t, e, 40400)
 	})
 }
+
+func TestAdminWriteWithoutAuditWriter(t *testing.T) {
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	e := decode(t, doAuthed(r, "PATCH", "/api/admin/v1/admin-users/invalid", `{"status":0}`))
+	if e.Code != 400 {
+		t.Fatalf("code = %d, want 400", e.Code)
+	}
+}

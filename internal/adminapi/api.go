@@ -143,6 +143,10 @@ func (a *API) Register(g *gin.RouterGroup) {
 
 // write 注册已认证的平台写操作。操作人取自通过本次会话鉴权的数据库记录。
 func (a *API) write(g *gin.RouterGroup, method, path, action string, handler gin.HandlerFunc) {
+	if a.d.Oplog == nil {
+		g.Handle(method, path, handler)
+		return
+	}
 	g.Handle(method, path, oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
 		return oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}, oplog.Target{AppID: c.Param("appid")}
 	}, a.d.Logger), handler)
