@@ -5,6 +5,7 @@ package adminapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -35,17 +36,25 @@ import (
 
 type ownershipRegistry struct {
 	*fakeRegistry
-	profiles *authorizer.Repository
-	app      string
+	events        *callback.Repository
+	afterExchange func()
+	profiles      *authorizer.Repository
+	app           string
 }
 
-func (r ownershipRegistry) AuthorizerRepo() adminapi.AuthorizerStore         { return r.profiles }
-func (r ownershipRegistry) Exchange(context.Context, string) (string, error) { return r.app, nil }
+func (r ownershipRegistry) AuthorizerRepo() adminapi.AuthorizerStore { return r.profiles }
+func (r *ownershipRegistry) CallbackRepo() adminapi.CallbackStore    { return r.events }
+func (r *ownershipRegistry) Exchange(context.Context, string) (string, error) {
+	if r.afterExchange != nil {
+		r.afterExchange()
+	}
+	return r.app, nil
+}
 
 func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "template_tenant", "template_visibility")
+	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "callback_event", "template_tenant", "template_visibility")
 	profiles := authorizer.NewRepository(db, ids)
 	tenants := tenant.NewRepository(db, ids)
 	accounts := account.NewRepository(db, ids)
@@ -116,13 +125,13 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	reg := ownershipRegistry{
+	reg := &ownershipRegistry{
 		fakeRegistry: &fakeRegistry{
 			initialized: true, appID: testComponentAppID, tokens: &fakeTokens{},
-			callbacks: &fakeCallbacks{events: []*callback.Event{{ID: 9901, TenantID: &a.ID, AuthorizerAppID: app}}},
-			mpdev:     &fakeMPDev{templates: []wxopen.Template{{TemplateID: templateID}}},
+			replayer: &fakeReplayer{},
+			mpdev:    &fakeMPDev{templates: []wxopen.Template{{TemplateID: templateID}}},
 		},
-		profiles: profiles, app: app,
+		events: callback.NewRepository(db, ids), profiles: profiles, app: app,
 	}
 	r := gin.New()
 	admin := adminapi.New(adminapi.Deps{Users: admins, AdminSession: sessions, Profiles: profiles, Tenants: tenants, Registry: reg, MC: mc, Logger: slog.Default(), Oplog: logs, TemplatePolicies: policies})
@@ -211,7 +220,18 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	call(secondOperator, "POST", base+claim, body, 40003)
 	req("POST", claim, body, 40003)
 	body = state("&tenant_id=" + tidA)
-	req("POST", claim, body, 200)
+	claimCtx, cancelClaim := context.WithCancel(ctx)
+	defer cancelClaim()
+	reg.afterExchange = cancelClaim
+	request := httptest.NewRequestWithContext(claimCtx, "POST", base+claim, strings.NewReader(body))
+	request.AddCookie(operator)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, request)
+	if e := decode(t, response); e.Code != 200 || claimCtx.Err() == nil {
+		t.Fatalf("claim after disconnect: %s", response.Body)
+	}
+	reg.afterExchange = nil
 	req("POST", claim, body, 40003)
 	req("POST", claim, state(""), 200)
 	raw = req("GET", "/authorizers?tenant_id="+tidA, "", 200)
@@ -223,6 +243,12 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			t.Fatal(suffix)
 		}
 	}
+	event := &callback.Event{Source: callback.SourceAuthorizer, AuthorizerAppID: app, TenantID: &a.ID, MsgType: "text", IdempotencyKey: "p5-ownership-replay", RawEncrypted: "test-cipher", Payload: []byte(`{"Content":"historical-payload"}`), ReceivedAt: time.Now()}
+	if _, err := reg.events.InsertOrReclaim(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM callback_event WHERE id=?", event.ID) })
+	eventPath := fmt.Sprintf("/callback-events/%d", event.ID)
 	if err := tenants.SetStatus(ctx, b.ID, tenant.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +265,9 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	req("POST", claim, state("&tenant_id="+tidB), 200)
 	req("POST", "/authorizers/"+app+"/token/refresh", "", 200)
 	req("PUT", "/authorizers/"+app+"/endpoint", `{"url":"https://private-example.test/example"}`, 200)
-	req("POST", "/platform/callback-events/9901/replay", "", 40915)
+	req("POST", "/platform"+eventPath+"/replay", "", 200)
+	reg.replayer.err = errors.New("fake delivery unavailable")
+	req("POST", "/platform"+eventPath+"/replay", "", 40915)
 	req("PUT", move, `{"tenant_id":null}`, 200)
 	req("PUT", move, fmt.Sprintf(`{"tenant_id":%q}`, tidB), 200)
 	customerData := func(tid, path string) string {
@@ -247,21 +275,26 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 		return string(call(customer, "GET", "/api/v1/tenants/"+tid+path, "", 200))
 	}
 	rawA := customerData(tidA, "/oplog?authorizer_appid="+app)
-	for _, value := range []string{"平台运营（p5-ownership-op）", "platform.ownership.move", fmt.Sprintf(`"previous_tenant_id":%q`, tidA), fmt.Sprintf(`"current_tenant_id":%q`, tidB), "callback.replay", "40915"} {
+	for _, value := range []string{"平台运营（p5-ownership-op）", "platform.ownership.move", fmt.Sprintf(`"previous_tenant_id":%q`, tidA), fmt.Sprintf(`"current_tenant_id":%q`, tidB)} {
 		if !strings.Contains(rawA, value) {
 			t.Fatalf("missing %s in %s", value, rawA)
 		}
 	}
-	if strings.Contains(rawA, "token.refresh") || strings.Contains(rawA, "test-private-code") {
+	if strings.Contains(rawA, "callback.replay") || strings.Contains(rawA, "token.refresh") || strings.Contains(rawA, "test-private-code") {
 		t.Fatal(rawA)
 	}
 	if err := tenants.SetStatus(ctx, b.ID, tenant.StatusActive); err != nil {
 		t.Fatal(err)
 	}
 	rawB := customerData(tidB, "/oplog?authorizer_appid="+app)
-	if strings.Contains(rawB, testEndpointSecret) || strings.Contains(rawB, "private-example.test") || strings.Contains(rawB, "callback.replay") || !strings.Contains(rawB, "token.refresh") || !strings.Contains(rawB, `"previous_tenant_id":null`) {
+	if strings.Contains(rawB, testEndpointSecret) || strings.Contains(rawB, "private-example.test") || strings.Count(rawB, "callback.replay") != 2 || !strings.Contains(rawB, "40915") || strings.Contains(rawB, "historical-payload") || !strings.Contains(rawB, "token.refresh") || !strings.Contains(rawB, `"previous_tenant_id":null`) {
 		t.Fatal(rawB)
 	}
+
+	if !strings.Contains(customerData(tidA, eventPath), "historical-payload") {
+		t.Fatal("original tenant lost event")
+	}
+	call(customer, "GET", "/api/v1/tenants/"+tidB+eventPath, "", 40401)
 
 	const templates = "/platform/templates"
 	const vis = templates + "/9754321/visibility"

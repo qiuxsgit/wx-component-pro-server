@@ -3,8 +3,10 @@ package userapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
@@ -17,16 +19,28 @@ import (
 type claimBusiness struct {
 	pre, exchanges, claims int
 	claimErr               error
+	afterExchange          func()
 }
 
 func (s *claimBusiness) PreAuthCode(context.Context) (string, error) { s.pre++; return "fakepre", nil }
 func (s *claimBusiness) ComponentAppID() string                      { return "comp" }
 func (s *claimBusiness) Exchange(context.Context, string) (string, error) {
 	s.exchanges++
+	if s.afterExchange != nil {
+		s.afterExchange()
+	}
 	return "appid", nil
 }
-func (s *claimBusiness) ClaimOwnership(_ context.Context, _ string, tid *int64) (authorizer.OwnershipChange, error) {
+func (s *claimBusiness) ClaimOwnership(ctx context.Context, _ string, tid *int64) (authorizer.OwnershipChange, error) {
 	s.claims++
+	if s.afterExchange != nil {
+		if err := ctx.Err(); err != nil {
+			return authorizer.OwnershipChange{}, err
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			return authorizer.OwnershipChange{}, errors.New("ownership write has no deadline")
+		}
+	}
 	return authorizer.OwnershipChange{Current: tid}, s.claimErr
 }
 func (s *claimBusiness) UnbindOwnership(_ context.Context, _ string, tid int64) (authorizer.OwnershipChange, error) {
@@ -40,6 +54,15 @@ func TestTenantAuthorizeClaim(t *testing.T) {
 	biz := &claimBusiness{}
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes,
 		Claims: biz, AuthFlow: biz, RedirectHosts: []string{"portal.example"}, Oplog: f.logs})
+	f.router.Use(func(c *gin.Context) {
+		if strings.HasSuffix(c.Request.URL.Path, "/authorizers/claim") {
+			ctx, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			biz.afterExchange = cancel
+		}
+		c.Next()
+	})
 	a.Register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
 	const path = "/tenants/1/auth-url?redirect_uri="

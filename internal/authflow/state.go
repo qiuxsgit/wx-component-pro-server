@@ -40,27 +40,45 @@ func StateRedirect(ctx context.Context, mc cache.Cache, raw string, actor Identi
 	if err != nil || raw == "" || strings.Contains(raw, "\\") {
 		return "", ErrInvalidRedirect
 	}
+	state := randomToken()
 	if actor.ActorType == oplog.ActorTenant {
 		if (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Hostname() == "" || !slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, u.Hostname()) }) {
 			return "", ErrInvalidRedirect
 		}
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return "", ErrInvalidRedirect
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return "", ErrInvalidRedirect
+		}
+		q.Set("state", state)
+		u.RawQuery = q.Encode()
+	} else {
+		u.RawQuery = platformStateQuery(u.RawQuery, state)
 	}
 	encoded, err := json.Marshal(actor)
 	if err != nil {
 		return "", err
 	}
-	state := randomToken()
 	if err := mc.Set(ctx, "wxcp:authstate:"+state, string(encoded), claimTTL); err != nil {
 		// Redis.Set errors can include the full key (and therefore the state).
 		return "", errors.New("写入授权状态缓存失败")
 	}
-	q.Set("state", state)
-	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// Only the state parameter belongs to us. Keep the platform redirect's other
+// query fields byte-for-byte, including repeated keys and literal semicolons.
+func platformStateQuery(query, state string) string {
+	field := "state=" + state
+	if query == "" {
+		return field
+	}
+	parts := strings.Split(query, "&")
+	parts = slices.DeleteFunc(parts, func(part string) bool {
+		name, _, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(name)
+		return err == nil && key == "state"
+	})
+	return strings.Join(append(parts, field), "&")
 }
 
 func takeState(ctx context.Context, mc cache.Cache, state string, actorType int, actorID int64) (*int64, error) {

@@ -162,15 +162,18 @@ func (a *API) write(g *gin.RouterGroup, method, path, action string, handler gin
 	}
 	g.Handle(method, path, oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
 		actor := oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}
-		var target oplog.Target
-		if app := c.Param("appid"); appIDPattern.MatchString(app) {
-			target.AppID = app
-			tid, err := a.d.Profiles.TenantOf(c.Request.Context(), app)
-			if err != nil && !errors.Is(err, authorizer.ErrNotFound) {
-				a.d.Logger.ErrorContext(c.Request.Context(), "读取平台操作审计归属失败", "appid", app, "err", err)
-			}
-			target.TenantID = tid
-		}
-		return actor, target
+		return actor, a.authorizerAuditTarget(c.Request.Context(), c.Param("appid"))
 	}, a.d.Logger), handler)
+}
+
+// Resolve the owner at the time of a platform operation. Audit lookup failures do not block the operation.
+func (a *API) authorizerAuditTarget(ctx context.Context, app string) oplog.Target {
+	if !appIDPattern.MatchString(app) {
+		return oplog.Target{}
+	}
+	tid, err := a.d.Profiles.TenantOf(ctx, app)
+	if err != nil && !errors.Is(err, authorizer.ErrNotFound) {
+		a.d.Logger.ErrorContext(ctx, "读取平台操作审计归属失败", "appid", app, "err", err)
+	}
+	return oplog.Target{AppID: app, TenantID: tid}
 }

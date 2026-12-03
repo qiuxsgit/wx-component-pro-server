@@ -260,8 +260,9 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水失败", err)
 		return
 	}
-	if scope == nil {
-		oplog.SetTarget(c, oplog.Target{TenantID: e.TenantID, AppID: e.AuthorizerAppID})
+	// Payload reads keep the historical tenant. A platform replay is a new operation on the current authorizer.
+	if scope == nil && a.d.Oplog != nil && e.Source == callback.SourceAuthorizer && e.InfoType == "" {
+		oplog.SetTarget(c, a.authorizerAuditTarget(ctx, e.AuthorizerAppID))
 	}
 	if e.RawEncrypted == "" {
 		httpx.ErrorS(c, httpx.SubReplayUnavailable, "该流水未保存原始密文，无法重放")

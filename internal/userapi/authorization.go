@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -95,7 +96,10 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 		return
 	}
 	oplog.SetTarget(c, oplog.Target{TenantID: actor.TenantID, AppID: app})
-	if _, err := a.deps.Claims.ClaimOwnership(ctx, app, actor.TenantID); err != nil {
+	// 微信已消费授权码，给归属事务独立的提交时限。
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := a.deps.Claims.ClaimOwnership(save, app, actor.TenantID); err != nil {
 		fail(c, err)
 		return
 	}

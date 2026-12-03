@@ -1,12 +1,14 @@
 package adminapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -153,7 +155,10 @@ func (a *API) platformClaim(c *gin.Context) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
-	change, err := a.d.Profiles.ClaimOwnershipForPlatform(ctx, app, tid)
+	// 微信已消费授权码，给归属事务独立的提交时限。
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	change, err := a.d.Profiles.ClaimOwnershipForPlatform(save, app, tid)
 	if err != nil {
 		oplog.SetTarget(c, oplog.Target{TenantID: change.Previous, AppID: app})
 		oplog.SetDetail(c, map[string]any{"requested_tenant_id": jsonID(tid)})

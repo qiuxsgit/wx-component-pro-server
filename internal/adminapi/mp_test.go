@@ -3,6 +3,8 @@ package adminapi_test
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -206,6 +208,27 @@ func TestPlatformAuthURLReturnsOnlyURL(t *testing.T) {
 	}
 	if strings.Contains(body, `"pre_auth_code"`) {
 		t.Error("响应体单独回传了 pre_auth_code")
+	}
+}
+
+func TestPlatformAuthURLKeepsRawRedirect(t *testing.T) {
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	const raw = "https://admin.example/landing?z=%2f%41&return=a;b&%73tate=stale&a=one%20two&state=again#%66inish"
+	e := decode(t, doAuthed(r, "GET", "/api/admin/v1/platform/auth-url?redirect_uri="+url.QueryEscape(raw), ""))
+	if e.Code != 200 {
+		t.Fatalf("auth url: %d %s", e.Code, e.Message)
+	}
+	data := decodeMap(t, e.Data)
+	assertExactKeys(t, "auth-url", data, []string{"kind", "url", "auth_type"})
+	link, err := url.Parse(data["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := link.Query().Get("redirect_uri")
+	// Only state may change. The spelling and order of other fields and fragment are opaque.
+	state := regexp.MustCompile(`[?&]state=[A-Za-z0-9_-]{43}`)
+	if len(state.FindAllStringIndex(got, -1)) != 1 || state.ReplaceAllString(got, "") != "https://admin.example/landing?z=%2f%41&return=a;b&a=one%20two#%66inish" {
+		t.Fatalf("changed redirect: %s", got)
 	}
 }
 
