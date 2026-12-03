@@ -23,19 +23,36 @@ type errorEnvelope struct {
 	RequestID string `json:"requestId"`
 }
 
+const resultKey = "httpx.envelope_result"
+
+type envelopeResult struct {
+	code    int
+	subCode int
+}
+
+// Result 返回本请求已写出的标准信封码。
+func Result(c *gin.Context) (code, subCode int, ok bool) {
+	v, exists := c.Get(resultKey)
+	if !exists {
+		return 0, 0, false
+	}
+	result := v.(envelopeResult)
+	return result.code, result.subCode, true
+}
+
 // OK 写成功响应：{"code":200,"data":...}
 func OK(c *gin.Context, data any) {
-	c.JSON(http.StatusOK, successEnvelope{Code: http.StatusOK, Data: data})
+	writeSuccess(c, http.StatusOK, data)
 }
 
 // Created 写创建成功响应：{"code":201,"data":...}
 func Created(c *gin.Context, data any) {
-	c.JSON(http.StatusOK, successEnvelope{Code: http.StatusCreated, Data: data})
+	writeSuccess(c, http.StatusCreated, data)
 }
 
 // NoData 写无内容响应（原 204 语义）：{"code":200,"data":null}
 func NoData(c *gin.Context) {
-	c.JSON(http.StatusOK, successEnvelope{Code: http.StatusOK, Data: nil})
+	OK(c, nil)
 }
 
 // ErrorL 写客户端错误（400/401/404/429）。HTTP 状态仍为 200。
@@ -63,12 +80,24 @@ func Fail(c *gin.Context, code int, message string, err error) {
 }
 
 func writeError(c *gin.Context, code, subCode int, message string) {
-	c.JSON(http.StatusOK, errorEnvelope{
+	writeEnvelope(c, envelopeResult{code: code, subCode: subCode}, errorEnvelope{
 		Code:      code,
 		SubCode:   subCode,
 		Message:   message,
 		RequestID: RequestID(c),
 	})
+}
+
+func writeSuccess(c *gin.Context, code int, data any) {
+	writeEnvelope(c, envelopeResult{code: code}, successEnvelope{Code: code, Data: data})
+}
+
+func writeEnvelope(c *gin.Context, result envelopeResult, envelope any) {
+	previousErrors := len(c.Errors)
+	c.JSON(http.StatusOK, envelope)
+	if len(c.Errors) == previousErrors {
+		c.Set(resultKey, result)
+	}
 }
 
 // RequestID 取出本次请求的追踪 ID，未注入时返回空串。

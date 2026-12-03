@@ -1,0 +1,62 @@
+// Package oplog 记录已认证账号执行的写操作。
+package oplog
+
+import "time"
+
+const (
+	ActorPlatform = 1
+	ActorTenant   = 2
+
+	ResultFailure = 0
+	ResultSuccess = 1
+)
+
+// 没有对应权限点的操作使用固定动作名。
+const (
+	ActionAccountPassword       = "account.password"
+	ActionTenantCreate          = "tenant.create"
+	ActionTenantTransfer        = "tenant.transfer"
+	ActionTenantDelete          = "tenant.delete"
+	ActionTenantLeave           = "tenant.leave"
+	ActionMemberRoleUpdate      = "member.role.update"
+	ActionInvitationAccept      = "invitation.accept"
+	ActionInvitationDecline     = "invitation.decline"
+	ActionRolePermissionsUpdate = "role.permissions.update"
+)
+
+// Actor 保存操作人快照。Name 为平台用户名或已脱敏的租户侧手机号。
+type Actor struct {
+	Type int
+	ID   int64
+	Name string
+}
+
+// Target 是操作发生时的目标，平台级操作的 TenantID 可以为空。
+type Target struct {
+	TenantID *int64
+	AppID    string
+}
+
+type Record struct {
+	ID        int64
+	Actor     Actor
+	Target    Target
+	Action    string
+	Detail    map[string]any
+	Result    int
+	ErrorCode int
+	RequestID string
+	IP        string
+	CreatedAt time.Time
+}
+
+// Filter 的可选筛选字段为零值时忽略，From 和 To 均含边界。
+type Filter struct {
+	ActorType int
+	ActorID   int64
+	AppID     string
+	From      time.Time
+	To        time.Time
+	Limit     int
+	Offset    int
+}
