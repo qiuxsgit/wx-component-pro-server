@@ -9,6 +9,8 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 )
@@ -19,8 +21,8 @@ import (
 // 错误分流，拆开挂会让 tokenFail 的两个调用方隔着一整个文件，日后各自漂移。
 // 审计列表放在一起，是因为它与那两个端点是同一件事的两面——一个产生流水，一个看流水。
 func (a *API) registerTokens(g *gin.RouterGroup) {
-	g.POST("/platform/component-token/refresh", a.refreshComponentToken)
-	g.POST("/authorizers/:appid/token/refresh", a.refreshAuthorizerToken)
+	a.write(g, http.MethodPost, "/platform/component-token/refresh", oplog.ActionPlatformComponentTokenRefresh, a.refreshComponentToken)
+	a.write(g, http.MethodPost, "/authorizers/:appid/token/refresh", string(tenantperm.TokenRefresh), a.refreshAuthorizerToken)
 	g.GET("/token-audit", a.listTokenAudit)
 }
 

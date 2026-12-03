@@ -11,6 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -22,18 +23,18 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.GET("/slots", a.mpSlots)
 	mp.GET("/versions", a.mpVersions)
 	mp.GET("/audits", a.mpAudits)
-	mp.POST("/commit", a.mpCommit)
+	a.write(mp, http.MethodPost, "/commit", string(tenantperm.MPCodeCommit), a.mpCommit)
 	mp.GET("/qrcode", a.mpQRCode)
-	mp.POST("/audit", a.mpSubmitAudit)
-	mp.DELETE("/audit", a.mpWithdrawAudit)
-	mp.POST("/release", a.mpRelease)
+	a.write(mp, http.MethodPost, "/audit", string(tenantperm.MPAudit), a.mpSubmitAudit)
+	a.write(mp, http.MethodDelete, "/audit", string(tenantperm.MPAudit), a.mpWithdrawAudit)
+	a.write(mp, http.MethodPost, "/release", string(tenantperm.MPRelease), a.mpRelease)
 	mp.GET("/history-versions", a.mpHistoryVersions)
-	mp.POST("/revert", a.mpRevert)
+	a.write(mp, http.MethodPost, "/revert", string(tenantperm.MPRelease), a.mpRevert)
 	mp.GET("/domain", a.mpGetDomain)
-	mp.POST("/domain", a.mpSetDomain)
+	a.write(mp, http.MethodPost, "/domain", string(tenantperm.MPDomain), a.mpSetDomain)
 	mp.GET("/privacy", a.mpGetPrivacy)
-	mp.POST("/privacy", a.mpSetPrivacy)
-	mp.POST("/sync", a.mpSync)
+	a.write(mp, http.MethodPost, "/privacy", string(tenantperm.MPPrivacy), a.mpSetPrivacy)
+	a.write(mp, http.MethodPost, "/sync", string(tenantperm.MPAudit), a.mpSync)
 }
 
 // mpService 取服务并做 appid 校验，两件事一起做省得每个 handler 抄一遍。
@@ -222,6 +223,7 @@ func (a *API) mpSubmitAudit(c *gin.Context) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
+	oplog.SetDetail(c, map[string]any{"version_id": strconv.FormatInt(v.ID, 10), "audit_id": strconv.FormatInt(v.AuditID, 10)})
 	a.d.Logger.Info("adminapi: 提交审核",
 		"operator", adminsession.Subject(c), "appid", appID, "audit_id", v.AuditID)
 	httpx.OK(c, versionJSON(v))
@@ -251,6 +253,7 @@ func (a *API) mpRelease(c *gin.Context) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
+	oplog.SetDetail(c, map[string]any{"version_id": strconv.FormatInt(v.ID, 10), "user_version": v.UserVersion})
 	a.d.Logger.Info("adminapi: 发布线上版",
 		"operator", adminsession.Subject(c), "appid", appID, "user_version", v.UserVersion)
 	httpx.OK(c, versionJSON(v))
@@ -295,6 +298,7 @@ func (a *API) mpRevert(c *gin.Context) {
 		return
 	}
 
+	oplog.SetDetail(c, map[string]any{"app_version": req.AppVersion})
 	if err := svc.Revert(c.Request.Context(), appID, req.AppVersion); err != nil {
 		upstreamerr.MPFail(c, err)
 		return

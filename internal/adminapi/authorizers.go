@@ -9,29 +9,17 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 )
 
 // appIDPattern 与 /inner 保持同一套校验：appid 会拼进缓存键与锁键。
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func (a *API) registerAuthorizers(g *gin.RouterGroup) {
+	a.write(g, http.MethodPut, "/authorizers/:appid/ownership", oplog.ActionPlatformOwnershipMove, a.moveOwnership)
 	g.GET("/authorizers", a.listAuthorizers)
 	g.GET("/authorizers/:appid", a.getAuthorizer)
 	g.GET("/authorizers/:appid/funcinfo", a.getAuthorizerFuncInfo)
-}
-
-// authorizerSummary 是左栏列表要的字段。
-//
-// [重要] 逐字段显式构造，不序列化 *authorizer.Profile。将来给 Profile 加
-// token 类字段时，这里不会自动多出新字段 —— 必须有人显式加一行才会泄露。
-func authorizerSummary(p *authorizer.Profile) gin.H {
-	return gin.H{
-		"appid":        p.AppID,
-		"account_type": p.AccountType,
-		"nick_name":    p.NickName,
-		"head_img":     p.HeadImg,
-		"auth_status":  p.AuthStatus,
-	}
 }
 
 // authorizerDetail 是账号详情页要的字段。同样逐字段显式构造。
@@ -58,16 +46,19 @@ func authorizerDetail(p *authorizer.Profile) gin.H {
 }
 
 func (a *API) listAuthorizers(c *gin.Context) {
-	profiles, err := a.d.Registry.AuthorizerRepo().ListProfiles(c.Request.Context())
+	unbound := c.Query("tenant_id") == "none"
+	var tid *int64
+	if !unbound {
+		var ok bool
+		tid, ok = queryTenantID(c)
+		if !ok {
+			return
+		}
+	}
+	items, err := a.d.Registry.AuthorizerRepo().ListPlatformSummaries(c.Request.Context(), tid, unbound)
 	if err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, "获取授权方列表失败", err)
 		return
-	}
-
-	// 显式初始化为空切片：nil 会序列化成 null，前端得多写一处判空。
-	items := make([]gin.H, 0, len(profiles))
-	for _, p := range profiles {
-		items = append(items, authorizerSummary(p))
 	}
 	httpx.OK(c, gin.H{"items": items})
 }

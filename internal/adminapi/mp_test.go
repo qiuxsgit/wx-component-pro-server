@@ -178,7 +178,9 @@ func TestPlatformAuthURLValidatesParams(t *testing.T) {
 	for _, q := range []string{
 		"", // 缺 redirect_uri
 		"?redirect_uri=https://a.com&auth_type=9", // auth_type 越界
-		"?redirect_uri=https://a.com&kind=PC",     // kind 只认小写
+		"?redirect_uri=https://a.com&tenant_id=abc",
+		"?redirect_uri=https://a.com&tenant_id=",
+		"?redirect_uri=https://a.com&kind=PC", // kind 只认小写
 	} {
 		e := decode(t, doAuthed(r, http.MethodGet, "/api/admin/v1/platform/auth-url"+q, ""))
 		if e.Code != http.StatusBadRequest {
@@ -198,6 +200,9 @@ func TestPlatformAuthURLReturnsOnlyURL(t *testing.T) {
 
 	if !strings.Contains(body, "bindcomponent") || !strings.Contains(body, "wechat_redirect") {
 		t.Fatalf("body = %s，移动端链接形态不对", body)
+	}
+	if !strings.Contains(body, "state%3D") {
+		t.Errorf("授权回跳缺少一次性 state: %s", body)
 	}
 	if strings.Contains(body, `"pre_auth_code"`) {
 		t.Error("响应体单独回传了 pre_auth_code")

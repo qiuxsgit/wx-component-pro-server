@@ -210,8 +210,12 @@ func (f *fakeUsers) TouchLogin(_ context.Context, _ int64, _ string) error { ret
 // fakeAuthorizers 顶替 *authorizer.Repository 的只读部分。
 type fakeAuthorizers struct{ profiles []*authorizer.Profile }
 
-func (f *fakeAuthorizers) ListProfiles(context.Context) ([]*authorizer.Profile, error) {
-	return f.profiles, nil
+func (f *fakeAuthorizers) ListPlatformSummaries(context.Context, *int64, bool) ([]authorizer.PlatformSummary, error) {
+	out := []authorizer.PlatformSummary{}
+	for _, p := range f.profiles {
+		out = append(out, authorizer.PlatformSummary{Summary: authorizer.Summary{AppID: p.AppID, AccountType: p.AccountType, NickName: p.NickName, HeadImg: p.HeadImg, AuthStatus: p.AuthStatus}})
+	}
+	return out, nil
 }
 
 func (f *fakeAuthorizers) GetProfile(_ context.Context, appID string) (*authorizer.Profile, error) {
@@ -607,6 +611,7 @@ type fakeMPDev struct {
 	templates   []wxopen.Template
 	addErr      error
 	deleteErr   error
+	afterDelete func()
 
 	// 记录调用参数，供断言。
 	lastCommit   mpdev.CommitInput
@@ -716,6 +721,9 @@ func (f *fakeMPDev) AddTemplate(_ context.Context, draftID int64, _ int) error {
 
 func (f *fakeMPDev) DeleteTemplate(_ context.Context, templateID int64) error {
 	f.lastDeleteID = templateID
+	if f.afterDelete != nil && f.deleteErr == nil {
+		f.afterDelete()
+	}
 	return f.deleteErr
 }
 
@@ -737,6 +745,10 @@ func (f *fakeRegistry) Endpoints() adminapi.EndpointService {
 		f.endpoints = &fakeEndpoints{}
 	}
 	return f.endpoints
+}
+
+func (f *fakeRegistry) Exchange(context.Context, string) (string, error) {
+	return "", fmt.Errorf("unexpected authorization exchange")
 }
 
 func (f *fakeRegistry) PreAuthCode(context.Context) (string, error) {

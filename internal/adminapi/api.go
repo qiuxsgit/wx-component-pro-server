@@ -21,6 +21,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
@@ -53,14 +54,15 @@ type Pinger interface {
 
 // Deps 是 adminapi 的依赖，由 main 构造后注入。
 type Deps struct {
-	Accounts     *account.Repository
-	Tenants      *tenant.Repository
-	Profiles     *authorizer.Repository
-	Settings     *platformsetting.Repository
-	UserSessions *usersession.Store
-	Setup        SetupService
-	Users        UserStore
-	Registry     Registry
+	Accounts         *account.Repository
+	Tenants          *tenant.Repository
+	TemplatePolicies *mpdev.VisibilityRepository
+	Profiles         *authorizer.Repository
+	Settings         *platformsetting.Repository
+	UserSessions     *usersession.Store
+	Setup            SetupService
+	Users            UserStore
+	Registry         Registry
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
 	// 两者刻意分开：前缀与 TTL 都不同，混用会让 setup 的 15 分钟窗口变成 7 天。
@@ -159,6 +161,16 @@ func (a *API) write(g *gin.RouterGroup, method, path, action string, handler gin
 		return
 	}
 	g.Handle(method, path, oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
-		return oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}, oplog.Target{AppID: c.Param("appid")}
+		actor := oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}
+		var target oplog.Target
+		if app := c.Param("appid"); appIDPattern.MatchString(app) {
+			target.AppID = app
+			tid, err := a.d.Profiles.TenantOf(c.Request.Context(), app)
+			if err != nil && !errors.Is(err, authorizer.ErrNotFound) {
+				a.d.Logger.ErrorContext(c.Request.Context(), "读取平台操作审计归属失败", "appid", app, "err", err)
+			}
+			target.TenantID = tid
+		}
+		return actor, target
 	}, a.d.Logger), handler)
 }

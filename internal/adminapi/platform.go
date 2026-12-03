@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
 // 分页上限。管理端只服务自己的账号，没有一次拉几千行的正当理由。
@@ -30,7 +31,7 @@ func (a *API) registerPlatform(g *gin.RouterGroup) {
 	g.GET("/platform/status", a.platformStatus)
 	g.GET("/platform/callback-events", a.listCallbackEvents)
 	g.GET("/platform/callback-events/:id", a.getCallbackEvent)
-	g.POST("/platform/callback-events/:id/replay", a.replayCallbackEvent)
+	a.write(g, http.MethodPost, "/platform/callback-events/:id/replay", string(tenantperm.CallbackReplay), a.replayCallbackEvent)
 }
 
 // platformStatus 汇报服务商自身的健康信号。
@@ -258,6 +259,9 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水失败", err)
 		return
+	}
+	if scope == nil {
+		oplog.SetTarget(c, oplog.Target{TenantID: e.TenantID, AppID: e.AuthorizerAppID})
 	}
 	if e.RawEncrypted == "" {
 		httpx.ErrorS(c, httpx.SubReplayUnavailable, "该流水未保存原始密文，无法重放")

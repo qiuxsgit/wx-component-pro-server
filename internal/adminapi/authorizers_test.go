@@ -60,7 +60,7 @@ func TestAuthorizerResponsesNeverContainTokens(t *testing.T) {
 // 常量」——它就是响应契约本身，堆在 handler 旁边的代码变了这里不必然跟着变，
 // 只有真的想改契约时才应该同时改这两处。
 var (
-	authorizerListItemKeys = []string{"appid", "account_type", "nick_name", "head_img", "auth_status"}
+	authorizerListItemKeys = []string{"appid", "account_type", "nick_name", "head_img", "auth_status", "tenant_id", "tenant_name"}
 	authorizerDetailKeys   = []string{
 		"appid", "account_type", "nick_name", "head_img", "user_name", "alias",
 		"principal_name", "service_type", "verify_type", "auth_status",

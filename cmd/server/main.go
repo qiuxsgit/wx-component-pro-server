@@ -22,6 +22,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -122,25 +123,27 @@ func run() error {
 		Logger:            logger,
 	})
 
+	templatePolicies := mpdev.NewVisibilityRepository(db, ids)
 	adminAPI := adminapi.New(adminapi.Deps{
-		Accounts:     account.NewRepository(db, ids),
-		Tenants:      tenant.NewRepository(db, ids),
-		Settings:     platformsetting.NewRepository(db),
-		Profiles:     registry.AuthorizerRepo(),
-		UserSessions: usersession.NewStore(mc),
-		Setup:        setupSvc,
-		Users:        adminuser.NewRepository(db, ids),
-		Registry:     adminapi.FromRegistry(registry),
-		Oplog:        oplog.NewRepository(db, ids),
-		AdminSession: adminsession.NewStore(mc, "wxcp:adminsess:", adminsession.TTLAdmin),
-		SetupSession: adminsession.NewStore(mc, "wxcp:setupsess:", adminsession.TTLSetup),
-		MC:           mc,
-		DB:           db,
-		Logger:       logger,
-		TokenAudit:   auditRecorder,
+		TemplatePolicies: templatePolicies,
+		Accounts:         account.NewRepository(db, ids),
+		Tenants:          tenant.NewRepository(db, ids),
+		Settings:         platformsetting.NewRepository(db),
+		Profiles:         registry.AuthorizerRepo(),
+		UserSessions:     usersession.NewStore(mc),
+		Setup:            setupSvc,
+		Users:            adminuser.NewRepository(db, ids),
+		Registry:         adminapi.FromRegistry(registry),
+		Oplog:            oplog.NewRepository(db, ids),
+		AdminSession:     adminsession.NewStore(mc, "wxcp:adminsess:", adminsession.TTLAdmin),
+		SetupSession:     adminsession.NewStore(mc, "wxcp:setupsess:", adminsession.TTLSetup),
+		MC:               mc,
+		DB:               db,
+		Logger:           logger,
+		TokenAudit:       auditRecorder,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry)
+	userAPI, err := newUserAPI(db, ids, mc, logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
 	if err != nil {
 		return err
 	}

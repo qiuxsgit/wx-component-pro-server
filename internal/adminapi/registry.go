@@ -18,7 +18,7 @@ import (
 
 // AuthorizerStore 是管理端要的授权方读能力。
 type AuthorizerStore interface {
-	ListProfiles(ctx context.Context) ([]*authorizer.Profile, error)
+	ListPlatformSummaries(context.Context, *int64, bool) ([]authorizer.PlatformSummary, error)
 	GetProfile(ctx context.Context, appID string) (*authorizer.Profile, error)
 }
 
@@ -129,6 +129,7 @@ type Registry interface {
 	Endpoints() EndpointService
 	// PreAuthCode 取预授权码，用于拼授权页链接。
 	PreAuthCode(ctx context.Context) (string, error)
+	Exchange(ctx context.Context, code string) (string, error)
 	// Reconcile 与微信侧对账授权方列表。
 	Reconcile(ctx context.Context) (*reconcile.Report, error)
 	// ForceRefreshComponentToken / ForceRefreshAuthorizerToken 人工作废令牌并
@@ -177,6 +178,10 @@ func (b bootstrapRegistry) Endpoints() EndpointService { return b.r.DispatchServ
 
 func (b bootstrapRegistry) PreAuthCode(ctx context.Context) (string, error) {
 	return b.r.PreAuthCode(ctx)
+}
+
+func (b bootstrapRegistry) Exchange(ctx context.Context, code string) (string, error) {
+	return b.r.Exchange(ctx, code)
 }
 
 func (b bootstrapRegistry) Reconcile(ctx context.Context) (*reconcile.Report, error) {

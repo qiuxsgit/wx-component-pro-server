@@ -10,6 +10,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
 // dispatch.go 收「授权方事件下推配置」这一件事的四个端点。
@@ -18,9 +19,9 @@ import (
 // 拆开挂会让那几个调用方隔着一整个文件各自漂移 —— 与 tokens.go 同理由。
 func (a *API) registerDispatch(g *gin.RouterGroup) {
 	g.GET("/authorizers/:appid/endpoint", a.getEndpoint)
-	g.PUT("/authorizers/:appid/endpoint", a.putEndpoint)
-	g.POST("/authorizers/:appid/endpoint/secret", a.rotateEndpointSecret)
-	g.DELETE("/authorizers/:appid/endpoint", a.deleteEndpoint)
+	a.write(g, http.MethodPut, "/authorizers/:appid/endpoint", string(tenantperm.DispatchManage), a.putEndpoint)
+	a.write(g, http.MethodPost, "/authorizers/:appid/endpoint/secret", string(tenantperm.DispatchManage), a.rotateEndpointSecret)
+	a.write(g, http.MethodDelete, "/authorizers/:appid/endpoint", string(tenantperm.DispatchManage), a.deleteEndpoint)
 }
 
 // endpointView 是下推配置的出参形状，逐字段显式构造。

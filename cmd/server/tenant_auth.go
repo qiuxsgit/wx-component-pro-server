@@ -21,7 +21,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, flow userapi.AuthorizationFlow) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, flow userapi.AuthorizationFlow, templatePolicies *mpdev.VisibilityRepository) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -37,7 +37,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.L
 	settings := platformsetting.NewRepository(db)
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		TemplatePolicies: mpdev.NewVisibilityRepository(db, ids),
+		TemplatePolicies: templatePolicies,
 		Ownership:        profiles,
 		Claims:           profiles,
 		AuthFlow:         flow,

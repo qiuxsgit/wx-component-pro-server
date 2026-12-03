@@ -57,3 +57,38 @@ func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, 
 	}
 	return out, nil
 }
+
+// PlatformSummary contains only the fields the platform list exposes.
+type PlatformSummary struct {
+	Summary
+	TenantID   *int64 `json:"tenant_id,string"`
+	TenantName string `json:"tenant_name"`
+}
+
+// ListPlatformSummaries keeps the existing creation order and reads ownership together with the profile.
+func (r *Repository) ListPlatformSummaries(ctx context.Context, tenantID *int64, unbound bool) ([]PlatformSummary, error) {
+	query := `SELECT a.appid,a.account_type,a.nick_name,a.head_img,a.auth_status,a.tenant_id,COALESCE(t.name,'')
+ FROM authorizer a LEFT JOIN tenant t ON t.id=a.tenant_id`
+	var args []any
+	switch {
+	case unbound:
+		query += " WHERE a.tenant_id IS NULL"
+	case tenantID != nil:
+		query += " WHERE a.tenant_id=?"
+		args = append(args, *tenantID)
+	}
+	rows, err := r.db.QueryContext(ctx, query+" ORDER BY a.created_at,a.appid", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	out := []PlatformSummary{}
+	for rows.Next() {
+		var p PlatformSummary
+		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus, &p.TenantID, &p.TenantName); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

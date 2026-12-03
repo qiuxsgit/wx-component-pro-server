@@ -2,8 +2,11 @@ package adminapi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -11,7 +14,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -21,12 +26,14 @@ import (
 // [重要] 代码模板库归**平台区**不归账号区（设计 §6）：它用 component_access_token，
 // 是服务商级能力，不属于任何单个授权方。账号区的发布页只是去引用模板库里的条目。
 func (a *API) registerPlatformOps(g *gin.RouterGroup) {
+	a.write(g, http.MethodPost, "/platform/authorizers/claim", string(tenantperm.AuthorizerAuthorize), a.platformClaim)
+	a.write(g, http.MethodPut, "/platform/templates/:id/visibility", oplog.ActionPlatformTemplateVisibility, a.platformTemplateVisibility)
 	g.GET("/platform/auth-url", a.platformAuthURL)
-	g.POST("/platform/reconcile", a.platformReconcile)
+	a.write(g, http.MethodPost, "/platform/reconcile", oplog.ActionPlatformReconcile, a.platformReconcile)
 	g.GET("/platform/drafts", a.platformDrafts)
 	g.GET("/platform/templates", a.platformTemplates)
-	g.POST("/platform/templates", a.platformAddTemplate)
-	g.DELETE("/platform/templates/:id", a.platformDeleteTemplate)
+	a.write(g, http.MethodPost, "/platform/templates", oplog.ActionPlatformTemplateAdd, a.platformAddTemplate)
+	a.write(g, http.MethodDelete, "/platform/templates/:id", oplog.ActionPlatformTemplateDelete, a.platformDeleteTemplate)
 }
 
 // platformAuthURL 拼授权页链接。
@@ -53,6 +60,10 @@ func (a *API) platformAuthURL(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	redirectURI, ok := a.platformStateRedirect(c, redirectURI)
+	if !ok {
+		return
+	}
 	preAuthCode, err := a.d.Registry.PreAuthCode(ctx)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
@@ -176,9 +187,20 @@ func (a *API) platformTemplates(c *gin.Context) {
 	if !ok {
 		return
 	}
+	policies, ok := loadTemplatePolicies(c, list, a.d.TemplatePolicies)
+	if !ok {
+		return
+	}
 	items := make([]gin.H, 0, len(list))
 	for _, t := range list {
-		items = append(items, templateJSON(t))
+		p := policies[t.TemplateID]
+		ids := make([]string, len(p.TenantIDs))
+		for i, tid := range p.TenantIDs {
+			ids[i] = strconv.FormatInt(tid, 10)
+		}
+		item := templateJSON(t)
+		item["visibility"], item["tenant_ids"] = p.Visibility, ids
+		items = append(items, item)
 	}
 	httpx.OK(c, gin.H{"items": items})
 }
@@ -192,13 +214,8 @@ func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePo
 	if !ok {
 		return
 	}
-	ids := make([]int64, 0, len(list))
-	for _, t := range list {
-		ids = append(ids, t.TemplateID)
-	}
-	policies, err := store.Policies(c.Request.Context(), ids)
-	if err != nil {
-		httpx.Fail(c, http.StatusInternalServerError, "查询模板可见性失败", err)
+	policies, ok := loadTemplatePolicies(c, list, store)
+	if !ok {
 		return
 	}
 	items := make([]gin.H, 0, len(list))
@@ -208,6 +225,19 @@ func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePo
 		}
 	}
 	httpx.OK(c, gin.H{"items": items})
+}
+
+func loadTemplatePolicies(c *gin.Context, list []wxopen.Template, store TemplatePolicies) (map[int64]mpdev.TemplatePolicy, bool) {
+	ids := make([]int64, 0, len(list))
+	for _, t := range list {
+		ids = append(ids, t.TemplateID)
+	}
+	policies, err := store.Policies(c.Request.Context(), ids)
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "查询模板可见性失败", err)
+		return nil, false
+	}
+	return policies, true
 }
 
 func (a *API) templateList(c *gin.Context) ([]wxopen.Template, bool) {
@@ -275,6 +305,7 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 		return
 	}
 
+	oplog.SetDetail(c, map[string]any{"draft_id": strconv.FormatInt(draftID, 10), "template_type": req.TemplateType})
 	if err := svc.AddTemplate(c.Request.Context(), draftID, req.TemplateType); err != nil {
 		upstreamerr.MPFail(c, err)
 		return
@@ -296,11 +327,59 @@ func (a *API) platformDeleteTemplate(c *gin.Context) {
 		return
 	}
 
+	oplog.SetDetail(c, map[string]any{"template_id": strconv.FormatInt(templateID, 10)})
 	if err := svc.DeleteTemplate(c.Request.Context(), templateID); err != nil {
 		upstreamerr.MPFail(c, err)
+		return
+	}
+	// 微信已删除模板，即使客户端中断也给本地清理留出时间。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+	defer cancel()
+	if err := a.d.TemplatePolicies.Delete(ctx, templateID); err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "清理已删除模板的可见性失败", err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 删除代码模板",
 		"operator", adminsession.Subject(c), "template_id", templateID)
 	httpx.NoData(c)
+}
+
+func (a *API) platformTemplateVisibility(c *gin.Context) {
+	id, ok := positiveParam(c, "id")
+	if !ok {
+		return
+	}
+	var body struct {
+		Visibility int             `json:"visibility"`
+		TenantIDs  json.RawMessage `json:"tenant_ids"`
+	}
+	if c.ShouldBindJSON(&body) != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	var ids []int64
+	if body.Visibility == mpdev.TemplatePrivate && body.TenantIDs != nil {
+		var raw []string
+		if json.Unmarshal(body.TenantIDs, &raw) != nil {
+			httpx.ErrorL(c, http.StatusBadRequest, "tenant_ids 须为字符串数组")
+			return
+		}
+		for _, s := range raw {
+			tid, ok := parseTenantID(c, s)
+			if !ok {
+				return
+			}
+			ids = append(ids, *tid)
+		}
+	}
+	oplog.SetDetail(c, map[string]any{"template_id": strconv.FormatInt(id, 10), "visibility": body.Visibility})
+	err := a.d.TemplatePolicies.Save(c.Request.Context(), id, body.Visibility, ids)
+	switch {
+	case errors.Is(err, mpdev.ErrInvalidVisibility), errors.Is(err, mpdev.ErrInvalidTemplateTenant):
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+	case err != nil:
+		httpx.Fail(c, http.StatusInternalServerError, "保存模板可见性失败", err)
+	default:
+		httpx.NoData(c)
+	}
 }
