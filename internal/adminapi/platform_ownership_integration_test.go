@@ -296,6 +296,40 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	}
 	call(customer, "GET", "/api/v1/tenants/"+tidB+eventPath, "", 40401)
 
+	// Older events can have no tenant snapshot. Resolve normal authorizer messages
+	// against their current owner; a contradictory signed payload stays platform-only.
+	reg.replayer.err = nil
+	for _, tc := range []struct {
+		name, payload string
+		visible       bool
+	}{
+		{"missing", `{"Content":"legacy"}`, true},
+		{"matching", fmt.Sprintf(`{"AuthorizerAppid":%q}`, app), true},
+		{"mismatch", `{"AuthorizerAppid":"p5-other-app"}`, false},
+	} {
+		legacy := &callback.Event{Source: callback.SourceAuthorizer, AuthorizerAppID: app, MsgType: "text", IdempotencyKey: "p5-legacy-" + tc.name, RawEncrypted: "fake-cipher", Payload: []byte(tc.payload), ReceivedAt: time.Now()}
+		if _, err := reg.events.InsertOrReclaim(ctx, legacy); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM callback_event WHERE id=?", legacy.ID) })
+		req("POST", fmt.Sprintf("/platform/callback-events/%d/replay", legacy.ID), "", 200)
+		if reg.replayer.lastEventID != legacy.ID {
+			t.Fatalf("%s: replay did not execute", tc.name)
+		}
+		marker := fmt.Sprintf(`"event_id":"%d"`, legacy.ID)
+		if strings.Contains(customerData(tidB, "/oplog"), marker) != tc.visible || strings.Contains(customerData(tidA, "/oplog"), marker) {
+			t.Errorf("%s: incorrect replay audit visibility", tc.name)
+		}
+		if !tc.visible {
+			var count int
+			err := db.QueryRow(`SELECT COUNT(*) FROM operation_log WHERE actor_name='p5-ownership-op'
+    AND action='callback.replay' AND result=1 AND tenant_id IS NULL AND detail->>'$.event_id'=?`, fmt.Sprint(legacy.ID)).Scan(&count)
+			if err != nil || count != 1 {
+				t.Errorf("mismatch should have a platform-only audit: count=%d err=%v", count, err)
+			}
+		}
+	}
+
 	const templates = "/platform/templates"
 	const vis = templates + "/9754321/visibility"
 	list := func() map[string]any {

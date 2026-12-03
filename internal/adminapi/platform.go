@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -234,6 +235,24 @@ func (a *API) callbackDetail(c *gin.Context, scope *callback.TenantScope) {
 // 下推配好之后这批可以直接回放补投给下游。
 func (a *API) replayCallbackEvent(c *gin.Context) { a.replayEvent(c, nil) }
 
+// Scope the audit only when the callback path and the stored message identify
+// the same authorizer. Older messages may carry the appid only in the path.
+func replayAuditAppID(e *callback.Event) string {
+	if e.Source != callback.SourceAuthorizer || e.InfoType != "" {
+		return ""
+	}
+	var message struct{ AuthorizerAppid string }
+	if len(e.Payload) > 0 {
+		if err := json.Unmarshal(e.Payload, &message); err != nil {
+			return ""
+		}
+		if message.AuthorizerAppid != "" && message.AuthorizerAppid != e.AuthorizerAppID {
+			return ""
+		}
+	}
+	return e.AuthorizerAppID
+}
+
 func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 	id, ok := idParam(c)
 	if !ok {
@@ -261,8 +280,8 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 		return
 	}
 	// Payload reads keep the historical tenant. A platform replay is a new operation on the current authorizer.
-	if scope == nil && a.d.Oplog != nil && e.Source == callback.SourceAuthorizer && e.InfoType == "" {
-		oplog.SetTarget(c, a.authorizerAuditTarget(ctx, e.AuthorizerAppID))
+	if scope == nil && a.d.Oplog != nil {
+		oplog.SetTarget(c, a.authorizerAuditTarget(ctx, replayAuditAppID(e)))
 	}
 	if e.RawEncrypted == "" {
 		httpx.ErrorS(c, httpx.SubReplayUnavailable, "该流水未保存原始密文，无法重放")
