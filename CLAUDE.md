@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **能力全集与实施阶段见父工作区 `docs/capability-inventory.md`，设计见 `docs/superpowers/specs/`——动手前必读。**
 
-**边界**：本服务提供微信服务商通道和租户管理账号、会话。授权方终端用户体系、业务邀请关系、返利和业务会话归下游服务。
+**边界**：本服务提供微信服务商通道、租户和平台账号会话、成员权限、授权方归属、模板可见性和操作审计。授权方终端用户体系、业务邀请关系、返利和业务会话归下游服务。
 `code2session` 返回 `openid`/`unionid`/`session_key`。
 
 ## Development Commands
