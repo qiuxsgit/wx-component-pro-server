@@ -1,17 +1,16 @@
 package adminapi
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
@@ -36,37 +35,6 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.POST("/sync", a.mpSync)
 }
 
-// mpFail 把业务错误映射成信封码。
-//
-// [重要] 微信上游错误原文不外传（设计 §12）：只有 *wxopen.APIError（仅含
-// errcode + errmsg，不含凭据）才回传给前端；其它错误只记服务端日志，对外给通用文案。
-// 这条约束与 /inner 的既有做法一致，不要在这里放宽。
-func (a *API) mpFail(c *gin.Context, err error) {
-	var apiErr *wxopen.APIError
-	switch {
-	case errors.Is(err, mpdev.ErrNotMiniProgram):
-		// 公众号访问小程序端点：400 而不是静默返回空（设计 §10）。
-		httpx.ErrorS(c, httpx.SubNotMiniProgram, "该授权方不是小程序，没有代小程序开发能力")
-	case errors.Is(err, mpdev.ErrNoTrialVersion):
-		httpx.ErrorS(c, httpx.SubNoTrialVersion, "尚未上传过代码，没有可提审的体验版")
-	case errors.Is(err, mpdev.ErrAuditInProgress):
-		httpx.ErrorS(c, httpx.SubAuditInProgress, "已有进行中的审核，请先等待结果或撤回")
-	case errors.Is(err, mpdev.ErrNoAuditing):
-		httpx.ErrorS(c, httpx.SubNoAuditing, "当前没有进行中的审核")
-	case errors.Is(err, mpdev.ErrNoApprovedVersion):
-		httpx.ErrorS(c, httpx.SubNoApprovedVersion, "没有审核通过待发布的版本")
-	case errors.Is(err, bootstrap.ErrNotInitialized):
-		httpx.ErrorS(c, httpx.SubNotInitialized, "系统尚未初始化，请先完成初始化")
-	case errors.As(err, &apiErr):
-		// 微信明确回答了，只是答案是否定的。把 errcode 带出去 ——
-		// 没有它，"提审失败"这四个字在微信侧几十种拒绝理由面前毫无用处。
-		httpx.ErrorS(c, httpx.SubWechatAPIError,
-			"微信接口返回错误："+strconv.Itoa(apiErr.ErrCode)+" "+apiErr.ErrMsg)
-	default:
-		httpx.Fail(c, http.StatusInternalServerError, "操作失败", err)
-	}
-}
-
 // mpService 取服务并做 appid 校验，两件事一起做省得每个 handler 抄一遍。
 func (a *API) mpService(c *gin.Context) (MPDevService, string, bool) {
 	appID, ok := appIDParam(c)
@@ -75,7 +43,7 @@ func (a *API) mpService(c *gin.Context) (MPDevService, string, bool) {
 	}
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return nil, "", false
 	}
 	return svc, appID, true
@@ -116,7 +84,7 @@ func (a *API) mpSlots(c *gin.Context) {
 	}
 	slots, err := svc.Slots(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	// 三个槽位是并行的，任一为 null 表示该格为空 —— 前端据此决定哪些操作可用。
@@ -139,7 +107,7 @@ func (a *API) listVersions(c *gin.Context, onlyAudited bool) {
 
 	items, total, err := svc.ListVersions(c.Request.Context(), appID, onlyAudited, limit, offset)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	out := make([]gin.H, 0, len(items))
@@ -155,6 +123,10 @@ func (a *API) mpVersions(c *gin.Context) { a.listVersions(c, false) }
 func (a *API) mpAudits(c *gin.Context) { a.listVersions(c, true) }
 
 func (a *API) mpCommit(c *gin.Context) {
+	a.commit(c, func(*gin.Context, int64) bool { return true })
+}
+
+func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 	svc, appID, ok := a.mpService(c)
 	if !ok {
 		return
@@ -181,6 +153,9 @@ func (a *API) mpCommit(c *gin.Context) {
 		return
 	}
 
+	if !visible(c, templateID) {
+		return
+	}
 	v, err := svc.Commit(c.Request.Context(), appID, mpdev.CommitInput{
 		TemplateID:  templateID,
 		UserVersion: req.UserVersion,
@@ -188,7 +163,7 @@ func (a *API) mpCommit(c *gin.Context) {
 		ExtJSON:     req.ExtJSON,
 	})
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 上传体验版",
@@ -208,7 +183,7 @@ func (a *API) mpQRCode(c *gin.Context) {
 	}
 	body, contentType, err := svc.QRCode(c.Request.Context(), appID, c.Query("path"))
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	if contentType == "" {
@@ -242,7 +217,7 @@ func (a *API) mpSubmitAudit(c *gin.Context) {
 
 	v, err := svc.SubmitAudit(c.Request.Context(), appID, in)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 提交审核",
@@ -257,7 +232,7 @@ func (a *API) mpWithdrawAudit(c *gin.Context) {
 	}
 	v, err := svc.WithdrawAudit(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 撤回审核", "operator", adminsession.Subject(c), "appid", appID)
@@ -271,7 +246,7 @@ func (a *API) mpRelease(c *gin.Context) {
 	}
 	v, err := svc.Release(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 发布线上版",
@@ -286,7 +261,7 @@ func (a *API) mpHistoryVersions(c *gin.Context) {
 	}
 	vs, err := svc.HistoryVersions(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	httpx.OK(c, gin.H{"items": historyJSON(vs)})
@@ -319,7 +294,7 @@ func (a *API) mpRevert(c *gin.Context) {
 	}
 
 	if err := svc.Revert(c.Request.Context(), appID, req.AppVersion); err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 回退线上版",
@@ -334,7 +309,7 @@ func (a *API) mpSync(c *gin.Context) {
 	}
 	res, err := svc.SyncFromWeixin(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -383,7 +358,7 @@ func (a *API) mpGetDomain(c *gin.Context) {
 	}
 	d, err := svc.Domains(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	// configured 与 effective 不一致是正常状态（改了域名但还没发布新版）。
@@ -418,7 +393,7 @@ func (a *API) mpSetDomain(c *gin.Context) {
 		DownloadDomain:  req.DownloadDomain,
 	})
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 修改服务器域名",
@@ -463,7 +438,7 @@ func (a *API) mpGetPrivacy(c *gin.Context) {
 	}
 	p, err := svc.Privacy(c.Request.Context(), appID)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	httpx.OK(c, privacyJSON(p))
@@ -516,7 +491,7 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		StoreExpireTimestamp: req.OwnerSetting.StoreExpire,
 	}, items)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 更新隐私协议", "operator", adminsession.Subject(c), "appid", appID)

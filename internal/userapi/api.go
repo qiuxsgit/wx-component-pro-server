@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
@@ -45,17 +46,19 @@ type SMSCodes interface {
 }
 
 type Deps struct {
-	Management ManagementStore
-	Ownership  OwnershipStore
-	Oplog      LogStore
-	Accounts   AccountStore
-	Tenants    TenantStore
-	Settings   SettingStore
-	Cache      cache.Cache
-	Captcha    captcha.Verifier
-	SMS        SMSCodes
-	Sessions   *usersession.Store
-	Logger     *slog.Logger
+	Authorizers adminapi.TenantAuthorizers
+	Profiles    TenantProfileStore
+	Management  ManagementStore
+	Ownership   OwnershipStore
+	Oplog       LogStore
+	Accounts    AccountStore
+	Tenants     TenantStore
+	Settings    SettingStore
+	Cache       cache.Cache
+	Captcha     captcha.Verifier
+	SMS         SMSCodes
+	Sessions    *usersession.Store
+	Logger      *slog.Logger
 }
 
 type API struct {
@@ -87,6 +90,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 
 	protected := g.Group("", a.requireUser, a.renewCookie)
 	a.registerTenantRoutes(protected)
+	a.registerAuthorizers(protected)
 }
 
 var (

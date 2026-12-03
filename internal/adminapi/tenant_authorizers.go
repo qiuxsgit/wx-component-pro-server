@@ -1,0 +1,52 @@
+package adminapi
+
+import (
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+)
+
+// TenantAuthorizers exposes only operations on an already scoped authorizer.
+type TenantAuthorizers struct{ api *API }
+
+func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{api: a} }
+
+type AuthorizerRoute struct {
+	Method, Path string
+	Permission   tenantperm.Key
+	Handler      gin.HandlerFunc
+}
+
+// Routes are relative to the tenant's /authorizers/:appid. userapi adds scope and audit.
+func (h TenantAuthorizers) Routes(member tenantperm.Key) []AuthorizerRoute {
+	a := h.api
+	return []AuthorizerRoute{
+		{"GET", "", member, a.getAuthorizer},
+		{"GET", "/funcinfo", member, a.getAuthorizerFuncInfo},
+		{"GET", "/slots", member, a.mpSlots},
+		{"GET", "/versions", member, a.mpVersions},
+		{"GET", "/audits", member, a.mpAudits},
+		{"GET", "/history-versions", member, a.mpHistoryVersions},
+		{"GET", "/qrcode", member, a.mpQRCode},
+		{"GET", "/domain", member, a.mpGetDomain},
+		{"GET", "/privacy", member, a.mpGetPrivacy},
+		{"GET", "/endpoint", tenantperm.DispatchManage, a.getEndpoint},
+		{"POST", "/audit", tenantperm.MPAudit, a.mpSubmitAudit},
+		{"DELETE", "/audit", tenantperm.MPAudit, a.mpWithdrawAudit},
+		{"POST", "/sync", tenantperm.MPAudit, a.mpSync},
+		{"POST", "/release", tenantperm.MPRelease, a.mpRelease},
+		{"POST", "/revert", tenantperm.MPRelease, a.mpRevert},
+		{"POST", "/domain", tenantperm.MPDomain, a.mpSetDomain},
+		{"POST", "/privacy", tenantperm.MPPrivacy, a.mpSetPrivacy},
+		{"PUT", "/endpoint", tenantperm.DispatchManage, a.putEndpoint},
+		{"DELETE", "/endpoint", tenantperm.DispatchManage, a.deleteEndpoint},
+		{"POST", "/endpoint/secret", tenantperm.DispatchManage, a.rotateEndpointSecret},
+		{"POST", "/token/refresh", tenantperm.TokenRefresh, h.refreshToken},
+	}
+}
+
+// CommitIfVisible validates the parsed template ID before invoking the upload service.
+// The visibility check writes the error envelope when it denies a request.
+func (h TenantAuthorizers) CommitIfVisible(visible func(*gin.Context, int64) bool) gin.HandlerFunc {
+	return func(c *gin.Context) { h.api.commit(c, visible) }
+}

@@ -1,0 +1,37 @@
+package userapi
+
+import (
+	"context"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+)
+
+type TenantProfileStore interface {
+	ListProfilesForTenant(context.Context, int64, *int64) ([]authorizer.Summary, error)
+}
+
+func (a *API) registerAuthorizers(g *gin.RouterGroup) {
+	const list = "/tenants/:tid/authorizers"
+	a.reg(g, "GET", list, PermMember, "", a.listAuthorizers)
+	for _, r := range a.deps.Authorizers.Routes(PermMember) {
+		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
+	}
+}
+
+func (a *API) listAuthorizers(c *gin.Context) {
+	m := currentMembership(c)
+	var uid *int64
+	if m.Role == tenantperm.RoleUser {
+		uid = &currentUser(c).ID
+	}
+	profiles, err := a.deps.Profiles.ListProfilesForTenant(c.Request.Context(), m.Tenant.ID, uid)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"items": profiles})
+}

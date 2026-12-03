@@ -10,6 +10,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 )
 
 // registerPlatformOps 挂平台区里"要打微信"的那几个端点。
@@ -51,7 +52,7 @@ func (a *API) platformAuthURL(c *gin.Context) {
 	ctx := c.Request.Context()
 	preAuthCode, err := a.d.Registry.PreAuthCode(ctx)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -73,7 +74,7 @@ func (a *API) platformAuthURL(c *gin.Context) {
 func (a *API) platformReconcile(c *gin.Context) {
 	report, err := a.d.Registry.Reconcile(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -143,12 +144,12 @@ func backfillPayload(b *reconcile.BackfillResult, norm func([]string) []string) 
 func (a *API) platformDrafts(c *gin.Context) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	drafts, err := svc.Drafts(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -170,7 +171,7 @@ func (a *API) platformDrafts(c *gin.Context) {
 func (a *API) platformTemplates(c *gin.Context) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -187,7 +188,7 @@ func (a *API) platformTemplates(c *gin.Context) {
 
 	list, err := svc.Templates(c.Request.Context(), templateType)
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	items := make([]gin.H, 0, len(list))
@@ -211,7 +212,7 @@ func (a *API) platformTemplates(c *gin.Context) {
 func (a *API) platformAddTemplate(c *gin.Context) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 
@@ -234,7 +235,7 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 	}
 
 	if err := svc.AddTemplate(c.Request.Context(), draftID, req.TemplateType); err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 草稿加入模板库",
@@ -245,7 +246,7 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 func (a *API) platformDeleteTemplate(c *gin.Context) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	templateID, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -255,7 +256,7 @@ func (a *API) platformDeleteTemplate(c *gin.Context) {
 	}
 
 	if err := svc.DeleteTemplate(c.Request.Context(), templateID); err != nil {
-		a.mpFail(c, err)
+		upstreamerr.MPFail(c, err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 删除代码模板",

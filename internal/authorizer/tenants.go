@@ -1,0 +1,59 @@
+package authorizer
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// TenantOf distinguishes an unbound authorizer (nil) from an unknown appid.
+func (r *Repository) TenantOf(ctx context.Context, appID string) (*int64, error) {
+	var id *int64
+	err := r.db.QueryRowContext(ctx, "SELECT tenant_id FROM authorizer WHERE appid = ?", appID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authorizer.TenantOf: %w", err)
+	}
+	return id, nil
+}
+
+// Summary contains the public fields shown in the tenant authorizer list.
+type Summary struct {
+	AppID       string `json:"appid"`
+	AccountType int8   `json:"account_type"`
+	NickName    string `json:"nick_name"`
+	HeadImg     string `json:"head_img"`
+	AuthStatus  int8   `json:"auth_status"`
+}
+
+// ListProfilesForTenant limits users to their assignments within the owning tenant.
+func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64) ([]Summary, error) {
+	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status
+        FROM authorizer a WHERE a.tenant_id = ?`
+	args := []any{tenantID}
+	if accountID != nil {
+		query += ` AND EXISTS (SELECT 1 FROM member_authorizer m
+            WHERE m.tenant_id = a.tenant_id AND m.authorizer_appid = a.appid AND m.account_id = ?)`
+		args = append(args, *accountID)
+	}
+	rows, err := r.db.QueryContext(ctx, query+" ORDER BY a.created_at, a.appid", args...)
+	if err != nil {
+		return nil, fmt.Errorf("authorizer.ListProfilesForTenant: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	out := []Summary{}
+	for rows.Next() {
+		var p Summary
+		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus); err != nil {
+			return nil, fmt.Errorf("authorizer.ListProfilesForTenant scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("authorizer.ListProfilesForTenant rows: %w", err)
+	}
+	return out, nil
+}

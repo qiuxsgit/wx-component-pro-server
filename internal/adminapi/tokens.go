@@ -1,7 +1,6 @@
 package adminapi
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,12 +8,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 )
 
 // tokens.go 收「令牌」这一个主题：两个人工作废重取端点，外加令牌申请审计流水的列表。
@@ -42,7 +38,7 @@ func (a *API) refreshComponentToken(c *gin.Context) {
 	// 「有人反复来作废某个令牌」与「作废成功了」一样值得看见。
 	a.recordForceRefresh(c, tokenaudit.TokenComponent, a.d.Registry.ComponentAppID(), err)
 	if err != nil {
-		a.tokenFail(c, "刷新服务商令牌失败", err)
+		upstreamerr.TokenFail(c, "刷新服务商令牌失败", err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 服务商令牌已人工刷新",
@@ -52,63 +48,32 @@ func (a *API) refreshComponentToken(c *gin.Context) {
 
 // refreshAuthorizerToken 作废某授权方的令牌并立即重新取号。
 func (a *API) refreshAuthorizerToken(c *gin.Context) {
+	a.refreshAuthorizer(c, true)
+}
+
+func (h TenantAuthorizers) refreshToken(c *gin.Context) {
+	h.api.refreshAuthorizer(c, false)
+}
+
+func (a *API) refreshAuthorizer(c *gin.Context, admin bool) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
 	}
 
 	expiresAt, err := a.d.Registry.ForceRefreshAuthorizerToken(c.Request.Context(), appID)
-	a.recordForceRefresh(c, tokenaudit.TokenAuthorizer, appID, err)
+	if admin {
+		a.recordForceRefresh(c, tokenaudit.TokenAuthorizer, appID, err)
+	}
 	if err != nil {
-		a.tokenFail(c, "刷新授权方令牌失败", err)
+		upstreamerr.TokenFail(c, "刷新授权方令牌失败", err)
 		return
 	}
-	a.d.Logger.Info("adminapi: 授权方令牌已人工刷新",
-		"appid", appID, "expires_at", expiresAt, "operator", adminsession.Subject(c))
+	if admin {
+		a.d.Logger.Info("adminapi: 授权方令牌已人工刷新",
+			"appid", appID, "expires_at", expiresAt, "operator", adminsession.Subject(c))
+	}
 	httpx.OK(c, gin.H{"expires_at": expiresAt})
-}
-
-// subInternal 表示意外失败，由 httpx.Fail 记录原始错误。
-const subInternal = http.StatusInternalServerError * 100
-
-// tokenFailStatus 把作废重取路径上的错误翻译成 (子码, 人可读原因)。HTTP 语义码是 subCode/100。
-//
-// 这条路径的错误信息比别处更要紧：作废是先清后取，取不出来时旧值已经没了，
-// 所以每一支都要回答「现在该等什么、该做什么」，而不只是说一句失败。
-//
-// [重要] 抽成独立函数是因为它有两个消费者：写响应的 tokenFail，与写审计的
-// recordForceRefresh。各写一遍必然漂移，而漂移的结果是审计里的 result_code
-// 与调用方实际收到的状态码对不上——那会让整张表在排障时不可信。
-func tokenFailStatus(err error) (int, string) {
-	var apiErr *wxopen.APIError
-	switch {
-	case errors.Is(err, component.ErrTicketNotReady):
-		return httpx.SubTicketNotReady,
-			"尚未收到 component_verify_ticket，签不出服务商令牌；微信每 10 分钟推送一次，请稍后重试"
-	case errors.Is(err, authorizer.ErrNeedReauth):
-		return httpx.SubNeedReauth,
-			"本地缺少该授权方的 refresh_token，无法取号，需商户重新授权"
-	case errors.Is(err, bootstrap.ErrNotInitialized):
-		return httpx.SubNotInitialized, "系统尚未初始化，请先完成初始化"
-	case errors.As(err, &apiErr):
-		// 微信明确回答了，只是答案是否定的。把 errcode 带出去 ——
-		// 没有它，"刷新失败"四个字在微信侧几十种拒绝理由面前毫无用处。
-		return httpx.SubWechatAPIError,
-			"微信接口返回错误：" + strconv.Itoa(apiErr.ErrCode) + " " + apiErr.ErrMsg
-	default:
-		return subInternal, ""
-	}
-}
-
-// tokenFail 把作废重取路径上的错误写成响应。形状对齐 mp.go 的 mpFail。
-func (a *API) tokenFail(c *gin.Context, msg string, err error) {
-	subCode, reason := tokenFailStatus(err)
-	if subCode == subInternal {
-		// 500 必须带上真实 err 交给 httpx.Fail 记 Error 日志（含 request_id）。
-		httpx.Fail(c, http.StatusInternalServerError, msg, err)
-		return
-	}
-	httpx.ErrorS(c, subCode, reason)
 }
 
 // recordForceRefresh 把一次人工作废重取记进审计。err 为 nil 即成功。
@@ -127,7 +92,7 @@ func (a *API) recordForceRefresh(c *gin.Context, kind tokenaudit.TokenKind, appI
 		RequestID:   httpx.RequestID(c),
 	}
 	if err != nil {
-		subCode, reason := tokenFailStatus(err)
+		subCode, reason := upstreamerr.TokenFailStatus(err)
 		rec.ResultCode = subCode / 100
 		if reason == "" {
 			// 500 那一支没有面向用户的话术，审计里退回错误原文 ——

@@ -1,12 +1,15 @@
 package adminapi_test
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
@@ -247,5 +250,34 @@ func TestPlatformAddTemplateParsesStringDraftID(t *testing.T) {
 	}
 	if fake.lastAddDraft != 123 {
 		t.Errorf("draftID = %d", fake.lastAddDraft)
+	}
+}
+
+func TestTenantCommitChecksParsedTemplateBeforeUpload(t *testing.T) {
+	svc := &fakeMPDev{}
+	a := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{initialized: true, mpdev: svc}, Logger: slog.Default()})
+	seen := int64(0)
+	h := a.TenantAuthorizers().CommitIfVisible(func(c *gin.Context, id int64) bool {
+		seen = id
+		if id != 8 {
+			httpx.ErrorS(c, httpx.SubNotFound, "模板不存在")
+			return false
+		}
+		return true
+	})
+	r := gin.New()
+	r.POST("/authorizers/:appid/commit", h)
+	for _, tc := range []struct {
+		template string
+		seen     int64
+		code     int
+		uploaded int64
+	}{
+		{"bad", 0, 400, 0}, {"7", 7, 404, 0}, {"8", 8, 200, 8},
+	} {
+		e := decode(t, doAuthed(r, "POST", "/authorizers/wx/commit", `{"template_id":"`+tc.template+`","user_version":"1"}`))
+		if e.Code != tc.code || seen != tc.seen || svc.lastCommit.TemplateID != tc.uploaded {
+			t.Fatalf("%+v => %+v seen=%d uploaded=%d", tc, e, seen, svc.lastCommit.TemplateID)
+		}
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
@@ -18,7 +20,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.Logger) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -34,15 +36,18 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.L
 	settings := platformsetting.NewRepository(db)
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		Accounts:   account.NewRepository(db, ids),
-		Tenants:    tenants,
-		Management: tenants,
-		Oplog:      oplog.NewRepository(db, ids),
-		Settings:   settings,
-		Cache:      mc,
-		Captcha:    captcha.NewImage(mc),
-		SMS:        sms.NewService(mc, sender, settings, logger),
-		Sessions:   usersession.NewStore(mc),
-		Logger:     logger,
+		Ownership:   profiles,
+		Profiles:    profiles,
+		Authorizers: handlers,
+		Accounts:    account.NewRepository(db, ids),
+		Tenants:     tenants,
+		Management:  tenants,
+		Oplog:       oplog.NewRepository(db, ids),
+		Settings:    settings,
+		Cache:       mc,
+		Captcha:     captcha.NewImage(mc),
+		SMS:         sms.NewService(mc, sender, settings, logger),
+		Sessions:    usersession.NewStore(mc),
+		Logger:      logger,
 	}), nil
 }
