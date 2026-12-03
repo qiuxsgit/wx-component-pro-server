@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/token"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -41,6 +42,7 @@ type AuthorizerStore interface {
 
 // Service 承载授权链路。
 type Service struct {
+	mc             cache.Cache
 	wx             WxClient
 	comp           ComponentTokenProvider
 	store          AuthorizerStore
@@ -49,8 +51,8 @@ type Service struct {
 }
 
 // NewService 构造授权链路服务。
-func NewService(wx WxClient, comp ComponentTokenProvider, store AuthorizerStore, componentAppID string, logger *slog.Logger) *Service {
-	return &Service{wx: wx, comp: comp, store: store, componentAppID: componentAppID, logger: logger}
+func NewService(wx WxClient, comp ComponentTokenProvider, store AuthorizerStore, componentAppID string, logger *slog.Logger, mc cache.Cache) *Service {
+	return &Service{mc: mc, wx: wx, comp: comp, store: store, componentAppID: componentAppID, logger: logger}
 }
 
 // callWithComponentToken 取服务商令牌执行一次微信调用；微信判定令牌失效

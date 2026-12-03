@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 )
@@ -76,14 +77,10 @@ type putEndpointRequest struct {
 // 那条明文与「任何端点都不返回 token」的铁律不冲突，边界的完整论证在
 // dispatch.Service.RotateSecret 的注释里 —— 改这块之前先读它。
 func (a *API) putEndpoint(c *gin.Context) {
-	a.saveEndpoint(c, false)
+	a.saveEndpoint(c, nil)
 }
 
-func (h TenantAuthorizers) putEndpoint(c *gin.Context) {
-	h.api.saveEndpoint(c, true)
-}
-
-func (a *API) saveEndpoint(c *gin.Context, publicOnly bool) {
+func (a *API) saveEndpoint(c *gin.Context, tid *int64) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
@@ -100,13 +97,17 @@ func (a *API) saveEndpoint(c *gin.Context, publicOnly bool) {
 	}
 
 	endpoints := a.d.Registry.Endpoints()
-	save := endpoints.Save
-	if publicOnly {
-		save = endpoints.SavePublic
-	} else if req.AllowPrivate {
-		save = endpoints.SaveAllowPrivate
+	ctx := c.Request.Context()
+	var res *dispatch.SaveResult
+	var err error
+	switch {
+	case tid != nil:
+		res, err = endpoints.SaveForTenant(ctx, *tid, appID, req.URL, enabled)
+	case req.AllowPrivate:
+		res, err = endpoints.SaveAllowPrivate(ctx, appID, req.URL, enabled)
+	default:
+		res, err = endpoints.Save(ctx, appID, req.URL, enabled)
 	}
-	res, err := save(c.Request.Context(), appID, req.URL, enabled)
 	if err != nil {
 		a.endpointFail(c, "保存事件下推配置失败", err)
 		return
@@ -127,13 +128,21 @@ func (a *API) saveEndpoint(c *gin.Context, publicOnly bool) {
 //
 // 它是 POST 而不是 PUT：每次调用都换一把新钥匙，是有真实副作用的动作，
 // 不是幂等的「把配置改成这样」。
-func (a *API) rotateEndpointSecret(c *gin.Context) {
+func (a *API) rotateEndpointSecret(c *gin.Context) { a.rotateEndpointFor(c, nil) }
+func (a *API) rotateEndpointFor(c *gin.Context, tid *int64) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
 	}
 
-	secret, err := a.d.Registry.Endpoints().RotateSecret(c.Request.Context(), appID)
+	endpoints := a.d.Registry.Endpoints()
+	var secret string
+	var err error
+	if tid != nil {
+		secret, err = endpoints.RotateForTenant(c.Request.Context(), *tid, appID)
+	} else {
+		secret, err = endpoints.RotateSecret(c.Request.Context(), appID)
+	}
 	if err != nil {
 		a.endpointFail(c, "重置下推密钥失败", err)
 		return
@@ -147,13 +156,21 @@ func (a *API) rotateEndpointSecret(c *gin.Context) {
 // deleteEndpoint 删除配置。
 //
 // 这是**删**不是停用：删会连带删掉密钥，下游得重新配一遍。临时停推改 enabled。
-func (a *API) deleteEndpoint(c *gin.Context) {
+func (a *API) deleteEndpoint(c *gin.Context) { a.deleteEndpointFor(c, nil) }
+func (a *API) deleteEndpointFor(c *gin.Context, tid *int64) {
 	appID, ok := appIDParam(c)
 	if !ok {
 		return
 	}
 
-	if err := a.d.Registry.Endpoints().Delete(c.Request.Context(), appID); err != nil {
+	endpoints := a.d.Registry.Endpoints()
+	var err error
+	if tid != nil {
+		err = endpoints.DeleteForTenant(c.Request.Context(), *tid, appID)
+	} else {
+		err = endpoints.Delete(c.Request.Context(), appID)
+	}
+	if err != nil {
 		a.endpointFail(c, "删除事件下推配置失败", err)
 		return
 	}
@@ -166,6 +183,8 @@ func (a *API) deleteEndpoint(c *gin.Context) {
 func (a *API) endpointFail(c *gin.Context, msg string, err error) {
 	var invalidURL *dispatch.InvalidURLError
 	switch {
+	case errors.Is(err, authorizer.ErrNotFound):
+		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")
 	case errors.Is(err, dispatch.ErrNoEndpoint):
 		// 走到这里的是 PUT 之外的三个端点：没有配置就没什么可重置或删除的。
 		httpx.ErrorL(c, http.StatusNotFound, "该授权方尚未配置事件下推地址")

@@ -58,7 +58,9 @@ type EndpointService interface {
 	Get(ctx context.Context, appID string) (*dispatch.Endpoint, error)
 	Save(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
 	SaveAllowPrivate(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
-	SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
+	SaveForTenant(ctx context.Context, tid int64, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error)
+	RotateForTenant(ctx context.Context, tid int64, appID string) (string, error)
+	DeleteForTenant(ctx context.Context, tid int64, appID string) error
 	RotateSecret(ctx context.Context, appID string) (string, error)
 	Delete(ctx context.Context, appID string) error
 }

@@ -32,7 +32,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
-		"GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
+		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
 		"GET /qrcode": PermMember, "GET /domain": PermMember, "GET /privacy": PermMember,
 		"GET /endpoint": tenantperm.DispatchManage, "POST /audit": tenantperm.MPAudit,
@@ -157,6 +157,7 @@ func TestAuthorizedListAndTokenRefresh(t *testing.T) {
 type matrixAuthorizers struct {
 	adminapi.Registry
 	adminapi.AuthorizerStore
+	ClaimStore
 	adminapi.EndpointService
 	calls int
 }
@@ -179,15 +180,32 @@ func (m *matrixAuthorizers) Get(context.Context, string) (*dispatch.Endpoint, er
 	m.calls++
 	return &dispatch.Endpoint{}, nil
 }
-func (m *matrixAuthorizers) SavePublic(context.Context, string, string, bool) (*dispatch.SaveResult, error) {
+func (m *matrixAuthorizers) SaveForTenant(_ context.Context, tid int64, _ string, _ string, _ bool) (*dispatch.SaveResult, error) {
+	if tid != 1 {
+		panic("wrong tenant")
+	}
 	m.calls++
 	return &dispatch.SaveResult{Endpoint: &dispatch.Endpoint{}}, nil
 }
-func (m *matrixAuthorizers) RotateSecret(context.Context, string) (string, error) {
+func (m *matrixAuthorizers) RotateForTenant(_ context.Context, tid int64, _ string) (string, error) {
+	if tid != 1 {
+		panic("wrong tenant")
+	}
 	m.calls++
 	return "test-only", nil
 }
-func (m *matrixAuthorizers) Delete(context.Context, string) error { m.calls++; return nil }
+func (m *matrixAuthorizers) DeleteForTenant(_ context.Context, tid int64, _ string) error {
+	if tid != 1 {
+		panic("wrong tenant")
+	}
+	m.calls++
+	return nil
+}
+
+func (m *matrixAuthorizers) UnbindOwnership(_ context.Context, _ string, tid int64) (authorizer.OwnershipChange, error) {
+	m.calls++
+	return authorizer.OwnershipChange{Previous: &tid}, nil
+}
 
 func TestBusinessDispatchMatrix(t *testing.T) {
 	f := newFixture(t)
@@ -195,7 +213,7 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	services := &matrixAuthorizers{}
 	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, Authorizers: admin.TenantAuthorizers()})
+		Management: scopes, Ownership: scopes, Claims: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
 	a.Register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)

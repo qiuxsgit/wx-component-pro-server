@@ -20,13 +20,20 @@ type Store interface {
 //
 // [重要] 这是全仓第二处持 *secretbox.Box 的地方，第一处是 systemconfig。
 type Service struct {
-	store Store
-	box   *secretbox.Box
+	store      Store
+	withTenant func(context.Context, int64, string, func(Store) error) error
+	box        *secretbox.Box
+}
+
+// TenantStore serializes endpoint mutations with authorizer ownership changes.
+type TenantStore interface {
+	Store
+	WithTenant(context.Context, int64, string, func(Store) error) error
 }
 
 // NewService 构造服务。
-func NewService(store Store, box *secretbox.Box) *Service {
-	return &Service{store: store, box: box}
+func NewService(store TenantStore, box *secretbox.Box) *Service {
+	return &Service{store: store, box: box, withTenant: store.WithTenant}
 }
 
 // Get 读取配置，Secret 出**掩码**。未配置返回 ErrNoEndpoint。
@@ -206,4 +213,30 @@ func (s *Service) Resolve(ctx context.Context, appID string) (*Endpoint, error) 
 		CreatedAt:       row.CreatedAt,
 		UpdatedAt:       row.UpdatedAt,
 	}, nil
+}
+
+func tenantEndpoint[T any](ctx context.Context, s *Service, tid int64, appID string, op func(*Service) (T, error)) (T, error) {
+	var result T
+	err := s.withTenant(ctx, tid, appID, func(rows Store) error {
+		var err error
+		result, err = op(&Service{store: rows, box: s.box})
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, nil
+}
+
+func (s *Service) SaveForTenant(ctx context.Context, tid int64, appID, rawURL string, enabled bool) (*SaveResult, error) {
+	return tenantEndpoint(ctx, s, tid, appID, func(scoped *Service) (*SaveResult, error) { return scoped.SavePublic(ctx, appID, rawURL, enabled) })
+}
+
+func (s *Service) RotateForTenant(ctx context.Context, tid int64, appID string) (string, error) {
+	return tenantEndpoint(ctx, s, tid, appID, func(scoped *Service) (string, error) { return scoped.RotateSecret(ctx, appID) })
+}
+
+func (s *Service) DeleteForTenant(ctx context.Context, tid int64, appID string) error {
+	return s.withTenant(ctx, tid, appID, func(rows Store) error { return rows.Delete(ctx, appID) })
 }

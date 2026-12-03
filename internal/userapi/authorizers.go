@@ -16,8 +16,11 @@ type TenantProfileStore interface {
 
 func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 	const list = "/tenants/:tid/authorizers"
+	a.reg(g, "GET", "/tenants/:tid/auth-url", tenantperm.AuthorizerAuthorize, "", a.authURL)
+	a.reg(g, "POST", list+"/claim", tenantperm.AuthorizerAuthorize, "", a.claimAuthorizer)
+	a.reg(g, "DELETE", list+"/:appid/ownership", tenantperm.AuthorizerUnbind, "", a.unbindAuthorizer)
 	a.reg(g, "GET", list, PermMember, "", a.listAuthorizers)
-	for _, r := range a.deps.Authorizers.Routes(PermMember) {
+	for _, r := range a.deps.Authorizers.Routes(PermMember, tenantID) {
 		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
 	}
 }

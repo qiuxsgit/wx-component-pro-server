@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,5 +33,13 @@ func TestTenantAuthConfig(t *testing.T) {
 	cfg, err = config.LoadTenantAuth()
 	if err != nil || !cfg.SMS.Enabled() || cfg.SMS.TemplateCode != "SMS_TEST" {
 		t.Fatalf("complete SMS configuration: enabled=%t err=%v", cfg.SMS.Enabled(), err)
+	}
+}
+
+func TestTenantRedirectHosts(t *testing.T) {
+	t.Setenv("USER_AUTH_REDIRECT_HOSTS", " one.example, ,two.example ")
+	cfg, err := config.LoadTenantAuth()
+	if err != nil || !slices.Equal(cfg.RedirectHosts, []string{"one.example", "two.example"}) {
+		t.Fatalf("hosts=%v err=%v", cfg.RedirectHosts, err)
 	}
 }

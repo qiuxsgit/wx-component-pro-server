@@ -319,11 +319,18 @@ func (f *fakeEndpoints) SaveAllowPrivate(ctx context.Context, appID, rawURL stri
 	return f.Save(ctx, appID, rawURL, enabled)
 }
 
-func (f *fakeEndpoints) SavePublic(ctx context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {
+func (f *fakeEndpoints) SaveForTenant(ctx context.Context, _ int64, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {
 	if err := dispatch.ValidatePublicURL(rawURL); err != nil {
 		return nil, err
 	}
 	return f.Save(ctx, appID, rawURL, enabled)
+}
+
+func (f *fakeEndpoints) RotateForTenant(ctx context.Context, _ int64, app string) (string, error) {
+	return f.RotateSecret(ctx, app)
+}
+func (f *fakeEndpoints) DeleteForTenant(ctx context.Context, _ int64, app string) error {
+	return f.Delete(ctx, app)
 }
 
 func (f *fakeEndpoints) Save(_ context.Context, appID, rawURL string, enabled bool) (*dispatch.SaveResult, error) {

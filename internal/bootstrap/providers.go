@@ -96,6 +96,15 @@ func (r *Registry) PreAuthCode(ctx context.Context) (string, error) {
 	return c.AuthFlow.PreAuthCode(ctx)
 }
 
+// Exchange shares signed authorization event results with browser claims.
+func (r *Registry) Exchange(ctx context.Context, code string) (string, error) {
+	c, err := r.Components(ctx)
+	if err != nil {
+		return "", err
+	}
+	return c.AuthFlow.Exchange(ctx, code)
+}
+
 // Reconcile 走完整条授权方对账，与 admin-cli sync-authorizers 用的是同一套逻辑。
 //
 // [重要] 「本地有没有」以 refresh_token 是否存在为判据，不是以账号信息行为判据 ——

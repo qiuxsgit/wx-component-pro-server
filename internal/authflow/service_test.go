@@ -10,6 +10,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
@@ -172,7 +173,7 @@ func newService(wx authflow.WxClient, store authflow.AuthorizerStore) *authflow.
 
 func newServiceWith(wx authflow.WxClient, comp authflow.ComponentTokenProvider, store authflow.AuthorizerStore) *authflow.Service {
 	return authflow.NewService(wx, comp, store, "wxcomp",
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), cache.NewLocal())
 }
 
 // contains 报告 order 里是否出现过某个写入操作。

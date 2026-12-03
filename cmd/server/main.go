@@ -129,7 +129,7 @@ func run() error {
 		TokenAudit:   auditRecorder,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers())
+	userAPI, err := newUserAPI(db, ids, mc, logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry)
 	if err != nil {
 		return err
 	}

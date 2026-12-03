@@ -12,6 +12,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
@@ -46,19 +48,22 @@ type SMSCodes interface {
 }
 
 type Deps struct {
-	Authorizers adminapi.TenantAuthorizers
-	Profiles    TenantProfileStore
-	Management  ManagementStore
-	Ownership   OwnershipStore
-	Oplog       LogStore
-	Accounts    AccountStore
-	Tenants     TenantStore
-	Settings    SettingStore
-	Cache       cache.Cache
-	Captcha     captcha.Verifier
-	SMS         SMSCodes
-	Sessions    *usersession.Store
-	Logger      *slog.Logger
+	Claims        ClaimStore
+	AuthFlow      AuthorizationFlow
+	RedirectHosts []string
+	Authorizers   adminapi.TenantAuthorizers
+	Profiles      TenantProfileStore
+	Management    ManagementStore
+	Ownership     OwnershipStore
+	Oplog         LogStore
+	Accounts      AccountStore
+	Tenants       TenantStore
+	Settings      SettingStore
+	Cache         cache.Cache
+	Captcha       captcha.Verifier
+	SMS           SMSCodes
+	Sessions      *usersession.Store
+	Logger        *slog.Logger
 }
 
 type API struct {
@@ -119,11 +124,17 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorS(c, httpx.SubAccountDisabled, "账号已停用")
 	case errors.Is(err, usersession.ErrNoSession):
 		httpx.ErrorS(c, httpx.SubNotLoggedIn, "未登录或登录已失效")
-	case errors.Is(err, tenant.ErrNotFound), errors.Is(err, tenant.ErrNotMember):
+	case errors.Is(err, authflow.ErrInvalidRedirect):
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, authflow.ErrInvalidState):
+		httpx.ErrorS(c, httpx.SubAuthStateInvalid, err.Error())
+	case errors.Is(err, authorizer.ErrOwnedByOther):
+		httpx.ErrorS(c, httpx.SubAuthorizerOwnedByOther, "该账号已被其他租户管理，请联系平台")
+	case errors.Is(err, authorizer.ErrNotFound), errors.Is(err, tenant.ErrNotFound), errors.Is(err, tenant.ErrNotMember):
 		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")
 	case errors.Is(err, tenant.ErrForbidden):
 		httpx.ErrorS(c, httpx.SubForbidden, "没有权限")
-	case errors.Is(err, errTenantDisabled):
+	case errors.Is(err, errTenantDisabled), errors.Is(err, authorizer.ErrTenantDisabled):
 		httpx.ErrorS(c, httpx.SubTenantDisabled, "租户已停用")
 	case errors.Is(err, tenant.ErrTenantHasAuthorizers):
 		httpx.ErrorS(c, httpx.SubTenantHasAuthorizers, "租户名下仍有授权方")

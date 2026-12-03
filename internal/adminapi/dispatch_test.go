@@ -275,7 +275,7 @@ func TestTenantPutEndpointRejectsLocalDestination(t *testing.T) {
 	eps := &fakeEndpoints{}
 	tenant := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{endpoints: eps}, Logger: slog.Default()}).TenantAuthorizers()
 	r := gin.New()
-	for _, route := range tenant.Routes("member") {
+	for _, route := range tenant.Routes("member", func(*gin.Context) int64 { return 1 }) {
 		if route.Method == "PUT" && route.Path == "/endpoint" {
 			r.PUT("/authorizers/:appid/endpoint", route.Handler)
 		}

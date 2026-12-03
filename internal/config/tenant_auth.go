@@ -7,6 +7,7 @@ import (
 )
 
 type TenantAuthConfig struct {
+	RedirectHosts   []string
 	CaptchaProvider string
 	SMS             AliyunSMSConfig
 }
@@ -33,6 +34,11 @@ func LoadTenantAuth() (TenantAuthConfig, error) {
 			SignName:        strings.TrimSpace(os.Getenv("ALIYUN_SMS_SIGN_NAME")),
 			TemplateCode:    strings.TrimSpace(os.Getenv("ALIYUN_SMS_TEMPLATE_CODE")),
 		},
+	}
+	for host := range strings.SplitSeq(os.Getenv("USER_AUTH_REDIRECT_HOSTS"), ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			c.RedirectHosts = append(c.RedirectHosts, host)
+		}
 	}
 	if c.CaptchaProvider != "image" {
 		return TenantAuthConfig{}, errors.New("CAPTCHA_PROVIDER 当前仅支持 image")

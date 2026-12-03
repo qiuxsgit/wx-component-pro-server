@@ -18,7 +18,7 @@ type AuthorizerRoute struct {
 }
 
 // Routes are relative to the tenant's /authorizers/:appid. userapi adds scope and audit.
-func (h TenantAuthorizers) Routes(member tenantperm.Key) []AuthorizerRoute {
+func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Context) int64) []AuthorizerRoute {
 	a := h.api
 	return []AuthorizerRoute{
 		{"GET", "", member, a.getAuthorizer},
@@ -38,9 +38,9 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key) []AuthorizerRoute {
 		{"POST", "/revert", tenantperm.MPRelease, a.mpRevert},
 		{"POST", "/domain", tenantperm.MPDomain, a.mpSetDomain},
 		{"POST", "/privacy", tenantperm.MPPrivacy, a.mpSetPrivacy},
-		{"PUT", "/endpoint", tenantperm.DispatchManage, h.putEndpoint},
-		{"DELETE", "/endpoint", tenantperm.DispatchManage, a.deleteEndpoint},
-		{"POST", "/endpoint/secret", tenantperm.DispatchManage, a.rotateEndpointSecret},
+		{"PUT", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.saveEndpoint(c, &id) }},
+		{"DELETE", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.deleteEndpointFor(c, &id) }},
+		{"POST", "/endpoint/secret", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.rotateEndpointFor(c, &id) }},
 		{"POST", "/token/refresh", tenantperm.TokenRefresh, h.refreshToken},
 	}
 }
