@@ -13,43 +13,62 @@ import (
 
 // Exchange serializes WeChat's single-use code across callbacks and browser claims.
 func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
+	return s.exchange(ctx, code, false)
+}
+
+func (s *Service) exchange(ctx context.Context, code string, allowEventFallback bool) (string, error) {
 	key := fmt.Sprintf("wxcp:authcode:%x", sha256.Sum256([]byte(code)))
 	lock := key + ":lock"
 	owner := randomToken()
 	var deadline time.Time
+	var locked bool
 	for {
-		app, ok, err := s.mc.Get(ctx, key)
-		if err != nil || ok {
-			return app, err
+		app, hit, err := s.mc.Get(ctx, key)
+		if hit && err == nil {
+			return app, nil
 		}
 		deadline = time.Now().Add(20 * time.Second)
-		locked, err := s.mc.SetNX(ctx, lock, owner, 30*time.Second)
+		if err == nil {
+			locked, err = s.mc.SetNX(ctx, lock, owner, 30*time.Second)
+		}
 		if err != nil {
-			return "", err
+			if !allowEventFallback {
+				return "", err
+			}
+			// The callback pipeline has already persisted and deduplicated this signed event.
+			// Keep its DB fallback when Redis is unavailable before any competing holder is seen.
+			s.logger.Warn("授权事件缓存不可用，按已登记的微信事件继续兑换")
+			deadline = time.Now().Add(20 * time.Second)
+			break
 		}
 		if locked {
 			break
 		}
+		// A known holder could already be consuming this code. Only a confirmed cache miss under our lock is safe now.
+		allowEventFallback = false
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		if err := s.mc.ReleaseLock(cleanup, lock, owner); err != nil {
-			s.logger.Warn("释放授权兑换锁失败")
-		}
-	}()
 	// A disconnect must not interrupt refresh-token persistence once WeChat consumes the code.
 	exchange, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
-	// A previous holder may have finished between the first read and the lock acquisition.
-	if app, ok, err := s.mc.Get(exchange, key); err != nil || ok {
-		return app, err
+	if locked {
+		defer func() {
+			cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer done()
+			if err := s.mc.ReleaseLock(cleanup, lock, owner); err != nil {
+				s.logger.Warn("释放授权兑换锁失败")
+			}
+		}()
+		// A previous holder may have finished between the first read and the lock acquisition.
+		if app, ok, err := s.mc.Get(exchange, key); err != nil || ok {
+			return app, err
+		}
 	}
+
 	app, err := s.CompleteAuthorization(exchange, code)
 	if err != nil {
 		// Callback failures enter the event log. WeChat may echo an invalid code in errmsg.
@@ -63,7 +82,7 @@ func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
 	save, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer done()
 	if err := s.mc.Set(save, key, app, claimTTL); err != nil {
-		return "", err
+		s.logger.Warn("凭据已保存，写入授权码映射失败", "appid", app)
 	}
 	return app, nil
 }

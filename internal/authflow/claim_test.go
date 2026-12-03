@@ -1,10 +1,12 @@
 package authflow_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
@@ -239,5 +242,135 @@ func TestExchangeRedactsEchoedCode(t *testing.T) {
 	var apiErr *wxopen.APIError
 	if !errors.As(err, &apiErr) || apiErr.ErrCode != 42 || strings.Contains(err.Error(), code) {
 		t.Fatal("upstream exchange error must preserve errcode and redact authorization code")
+	}
+}
+
+type exchangeCacheFailure struct {
+	cache.Cache
+	stage string
+	reads int
+}
+
+func (c *exchangeCacheFailure) Get(ctx context.Context, key string) (string, bool, error) {
+	c.reads++
+	if (c.stage == "initial read" && c.reads == 1) || ((c.stage == "locked read" || c.stage == "after contention") && c.reads == 2) {
+		return "", false, fmt.Errorf("cache failure for %s", key)
+	}
+	return c.Cache.Get(ctx, key)
+}
+func (c *exchangeCacheFailure) SetNX(ctx context.Context, key, val string, ttl time.Duration) (bool, error) {
+	if c.stage == "lock" {
+		return false, fmt.Errorf("cache failure for %s", key)
+	}
+	return c.Cache.SetNX(ctx, key, val, ttl)
+}
+func (c *exchangeCacheFailure) Set(ctx context.Context, key, val string, ttl time.Duration) error {
+	if c.stage == "mapping" {
+		return fmt.Errorf("cache failure for %s", key)
+	}
+	return c.Cache.Set(ctx, key, val, ttl)
+}
+
+type eventResult struct{ status int8 }
+
+func (r *eventResult) InsertOrReclaim(_ context.Context, e *callback.Event) (callback.InsertMode, error) {
+	e.ID = 1
+	return callback.ModeFresh, nil
+}
+func (r *eventResult) MarkProcessed(_ context.Context, _ int64, status int8, _ string) error {
+	r.status = status
+	return nil
+}
+
+func deliverSignedAuthorization(t *testing.T, svc *authflow.Service, mc cache.Cache, logger *slog.Logger, code string) error {
+	t.Helper()
+	const app = "wxcomp"
+	const token = "test-token"
+	crypto, err := wxcrypto.New(token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := crypto.Encrypt([]byte("<xml><AppId>"+app+"</AppId><InfoType>authorized</InfoType><AuthorizationCode>"+code+"</AuthorizationCode><CreateTime>1450000000</CreateTime></xml>"), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := &eventResult{}
+	pipe := callback.NewPipeline(callback.PipelineDeps{Crypto: crypto, Repo: event, MC: mc, Logger: logger})
+	pipe.Register(callback.InfoTypeAuthorized, authflow.NewAuthorizedHandler(svc, logger))
+	const ts, nonce = "1450000001", "test-nonce"
+	result, err := pipe.Process(context.Background(), callback.Incoming{Source: callback.SourceComponent, Signature: wxcrypto.Sign(token, ts, nonce, encrypted), Timestamp: ts, Nonce: nonce, Body: []byte("<xml><Encrypt>" + encrypted + "</Encrypt></xml>")})
+	if err != nil {
+		if !result.Retriable || event.status != callback.StatusFailed {
+			t.Fatalf("failed callback: %+v status=%d", result, event.status)
+		}
+	} else if result.Retriable || len(result.Reply) != 0 || event.status != callback.StatusSucceeded {
+		t.Fatalf("successful callback: %+v status=%d", result, event.status)
+	}
+	return err
+}
+
+func TestEventAndClaimDuringExchangeCacheFailure(t *testing.T) {
+	const code = "example-event-authorization-code"
+	for _, stage := range []string{"initial read", "lock", "locked read", "after contention", "mapping"} {
+		for _, signed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/event=%v", stage, signed), func(t *testing.T) {
+				mc := &exchangeCacheFailure{Cache: cache.NewLocal(), stage: stage}
+				if stage == "after contention" {
+					key := fmt.Sprintf("wxcp:authcode:%x:lock", sha256.Sum256([]byte(code)))
+					if err := mc.Cache.Set(context.Background(), key, "other worker", time.Minute); err != nil {
+						t.Fatal(err)
+					}
+				}
+				store := &recordingStore{}
+				wx := &singleUseWx{fakeWx: fakeWx{info: &wxopen.AuthorizerInfo{}}}
+				var logs bytes.Buffer
+				logger := slog.New(slog.NewTextHandler(&logs, nil))
+				svc := authflow.NewService(wx, &fakeCompToken{tok: "test"}, store, "comp", logger, mc)
+				var err error
+				if signed {
+					err = deliverSignedAuthorization(t, svc, mc, logger, code)
+				} else {
+					var app string
+					app, err = svc.Exchange(context.Background(), code)
+					if err == nil && app != "wxauth" {
+						t.Fatalf("appid=%q", app)
+					}
+				}
+				if stage == "locked read" || stage == "after contention" || (!signed && stage != "mapping") {
+					if err == nil || wx.calls.Load() != 0 || store.refreshToken != "" {
+						t.Fatalf("performed ambiguous exchange: %v", err)
+					}
+					return
+				}
+				if err != nil || wx.calls.Load() != 1 || store.refreshToken != "fake" {
+					t.Fatalf("exchange result %v upstream calls %d persisted credentials %t", err, wx.calls.Load(), store.refreshToken != "")
+				}
+				if !strings.Contains(logs.String(), "WARN") || strings.Contains(logs.String(), code) || strings.Contains(logs.String(), "wxcp:authcode:") {
+					t.Fatal("expected warning without credentials/cache keys")
+				}
+			})
+		}
+	}
+}
+
+func TestSignedEventDoesNotRepeatFailedExchange(t *testing.T) {
+	for _, cacheStage := range []string{"", "lock"} {
+		for _, failure := range []string{"wechat", "persist"} {
+			t.Run(cacheStage+"/"+failure, func(t *testing.T) {
+				expected := errors.New("exchange failed")
+				wx := &fakeWx{authResult: &wxopen.AuthResult{AuthorizerAppID: "app", RefreshToken: "fake"}}
+				store := &recordingStore{}
+				if failure == "wechat" {
+					wx.queryAuthErr = expected
+				} else {
+					store.saveRTErr = expected
+				}
+				svc := authflow.NewService(wx, &fakeCompToken{tok: "test"}, store, "comp", discard(), &exchangeCacheFailure{Cache: cache.NewLocal(), stage: cacheStage})
+				err := authflow.NewUpdateAuthorizedHandler(svc, discard()).Handle(context.Background(), &callback.Message{AuthorizationCode: "example"})
+				if !errors.Is(err, expected) || len(wx.queryTokens) != 1 {
+					t.Fatalf("err=%v calls=%d", err, len(wx.queryTokens))
+				}
+			})
+		}
 	}
 }

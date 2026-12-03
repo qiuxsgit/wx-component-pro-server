@@ -39,7 +39,7 @@ func (h *authorizedHandler) Handle(ctx context.Context, m *callback.Message) err
 		return fmt.Errorf("authflow.%s: 事件缺少 AuthorizationCode (appid=%s)", h.infoType, m.AuthorizerAppid)
 	}
 
-	appID, err := h.svc.Exchange(ctx, m.AuthorizationCode)
+	appID, err := h.svc.exchange(ctx, m.AuthorizationCode, true)
 	if err != nil {
 		return fmt.Errorf("authflow.%s: %w", h.infoType, err)
 	}
