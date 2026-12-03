@@ -204,7 +204,7 @@ func (a *API) login(c *gin.Context, row *account.Account) {
 		return
 	}
 	ctx := c.Request.Context()
-	id, err := a.deps.Sessions.Create(ctx, row.ID, row.PasswordHash)
+	id, err := a.deps.Sessions.Create(ctx, row.ID, row.SessionVersion, row.PasswordHash)
 	if err != nil {
 		fail(c, err)
 		return
@@ -216,7 +216,7 @@ func (a *API) login(c *gin.Context, row *account.Account) {
 		switch {
 		case current.Status != account.StatusActive:
 			err = errDisabled
-		case current.PasswordHash != row.PasswordHash:
+		case current.PasswordHash != row.PasswordHash || current.SessionVersion != row.SessionVersion:
 			err = adminuser.ErrBadCredentials
 		}
 	}
@@ -281,7 +281,7 @@ func (a *API) resetPassword(c *gin.Context) {
 	// 账号密码哈希已变化，旧会话已经无法认证。再清理 Redis 中的旧会话。
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if err := a.deps.Sessions.DestroyAll(cleanupCtx, row.ID); err != nil {
+	if err := a.deps.Sessions.DestroyVersion(cleanupCtx, row.ID, row.SessionVersion); err != nil {
 		a.deps.Logger.WarnContext(cleanupCtx, "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
 	}
 	httpx.NoData(c)
@@ -289,7 +289,7 @@ func (a *API) resetPassword(c *gin.Context) {
 
 func (a *API) requireUser(c *gin.Context) {
 	id, _ := c.Cookie(usersession.CookieName)
-	aid, err := a.deps.Sessions.Resolve(c.Request.Context(), id)
+	aid, version, err := a.deps.Sessions.Resolve(c.Request.Context(), id)
 	if err != nil {
 		fail(c, err)
 		c.Abort()
@@ -298,7 +298,7 @@ func (a *API) requireUser(c *gin.Context) {
 	row, err := a.deps.Accounts.GetByID(c.Request.Context(), aid)
 	switch {
 	case errors.Is(err, account.ErrNotFound), err == nil &&
-		(row.Status != account.StatusActive || !usersession.MatchesCredential(id, row.PasswordHash)):
+		(row.Status != account.StatusActive || row.SessionVersion != version || !usersession.MatchesCredential(id, row.PasswordHash)):
 		if err := a.deps.Sessions.Destroy(c.Request.Context(), id); err != nil {
 			a.deps.Logger.WarnContext(c.Request.Context(), "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
 		}

@@ -22,14 +22,14 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 	return &Repository{db: db, ids: ids}
 }
 
-const accountColumns = `id, phone, password_hash, tenant_quota, status, last_login_at, last_login_ip, created_at, updated_at`
+const accountColumns = `id, phone, password_hash, tenant_quota, status, session_version, last_login_at, last_login_ip, created_at, updated_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanAccount(row rowScanner) (*Account, error) {
 	var a Account
 	var quota sql.NullInt64
-	err := row.Scan(&a.ID, &a.Phone, &a.PasswordHash, &quota, &a.Status,
+	err := row.Scan(&a.ID, &a.Phone, &a.PasswordHash, &quota, &a.Status, &a.SessionVersion,
 		&a.LastLoginAt, &a.LastLoginIP, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -123,10 +123,31 @@ func (r *Repository) UpdatePassword(ctx context.Context, id int64, passwordHash 
 		`UPDATE account SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, time.Now(), id)
 }
 
-// SetStatus 停用或恢复账号。销毁会话由调用方负责。
-func (r *Repository) SetStatus(ctx context.Context, id int64, s Status) error {
-	return r.exec(ctx, "SetStatus",
-		`UPDATE account SET status = ?, updated_at = ? WHERE id = ?`, s, time.Now(), id)
+// SetStatus 在状态变化时推进会话版本，并返回变更前的版本供调用方清理。
+func (r *Repository) SetStatus(ctx context.Context, id int64, status Status) (*int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("account.SetStatus 开事务: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // 事务已经提交时无需回滚
+	var current Status
+	var version int64
+	err = tx.QueryRowContext(ctx, "SELECT status, session_version FROM account WHERE id=? FOR UPDATE", id).Scan(&current, &version)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("account.SetStatus 锁账号: %w", err)
+	case current == status:
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE account SET status=?, session_version=session_version+1, updated_at=? WHERE id=?", status, time.Now(), id); err != nil {
+		return nil, fmt.Errorf("account.SetStatus: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("account.SetStatus 提交: %w", err)
+	}
+	return &version, nil
 }
 
 // SetTenantQuota 设置该账号单独的创建额度；nil 表示回到全局值。
@@ -174,7 +195,7 @@ func (r *Repository) List(ctx context.Context, f ListFilter) ([]*Account, int, e
 		return nil, 0, fmt.Errorf("account.Repository.List count: %w", err)
 	}
 
-	q := `SELECT ` + accountColumns + ` FROM account WHERE ` + where + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	q := `SELECT ` + accountColumns + ` FROM account WHERE ` + where + ` ORDER BY created_at DESC, id LIMIT ? OFFSET ?`
 	rows, err := r.db.QueryContext(ctx, q, append(args, f.Limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("account.Repository.List: %w", err)

@@ -329,7 +329,7 @@ func TestDeletedTenantIsInvisible(t *testing.T) {
 		t.Errorf("空名 err = %v, want ErrInvalidName", err)
 	}
 
-	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusDeleted); err != nil {
+	if err := e.tenants.Delete(ctx, tn.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.tenants.Get(ctx, tn.ID); !errors.Is(err, tenant.ErrNotFound) {
@@ -354,10 +354,10 @@ func TestDeletedTenantCannotBeReactivated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusDeleted); err != nil {
+	if err := e.tenants.Delete(ctx, tn.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusActive); err != nil {
+	if err := e.tenants.SetStatus(ctx, tn.ID, tenant.StatusActive); !errors.Is(err, tenant.ErrNotFound) {
 		t.Fatal(err)
 	}
 	if _, err := e.tenants.Get(ctx, tn.ID); !errors.Is(err, tenant.ErrNotFound) {

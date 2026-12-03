@@ -1,0 +1,247 @@
+//go:build integration
+
+package adminapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/userapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+)
+
+func TestPlatformTenantOperations(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.Open(t)
+	addr := os.Getenv("WXC_TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("需要 WXC_TEST_REDIS_ADDR")
+	}
+	mc := &cleanupCache{Cache: cache.NewRedis(addr, "", 0)}
+	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account", "admin_user", "operation_log", "authorizer")
+	tenants, accounts := tenant.NewRepository(db, ids), account.NewRepository(db, ids)
+	settings := platformsetting.NewRepository(db)
+	profiles := authorizer.NewRepository(db, ids)
+	prev, err := settings.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := settings.Update(ctx, *prev); err != nil {
+			t.Error(err)
+		}
+	})
+	users := adminuser.NewRepository(db, ids)
+	admin, err := users.Create(ctx, "p5-tenant-operator", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const phone = "19958000001"
+	t.Cleanup(func() {
+		for _, table := range []string{"tenant_member", "tenant_role_permission"} {
+			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE tenant_id IN (SELECT id FROM tenant WHERE name LIKE 'p5-operations-%')")
+		}
+		testdb.Exec(t, db, "DELETE FROM authorizer WHERE appid IN ('p5ops-visible','p5ops-other')")
+		testdb.Exec(t, db, "DELETE FROM tenant WHERE name LIKE 'p5-operations-%'")
+		testdb.Exec(t, db, "DELETE FROM account WHERE phone=?", phone)
+		testdb.Exec(t, db, "DELETE FROM operation_log WHERE actor_type=1 AND actor_id=? AND actor_name=?", admin.ID, admin.Username)
+		testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", admin.ID)
+	})
+	sessions := usersession.NewStore(mc)
+	as := adminsession.NewStore(cache.NewLocal(), "test:p5:op:", time.Minute)
+	id, err := as.CreateAdmin(ctx, admin.ID, admin.SessionVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: adminsession.CookieAdmin, Value: id}
+	r := gin.New()
+	adminapi.New(adminapi.Deps{Users: users, AdminSession: as, Registry: &fakeRegistry{initialized: true}, Logger: slog.Default(),
+		Accounts: accounts, Tenants: tenants, Settings: settings, Profiles: profiles, UserSessions: sessions, Oplog: oplog.NewRepository(db, ids)}).Register(r.Group("/api/admin/v1"))
+	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Sessions: sessions, Cache: mc}).Register(r.Group("/api/v1"))
+	check := func(cookie *http.Cookie, method, path, body string, want int) json.RawMessage {
+		t.Helper()
+		w := doWithCookie(r, method, path, body, cookie)
+		e := decode(t, w)
+		if w.Code != 200 || (want < 1000 && e.Code != want) || (want >= 1000 && e.SubCode != want) {
+			t.Fatalf("%s %s => %s, want %d", method, path, w.Body, want)
+		}
+		return e.Data
+	}
+	call := func(method, path, body string, want int) json.RawMessage {
+		t.Helper()
+		return check(cookie, method, "/api/admin/v1"+path, body, want)
+	}
+	// 额度为零也允许平台代建；无效设置不改变当前值。
+	call("PUT", "/platform/settings", `{"tenant_quota_default":0,"sms_daily_limit":0}`, 200)
+	settingsData := decodeMap(t, call("GET", "/platform/settings", "", 200))
+	if settingsData["sms_daily_limit"] != float64(0) || settingsData["tenant_quota_default"] != float64(0) {
+		t.Fatal(settingsData)
+	}
+	for _, bad := range []string{`{}`, `{"sms_daily_limit":1}`, `{"sms_daily_limit":null,"tenant_quota_default":0}`, `{"sms_daily_limit":1000001,"tenant_quota_default":0}`, `{"sms_daily_limit":1,"tenant_quota_default":-1}`} {
+		call("PUT", "/platform/settings", bad, 400)
+	}
+	call("POST", "/tenants", `{"name":" ","owner_phone":"19958000001"}`, 400)
+	if _, err := accounts.GetByPhone(ctx, phone); !errors.Is(err, account.ErrNotFound) {
+		t.Fatalf("invalid name created account: %v", err)
+	}
+	call("POST", "/tenants", `{"name":"p5-operations-a","owner_phone":"invalid"}`, 400)
+	create := func(suffix string) string {
+		t.Helper()
+		raw := call("POST", "/tenants", fmt.Sprintf(`{"name":%q,"owner_phone":%q}`, "p5-operations-"+suffix, phone), 201)
+		item := decodeMap(t, raw)
+		tid, ok := item["tenant_id"].(string)
+		if !ok || tid == "" || item["owner_account_id"] == nil || item["creator_account_id"] != nil {
+			t.Fatal(item)
+		}
+		return tid
+	}
+	tid, other := create("first"), create("second")
+	owner, err := accounts.GetByPhone(ctx, phone)
+	if err != nil || owner.HasPassword() {
+		t.Fatalf("owner %v err=%v", owner, err)
+	}
+	var creators int
+	if err := db.QueryRow("SELECT COUNT(*) FROM tenant WHERE creator_account_id=?", owner.ID).Scan(&creators); err != nil || creators != 0 {
+		t.Fatalf("creators=%d err=%v", creators, err)
+	}
+	for appID, ownerTenant := range map[string]string{"p5ops-visible": tid, "p5ops-other": other} {
+		if err := profiles.SetAuthStatus(ctx, appID, 1, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		testdb.Exec(t, db, "UPDATE authorizer SET tenant_id=? WHERE appid=?", ownerTenant, appID)
+	}
+	list := decodeMap(t, call("GET", "/tenants?q="+phone+"&limit=1&offset=1", "", 200))
+	if list["total"] != float64(2) || len(list["items"].([]any)) != 1 {
+		t.Fatal(list)
+	}
+	path := "/tenants/" + tid
+	call("PATCH", path, `{"status":2}`, 400)
+	call("PATCH", path, `{"status":0}`, 200)
+	list = decodeMap(t, call("GET", "/tenants?q=operations-first&status=0", "", 200))
+	if list["total"] != float64(1) || !strings.Contains(fmt.Sprint(list["items"]), phone) {
+		t.Fatal(list)
+	}
+	call("GET", "/tenants?status=2", "", 400)
+	raw := call("GET", path, "", 200)
+	detail := decodeMap(t, raw)
+	roles := detail["role_permissions"].(map[string]any)
+	if len(detail["members"].([]any)) != 1 || !strings.Contains(string(raw), "p5ops-visible") || strings.Contains(string(raw), "p5ops-other") || len(roles["admin"].([]any)) != len(tenantperm.Defaults(tenantperm.RoleAdmin)) || len(roles["user"].([]any)) != len(tenantperm.Defaults(tenantperm.RoleUser)) {
+		t.Fatal(detail)
+	}
+	hash, err := adminuser.HashPassword("operations-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.UpdatePassword(ctx, owner.ID, hash); err != nil {
+		t.Fatal(err)
+	}
+	loginBody := fmt.Sprintf(`{"phone":%q,"password":"operations-password"}`, phone)
+	login := func() *http.Cookie {
+		t.Helper()
+		w := do(r, "POST", "/api/v1/auth/login/password", loginBody)
+		if decode(t, w).Code != 200 {
+			t.Fatal(w.Body)
+		}
+		cookie := findCookie(t, w, usersession.CookieName)
+		t.Cleanup(func() {
+			if err := sessions.Destroy(ctx, cookie.Value); err != nil {
+				t.Error(err)
+			}
+		})
+		return cookie
+	}
+	// 租户停用只关掉该租户的接口；账号会话与运营代操作仍然可用。
+	old := login()
+	check(old, "GET", "/api/v1"+path, "", 40302)
+	check(old, "GET", "/api/v1/tenants", "", 200)
+	call("PATCH", path, `{"status":1}`, 200)
+	check(old, "GET", "/api/v1"+path, "", 200)
+	list = decodeMap(t, call("GET", "/accounts?phone=1995800000&limit=1", "", 200))
+	if list["total"] != float64(1) || strings.Contains(fmt.Sprint(list), "hash") {
+		t.Fatal(list)
+	}
+	call("GET", "/accounts?phone=%25", "", 400)
+	ap := "/accounts/" + strconv.FormatInt(owner.ID, 10)
+	call("PATCH", "/accounts/9223372036854775807", `{"status":0}`, 40401)
+	call("PATCH", "/accounts/9223372036854775807", `{"tenant_quota":null}`, 40401)
+	for _, bad := range []string{`{}`, `{"status":2}`, `{"status":null}`, `{"status":0,"tenant_quota":null}`, `{"tenant_quota":1001}`, `{"tenant_quota":-1}`, `{"tenant_quota":1,"extra":1}`} {
+		call("PATCH", ap, bad, 400)
+	}
+	// 模拟 Redis 清理失败：恢复后拒绝旧会话，延迟清理只清空旧版索引。
+	oldForCleanup := login()
+	call("PATCH", ap, `{"tenant_quota":0}`, 200)
+	call("PATCH", ap, `{"status":0}`, 200)
+	index := mc.failedIndex
+	if index == "" {
+		t.Fatal("disable omitted Redis cleanup")
+	}
+	disabled, err := accounts.GetByID(ctx, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.TenantQuota == nil || *disabled.TenantQuota != 0 {
+		t.Fatal("status modified quota")
+	}
+	assertSub(t, decode(t, do(r, "POST", "/api/v1/auth/login/password", loginBody)), 40303)
+	call("PATCH", ap, `{"status":1}`, 200)
+	check(old, "GET", "/api/v1/auth/me", "", 40101)
+	fresh := login()
+	if err := mc.Cache.DelIndex(ctx, index); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := mc.Get(ctx, "wxcp:usess:"+oldForCleanup.Value); err != nil || ok {
+		t.Fatalf("old index cleanup: found=%v err=%v", ok, err)
+	}
+	check(fresh, "GET", "/api/v1/auth/me", "", 200)
+	call("PATCH", ap, `{"status":1}`, 200)
+	check(fresh, "GET", "/api/v1/auth/me", "", 200)
+	call("PATCH", ap, `{"tenant_quota":null}`, 200)
+	active, err := accounts.GetByID(ctx, owner.ID)
+	if err != nil || active.TenantQuota != nil || active.Status != account.StatusActive {
+		t.Fatalf("account quota clear err=%v", err)
+	}
+	// 密码验证通过后、Cookie 下发前发生停用和恢复。
+	mc.afterIssue = func() {
+		call("PATCH", ap, `{"status":0}`, 200)
+		call("PATCH", ap, `{"status":1}`, 200)
+	}
+	w := do(r, "POST", "/api/v1/auth/login/password", loginBody)
+	assertSub(t, decode(t, w), 40102)
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatal("issued old session during concurrent status transition")
+	}
+	mc.afterIssue = nil
+	var auditDetails string
+	if err := db.QueryRow("SELECT detail FROM operation_log WHERE actor_type=1 AND actor_id=? AND actor_name=? AND action='platform.tenant.create' AND tenant_id=? AND result=1", admin.ID, admin.Username, tid).Scan(&auditDetails); err != nil || strings.Contains(auditDetails, phone) || !strings.Contains(auditDetails, account.MaskPhone(phone)) {
+		t.Fatalf("audit=%s err=%v", auditDetails, err)
+	}
+	testdb.Exec(t, db, "UPDATE tenant SET status=2 WHERE id=?", tid)
+	call("PATCH", path, `{"status":1}`, 40401)
+	call("GET", path, "", 40401)
+	list = decodeMap(t, call("GET", "/tenants?q=operations-first", "", 200))
+	if list["total"] != float64(0) {
+		t.Fatal(list)
+	}
+}

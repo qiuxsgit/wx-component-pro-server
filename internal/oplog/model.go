@@ -13,17 +13,21 @@ const (
 
 // 没有对应权限点的操作使用固定动作名。
 const (
-	ActionPlatformAdminCreate   = "platform.admin.create"
-	ActionPlatformAdminUpdate   = "platform.admin.update"
-	ActionAccountPassword       = "account.password"
-	ActionTenantCreate          = "tenant.create"
-	ActionTenantTransfer        = "tenant.transfer"
-	ActionTenantDelete          = "tenant.delete"
-	ActionTenantLeave           = "tenant.leave"
-	ActionMemberRoleUpdate      = "member.role.update"
-	ActionInvitationAccept      = "invitation.accept"
-	ActionInvitationDecline     = "invitation.decline"
-	ActionRolePermissionsUpdate = "role.permissions.update"
+	ActionPlatformTenantCreate   = "platform.tenant.create"
+	ActionPlatformTenantStatus   = "platform.tenant.status"
+	ActionPlatformAccountUpdate  = "platform.account.update"
+	ActionPlatformSettingsUpdate = "platform.settings.update"
+	ActionPlatformAdminCreate    = "platform.admin.create"
+	ActionPlatformAdminUpdate    = "platform.admin.update"
+	ActionAccountPassword        = "account.password"
+	ActionTenantCreate           = "tenant.create"
+	ActionTenantTransfer         = "tenant.transfer"
+	ActionTenantDelete           = "tenant.delete"
+	ActionTenantLeave            = "tenant.leave"
+	ActionMemberRoleUpdate       = "member.role.update"
+	ActionInvitationAccept       = "invitation.accept"
+	ActionInvitationDecline      = "invitation.decline"
+	ActionRolePermissionsUpdate  = "role.permissions.update"
 )
 
 // Actor 保存操作人快照。Name 为平台用户名或已脱敏的租户侧手机号。

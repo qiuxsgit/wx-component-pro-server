@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -39,37 +40,54 @@ func NewStore(mc cache.Cache) *Store {
 }
 
 // Create 为账号创建会话，返回随机会话 ID。
-func (s *Store) Create(ctx context.Context, accountID int64, passwordHash string) (string, error) {
+func (s *Store) Create(ctx context.Context, accountID, version int64, passwordHash string) (string, error) {
 	var nonce [idBytes]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", fmt.Errorf("usersession.Create 取随机 ID: %w", err)
 	}
 	randomID := hex.EncodeToString(nonce[:])
 	id := randomID + credentialTag(randomID, passwordHash)
-	subject := strconv.FormatInt(accountID, 10)
+	subject := sessionSubject(accountID, version)
 	if err := s.mc.SetIndexed(ctx, keyPrefix+id, indexPrefix+subject, subject, TTL); err != nil {
 		return "", fmt.Errorf("usersession.Create: %w", err)
 	}
 	return id, nil
 }
 
-// Resolve 返回会话对应的账号 ID，同时续期。
-func (s *Store) Resolve(ctx context.Context, id string) (int64, error) {
+// sessionSubject 同时是缓存值和索引后缀。第 0 版保留存量会话的纯数字格式。
+func sessionSubject(accountID, version int64) string {
+	id := strconv.FormatInt(accountID, 10)
+	if version == 0 {
+		return id
+	}
+	return id + ":" + strconv.FormatInt(version, 10)
+}
+
+// Resolve 返回账号 ID 和签发时的会话版本，同时续期。
+func (s *Store) Resolve(ctx context.Context, id string) (int64, int64, error) {
 	if !validID(id) {
-		return 0, ErrNoSession
+		return 0, 0, ErrNoSession
 	}
 	subject, ok, err := s.mc.GetIndexed(ctx, keyPrefix+id, indexPrefix, TTL)
 	if err != nil {
-		return 0, fmt.Errorf("usersession.Resolve: %w", err)
+		return 0, 0, fmt.Errorf("usersession.Resolve: %w", err)
 	}
 	if !ok {
-		return 0, ErrNoSession
+		return 0, 0, ErrNoSession
 	}
-	accountID, err := strconv.ParseInt(subject, 10, 64)
+	rawID, rawVersion, versioned := strings.Cut(subject, ":")
+	accountID, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("usersession.Resolve 解析账号 ID: %w", err)
+		return 0, 0, fmt.Errorf("usersession.Resolve 解析账号 ID: %w", err)
 	}
-	return accountID, nil
+	var version int64
+	if versioned {
+		version, err = strconv.ParseInt(rawVersion, 10, 64)
+		if err != nil {
+			return 0, 0, fmt.Errorf("usersession.Resolve 解析会话版本: %w", err)
+		}
+	}
+	return accountID, version, nil
 }
 
 // Destroy 立即销毁单个会话。
@@ -83,10 +101,10 @@ func (s *Store) Destroy(ctx context.Context, id string) error {
 	return nil
 }
 
-// DestroyAll 立即销毁账号的所有会话。
-func (s *Store) DestroyAll(ctx context.Context, accountID int64) error {
-	if err := s.mc.DelIndex(ctx, indexPrefix+strconv.FormatInt(accountID, 10)); err != nil {
-		return fmt.Errorf("usersession.DestroyAll: %w", err)
+// DestroyVersion 只清理指定版本的会话，避免延迟清理影响恢复后签发的新会话。
+func (s *Store) DestroyVersion(ctx context.Context, accountID, version int64) error {
+	if err := s.mc.DelIndex(ctx, indexPrefix+sessionSubject(accountID, version)); err != nil {
+		return fmt.Errorf("usersession.DestroyVersion: %w", err)
 	}
 	return nil
 }

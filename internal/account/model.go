@@ -29,12 +29,13 @@ type Account struct {
 	Phone        string
 	PasswordHash string
 	// TenantQuota 为 nil 时用 platform_setting 的全局值。
-	TenantQuota *int
-	Status      Status
-	LastLoginAt *time.Time
-	LastLoginIP string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	TenantQuota    *int
+	SessionVersion int64
+	Status         Status
+	LastLoginAt    *time.Time
+	LastLoginIP    string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // HasPassword 报告账号是否设过密码。没设过的账号只能用短信验证码登录。

@@ -42,7 +42,7 @@ func TestMemberManagementThroughAPI(t *testing.T) {
 			testdb.Exec(t, db, "DELETE FROM operation_log WHERE actor_type=2 AND actor_id=?", u.ID)
 			testdb.Exec(t, db, "DELETE FROM account WHERE id=?", u.ID)
 		})
-		sid, err := sessions.Create(ctx, u.ID, "")
+		sid, err := sessions.Create(ctx, u.ID, u.SessionVersion, "")
 		if err != nil {
 			t.Fatal(err)
 		}

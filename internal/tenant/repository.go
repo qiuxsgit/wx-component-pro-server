@@ -182,13 +182,12 @@ func (r *Repository) UpdateName(ctx context.Context, id int64, name string) erro
 	return nil
 }
 
-// SetStatus 改未注销租户的状态。注销时清理成员等数据由 P3 的注销流程负责。
-func (r *Repository) SetStatus(ctx context.Context, id int64, s Status) error {
-	if _, err := r.db.ExecContext(ctx, `UPDATE tenant SET status = ?, updated_at = ? WHERE id = ? AND status <> ?`,
-		s, time.Now(), id, StatusDeleted); err != nil {
-		return fmt.Errorf("tenant.Repository.SetStatus: %w", err)
-	}
-	return nil
+// SetStatus 锁住未注销的租户，避免并发注销后仍向运营端报告更新成功。
+func (r *Repository) SetStatus(ctx context.Context, id int64, status Status) error {
+	return r.withLockedTenant(ctx, id, func(tx *sql.Tx, tn *Tenant) error {
+		_, err := tx.ExecContext(ctx, "UPDATE tenant SET status = ?, updated_at = ? WHERE id = ?", status, time.Now(), tn.ID)
+		return err
+	})
 }
 
 // GetMember 取成员；不是成员返回 ErrNotMember。不检查租户状态，那是判定链的事。

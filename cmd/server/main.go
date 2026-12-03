@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
@@ -23,10 +24,13 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/version"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
@@ -119,6 +123,11 @@ func run() error {
 	})
 
 	adminAPI := adminapi.New(adminapi.Deps{
+		Accounts:     account.NewRepository(db, ids),
+		Tenants:      tenant.NewRepository(db, ids),
+		Settings:     platformsetting.NewRepository(db),
+		Profiles:     registry.AuthorizerRepo(),
+		UserSessions: usersession.NewStore(mc),
 		Setup:        setupSvc,
 		Users:        adminuser.NewRepository(db, ids),
 		Registry:     adminapi.FromRegistry(registry),

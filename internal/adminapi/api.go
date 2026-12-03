@@ -14,14 +14,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
 // SetupService 是 adminapi 需要的初始化能力，用接口而非具体类型以便单测注入 fake。
@@ -48,9 +53,14 @@ type Pinger interface {
 
 // Deps 是 adminapi 的依赖，由 main 构造后注入。
 type Deps struct {
-	Setup    SetupService
-	Users    UserStore
-	Registry Registry
+	Accounts     *account.Repository
+	Tenants      *tenant.Repository
+	Profiles     *authorizer.Repository
+	Settings     *platformsetting.Repository
+	UserSessions *usersession.Store
+	Setup        SetupService
+	Users        UserStore
+	Registry     Registry
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
 	// 两者刻意分开：前缀与 TTL 都不同，混用会让 setup 的 15 分钟窗口变成 7 天。
@@ -133,6 +143,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	// 实现分别在 authorizers.go / platform.go / templates.go / tokens.go /
 	// dispatch.go / mp.go。
 	a.registerAdminUsers(auth)
+	a.registerTenantOperations(auth)
 	a.registerAuthorizers(auth)
 	a.registerPlatform(auth)
 	a.registerPlatformOps(auth)

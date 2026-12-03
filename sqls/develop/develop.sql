@@ -207,3 +207,6 @@ ALTER TABLE authorizer_endpoint
 
 -- 管理员密码或状态变更后，使旧版本会话永久失效。
 ALTER TABLE admin_user ADD COLUMN session_version BIGINT NOT NULL DEFAULT 0 AFTER status;
+
+-- 账号状态变化时使旧租户会话失效，存量会话对应第 0 版。
+ALTER TABLE account ADD COLUMN session_version BIGINT NOT NULL DEFAULT 0 AFTER status;

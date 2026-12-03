@@ -95,7 +95,7 @@ func TestUpdates(t *testing.T) {
 	if err := repo.UpdatePassword(ctx, a.ID, "$2a$12$hash"); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SetStatus(ctx, a.ID, account.StatusDisabled); err != nil {
+	if _, err := repo.SetStatus(ctx, a.ID, account.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SetTenantQuota(ctx, a.ID, &quota); err != nil {
