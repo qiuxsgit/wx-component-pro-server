@@ -1,6 +1,7 @@
 package httpx_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -48,7 +49,19 @@ func TestStandardEnvelopeAlwaysHTTP200(t *testing.T) {
 		{
 			name:     "ErrorL",
 			handler:  func(c *gin.Context) { httpx.ErrorL(c, http.StatusBadRequest, "参数错误") },
-			wantBody: `{"code":400,"message":"参数错误","requestId":""}`,
+			wantBody: `{"code":400,"subCode":40000,"message":"参数错误","requestId":""}`,
+		},
+		{
+			name:     "ErrorS",
+			handler:  func(c *gin.Context) { httpx.ErrorS(c, httpx.SubTenantDisabled, "租户已停用") },
+			wantBody: `{"code":403,"subCode":40302,"message":"租户已停用","requestId":""}`,
+		},
+		{
+			name: "Fail",
+			handler: func(c *gin.Context) {
+				httpx.Fail(c, http.StatusInternalServerError, "操作失败", errors.New("连不上库"))
+			},
+			wantBody: `{"code":500,"subCode":50000,"message":"操作失败","requestId":""}`,
 		},
 	}
 	for _, tc := range cases {

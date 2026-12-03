@@ -18,6 +18,7 @@ type successEnvelope struct {
 
 type errorEnvelope struct {
 	Code      int    `json:"code"`
+	SubCode   int    `json:"subCode"`
 	Message   string `json:"message"`
 	RequestID string `json:"requestId"`
 }
@@ -38,25 +39,36 @@ func NoData(c *gin.Context) {
 }
 
 // ErrorL 写客户端错误（400/401/404/429）。HTTP 状态仍为 200。
+// subCode 自动填 code*100（通用码）；需要具体原因时改用 ErrorS。
 func ErrorL(c *gin.Context, code int, message string) {
-	c.JSON(http.StatusOK, errorEnvelope{
-		Code:      code,
-		Message:   message,
-		RequestID: RequestID(c),
-	})
+	writeError(c, code, code*100, message)
+}
+
+// ErrorS 写带具体子码的错误。code 由 subCode/100 推出，调用方只传一个数，
+// 写不出前后不一致的一对。子码常量见 subcode.go。
+func ErrorS(c *gin.Context, subCode int, message string) {
+	writeError(c, subCode/100, subCode, message)
 }
 
 // Fail 写服务端意外失败（500）。必须传入真实 err —— 由本函数记录
 // 含 request_id 的 slog.Error 后再写信封。禁止对 500 直接用 ErrorL 而丢掉 err。
 func Fail(c *gin.Context, code int, message string, err error) {
-	rid := RequestID(c)
 	slog.Error("request failed",
-		"request_id", rid,
+		"request_id", RequestID(c),
 		"path", c.Request.URL.Path,
 		"code", code,
 		"err", err,
 	)
-	c.JSON(http.StatusOK, errorEnvelope{Code: code, Message: message, RequestID: rid})
+	writeError(c, code, code*100, message)
+}
+
+func writeError(c *gin.Context, code, subCode int, message string) {
+	c.JSON(http.StatusOK, errorEnvelope{
+		Code:      code,
+		SubCode:   subCode,
+		Message:   message,
+		RequestID: RequestID(c),
+	})
 }
 
 // RequestID 取出本次请求的追踪 ID，未注入时返回空串。
