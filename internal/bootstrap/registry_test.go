@@ -210,7 +210,7 @@ func TestAssembleExecutesWhileComponentsInFlight(t *testing.T) {
 	}
 
 	select {
-	case <-componentsErr:
+	case <-componentsErr: //nolint:errcheck // 这里只验证 Components() 能收尾，返回值由别的用例断言
 	case <-time.After(5 * time.Second):
 		t.Fatal("Components() 没有在 5s 内收尾")
 	}
