@@ -4,14 +4,20 @@ package callback_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
@@ -46,7 +52,8 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 	var hits atomic.Int32
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
 	defer old.Close()
-	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); w.WriteHeader(200) }))
+	const privateDiagnostic = "tenant-b-private-diagnostic"
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); http.Error(w, privateDiagnostic, 503) }))
 	defer next.Close()
 	if _, err := ep.SaveAllowPrivate(ctx, app, old.URL, true); err != nil {
 		t.Fatal(err)
@@ -120,7 +127,89 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 	if err != nil || latest.ProcessStatus != callback.StatusSkipped || *latest.TenantID != first {
 		t.Fatalf("reclaim %+v %v", latest, err)
 	}
-	if err := p.ReplayEvent(ctx, e, nil); err != nil || hits.Load() != 1 {
-		t.Fatalf("platform replay %v, hits=%d", err, hits.Load())
-	}
+	t.Run("platform replay diagnostic", func(t *testing.T) {
+		reg := callbackRegistry{repo: repo, pipeline: p}
+		sessions := adminsession.NewStore(cache.NewLocal(), "test:session:", adminsession.TTLAdmin)
+		sid, err := sessions.Create(ctx, "operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := adminapi.New(adminapi.Deps{Registry: reg, AdminSession: sessions, Logger: slog.Default()})
+		r := gin.New()
+		api.Register(r.Group("/admin"))
+		h := api.TenantAuthorizers()
+		r.GET("/tenant/events", func(c *gin.Context) { h.CallbackEvents(c, callback.TenantScope{TenantID: first}) })
+		r.GET("/tenant/events/:id", func(c *gin.Context) { h.CallbackDetail(c, callback.TenantScope{TenantID: first}) })
+		request := func(method, path string, code int) string {
+			t.Helper()
+			req := httptest.NewRequest(method, path, nil)
+			req.AddCookie(&http.Cookie{Name: adminsession.CookieAdmin, Value: sid})
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			var got struct{ Code int }
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Code != code {
+				t.Fatalf("%s %s: %s", method, path, w.Body.String())
+			}
+			return w.Body.String()
+		}
+		suffix := fmt.Sprintf("/%d", id)
+		if !strings.Contains(request("GET", "/tenant/events"+suffix, 200), `"process_error":"已跳过处理"`) {
+			t.Fatal("missing tenant skip summary")
+		}
+		platform := "/admin/platform/callback-events"
+		request("POST", platform+suffix+"/replay", 409)
+		if hits.Load() != 1 {
+			t.Fatalf("platform replay delivered %d times", hits.Load())
+		}
+		for _, path := range []string{platform + "?authorizer_appid=" + app, platform + suffix} {
+			if !strings.Contains(request("GET", path, 200), privateDiagnostic) {
+				t.Errorf("%s lost platform diagnostic", path)
+			}
+		}
+		for _, path := range []string{"/tenant/events", "/tenant/events" + suffix} {
+			body := request("GET", path, 200)
+			if strings.Contains(body, privateDiagnostic) || !strings.Contains(body, `"process_error":"处理失败"`) {
+				t.Errorf("%s exposes platform replay diagnostic", path)
+			}
+		}
+	})
+	t.Run("component namespace remains platform only", func(t *testing.T) {
+		handler := &countingHandler{}
+		p.Register(callback.InfoTypeComponentVerifyTicket, handler)
+		in := authorizerIncoming(t, crypto, testAppID, ticketXML)
+		in.AuthorizerAppID = app
+		res, err := p.Process(ctx, in)
+		if err != nil || res.Retriable || handler.calls != 1 {
+			t.Fatalf("component handler calls=%d result=%v err=%v", handler.calls, res, err)
+		}
+		var eventID int64
+		if err := db.QueryRow("SELECT id FROM callback_event WHERE authorizer_appid=? AND info_type=?", app, callback.InfoTypeComponentVerifyTicket).Scan(&eventID); err != nil {
+			t.Fatal(err)
+		}
+		f := scope(second, nil)
+		f.InfoType = callback.InfoTypeComponentVerifyTicket
+		rows, err := repo.List(ctx, f)
+		if err != nil || len(rows) != 0 {
+			t.Errorf("tenant got %d component events, err=%v", len(rows), err)
+		}
+		if _, err := repo.GetFiltered(ctx, eventID, f); !errors.Is(err, callback.ErrEventNotFound) {
+			t.Errorf("tenant component detail err=%v", err)
+		}
+		global, err := repo.GetByID(ctx, eventID)
+		if err != nil || global.TenantID != nil || global.ProcessStatus != callback.StatusSucceeded {
+			t.Errorf("invalid component snapshot or status, err=%v", err)
+		}
+	})
+}
+
+type callbackRegistry struct {
+	adminapi.Registry
+	repo     *callback.Repository
+	pipeline *callback.Pipeline
+}
+
+func (r callbackRegistry) Ready(context.Context) error          { return nil }
+func (r callbackRegistry) CallbackRepo() adminapi.CallbackStore { return r.repo }
+func (r callbackRegistry) Replayer(context.Context) (adminapi.Replayer, error) {
+	return r.pipeline, nil
 }

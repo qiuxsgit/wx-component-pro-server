@@ -711,3 +711,22 @@ func TestTenantSnapshotAtIngress(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizerPathRejectsWrongNamespaceOrEmbeddedApp(t *testing.T) {
+	for _, xml := range []string{
+		strings.ReplaceAll(ticketXML, "component_verify_ticket", "unknown_component_type"),
+		strings.ReplaceAll(textMsgXML, "</xml>", "<AuthorizerAppid>wxanother</AuthorizerAppid></xml>"),
+	} {
+		repo := &recordingRepo{}
+		_, c := newPipeline(t, repo)
+		lookups := 0
+		p := callback.NewPipeline(callback.PipelineDeps{Crypto: c, Repo: repo, MC: cache.NewLocal(), Logger: slog.Default(),
+			TenantOf: func(context.Context, string) (*int64, error) { lookups++; id := int64(1); return &id, nil }})
+		fb := &replyingFallback{}
+		p.SetAuthorizerFallback(fb)
+		res, err := p.Process(t.Context(), authorizerIncoming(t, c, testAppID, xml))
+		if err != nil || res.Retriable || len(repo.events) != 1 || repo.events[0].TenantID != nil || fb.calls != 0 || lookups != 0 || repo.markedStatus != callback.StatusSkipped {
+			t.Errorf("lookups=%d forwards=%d status=%d err=%v", lookups, fb.calls, repo.markedStatus, err)
+		}
+	}
+}

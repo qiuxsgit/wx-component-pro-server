@@ -148,7 +148,7 @@ func (a *API) callbackEvents(c *gin.Context, scope *callback.TenantScope) {
 			"info_type":        e.InfoType,
 			"msg_type":         e.MsgType,
 			"process_status":   e.ProcessStatus,
-			"process_error":    e.ProcessError,
+			"process_error":    callbackProcessError(e, scope),
 			"received_at":      e.ReceivedAt,
 		})
 	}
@@ -163,6 +163,22 @@ func idParam(c *gin.Context) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// A platform replay may have used another tenant's current endpoint. Its
+// diagnostic can contain that endpoint's URL or response body.
+func callbackProcessError(e *callback.Event, scope *callback.TenantScope) string {
+	if scope == nil {
+		return e.ProcessError
+	}
+	switch e.ProcessStatus {
+	case callback.StatusFailed:
+		return "处理失败"
+	case callback.StatusSkipped:
+		return "已跳过处理"
+	default:
+		return ""
+	}
 }
 
 func callbackNotFound(c *gin.Context, scope *callback.TenantScope) {
@@ -201,7 +217,7 @@ func (a *API) callbackDetail(c *gin.Context, scope *callback.TenantScope) {
 		"idempotency_key":  e.IdempotencyKey,
 		"payload":          string(e.Payload),
 		"process_status":   e.ProcessStatus,
-		"process_error":    e.ProcessError,
+		"process_error":    callbackProcessError(e, scope),
 		"received_at":      e.ReceivedAt,
 	})
 }
@@ -271,7 +287,11 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 			ctx, e.ID, callback.StatusFailed, err.Error()); markErr != nil {
 			a.d.Logger.Error("adminapi: 标记重放失败状态出错", "err", markErr)
 		}
-		httpx.ErrorS(c, httpx.SubReplayUnavailable, "重放失败，详情见流水的处理错误")
+		message := "重放失败，详情见流水的处理错误"
+		if scope != nil {
+			message = "重放失败，请联系平台排查"
+		}
+		httpx.ErrorS(c, httpx.SubReplayUnavailable, message)
 		return
 	}
 

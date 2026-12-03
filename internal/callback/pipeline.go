@@ -255,7 +255,10 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		ReceivedAt:      time.Now(),
 	}
 
-	if in.Source == SourceAuthorizer && p.tenantOf != nil {
+	// The callback signature authenticates the message, not the HTTP path. A
+	// component event or conflicting embedded appid cannot be attributed to this tenant.
+	authorizerMessage := in.Source == SourceAuthorizer && in.AuthorizerAppID != "" && m.InfoType == "" && m.AuthorizerAppid == in.AuthorizerAppID
+	if authorizerMessage && p.tenantOf != nil {
 		id, err := p.tenantOf(ctx, in.AuthorizerAppID)
 		if err != nil {
 			p.logger.Warn("callback: 获取租户快照失败", "appid", in.AuthorizerAppID, "err", err)
@@ -301,6 +304,13 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	route := m.routingKey()
 	h, ok := p.handlers[route]
 	if !ok {
+		if !authorizerMessage || p.authorizerFallback == nil {
+			p.logger.Warn("callback: 未注册的回调类型，已落库未处理",
+				"routing_key", route, "info_type", m.InfoType, "msg_type", m.MsgType, "event", m.Event)
+			p.markSkipped(ctx, d.EventID, "未注册的回调类型: "+route)
+			return Result{}, nil
+		}
+
 		return p.fallback(ctx, in, m, d, route)
 	}
 
@@ -326,12 +336,6 @@ func attemptOf(mode InsertMode) Attempt {
 func (p *Pipeline) fallback(
 	ctx context.Context, in Incoming, m *Message, d Delivery, route string,
 ) (Result, error) {
-	if in.Source != SourceAuthorizer || p.authorizerFallback == nil {
-		p.logger.Warn("callback: 未注册的回调类型，已落库未处理",
-			"routing_key", route, "info_type", m.InfoType, "msg_type", m.MsgType, "event", m.Event)
-		p.markSkipped(ctx, d.EventID, "未注册的回调类型: "+route)
-		return Result{}, nil
-	}
 
 	replyXML, err := p.authorizerFallback.HandleWithReply(ctx, m, d)
 	if err != nil {
