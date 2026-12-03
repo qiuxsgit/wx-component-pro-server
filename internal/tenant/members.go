@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
@@ -85,7 +86,7 @@ func (r *Repository) Delete(ctx context.Context, tenantID, ownerID int64) error 
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE tenant SET status = ?, updated_at = NOW(6) WHERE id = ?`, StatusDeleted, tenantID)
+		_, err := tx.ExecContext(ctx, `UPDATE tenant SET status = ?, updated_at = ? WHERE id = ?`, StatusDeleted, time.Now(), tenantID)
 		return err
 	})
 }
@@ -110,11 +111,12 @@ func (r *Repository) TransferOwner(ctx context.Context, tenantID, ownerID, targe
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tenant_member SET role = CASE account_id WHEN ? THEN ? ELSE ? END, updated_at = NOW(6)
-			WHERE tenant_id = ? AND account_id IN (?, ?)`, targetID, tenantperm.RoleOwner, tenantperm.RoleAdmin, tenantID, ownerID, targetID); err != nil {
+		now := time.Now()
+		if _, err := tx.ExecContext(ctx, `UPDATE tenant_member SET role = CASE account_id WHEN ? THEN ? ELSE ? END, updated_at = ?
+			WHERE tenant_id = ? AND account_id IN (?, ?)`, targetID, tenantperm.RoleOwner, tenantperm.RoleAdmin, now, tenantID, ownerID, targetID); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE tenant SET owner_account_id = ?, updated_at = NOW(6) WHERE id = ?`, targetID, tenantID)
+		_, err = tx.ExecContext(ctx, `UPDATE tenant SET owner_account_id = ?, updated_at = ? WHERE id = ?`, targetID, now, tenantID)
 		return err
 	})
 }
@@ -139,7 +141,7 @@ func (r *Repository) SetMemberRole(ctx context.Context, tenantID, ownerID, targe
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE tenant_member SET role = ?, updated_at = NOW(6) WHERE tenant_id = ? AND account_id = ?`, role, tenantID, targetID)
+		_, err = tx.ExecContext(ctx, `UPDATE tenant_member SET role = ?, updated_at = ? WHERE tenant_id = ? AND account_id = ?`, role, time.Now(), tenantID, targetID)
 		return err
 	})
 }

@@ -99,8 +99,9 @@ func pendingInvitation(ctx context.Context, tx *sql.Tx, tenantID, invitationID i
 	return i, nil
 }
 
-func setInvitationStatus(ctx context.Context, tx *sql.Tx, id int64, status InvitationStatus) error {
-	_, err := tx.ExecContext(ctx, `UPDATE tenant_invitation SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now(), id)
+func setInvitationStatus(ctx context.Context, tx *sql.Tx, invitation *Invitation, status InvitationStatus, now time.Time) error {
+	invitation.Status, invitation.UpdatedAt = status, now
+	_, err := tx.ExecContext(ctx, `UPDATE tenant_invitation SET status = ?, updated_at = ? WHERE id = ?`, status, now, invitation.ID)
 	return err
 }
 
@@ -113,46 +114,52 @@ func (r *Repository) RevokeInvitation(ctx context.Context, tenantID, actorID, in
 		if err := requireMemberManager(ctx, tx, tn, actorID, i.Role); err != nil {
 			return err
 		}
-		return setInvitationStatus(ctx, tx, i.ID, InvitationRevoked)
+		return setInvitationStatus(ctx, tx, i, InvitationRevoked, time.Now())
 	})
 }
 
-func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accountID int64, phone string, accept bool) error {
+func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accountID int64, phone string, accept bool) (*Invitation, error) {
 	// 先用已登录账号的手机号定位租户，再按统一顺序锁租户并检查邀请状态。
 	var tenantID int64
 	err := r.db.QueryRowContext(ctx, `SELECT i.tenant_id FROM tenant_invitation i JOIN account a ON a.phone = i.phone
 		WHERE i.id = ? AND a.id = ? AND i.phone = ?`, invitationID, accountID, phone).Scan(&tenantID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("tenant 定位邀请: %w", err)
+		return nil, fmt.Errorf("tenant 定位邀请: %w", err)
 	}
 	var memberID int64
 	if accept {
 		memberID, err = r.ids.Next(ctx, "tenant_member")
 		if err != nil {
-			return fmt.Errorf("tenant 成员取号: %w", err)
+			return nil, fmt.Errorf("tenant 成员取号: %w", err)
 		}
 	}
-	return r.withLockedTenant(ctx, tenantID, func(tx *sql.Tx, _ *Tenant) error {
-		inv, err := pendingInvitation(ctx, tx, tenantID, invitationID)
+	var inv *Invitation
+	err = r.withLockedTenant(ctx, tenantID, func(tx *sql.Tx, _ *Tenant) error {
+		var err error
+		inv, err = pendingInvitation(ctx, tx, tenantID, invitationID)
 		if err != nil {
 			return err
 		}
+		now := time.Now().Truncate(time.Microsecond)
 		if !accept {
-			return setInvitationStatus(ctx, tx, inv.ID, InvitationDeclined)
+			return setInvitationStatus(ctx, tx, inv, InvitationDeclined, now)
 		}
 		if _, err := memberRole(ctx, tx, tenantID, accountID); err == nil {
 			return ErrAlreadyMember
 		} else if !errors.Is(err, ErrNotMember) {
 			return err
 		}
-		now := time.Now()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO tenant_member (id,tenant_id,account_id,role,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
 			memberID, tenantID, accountID, inv.Role, now, now); err != nil {
 			return err
 		}
-		return setInvitationStatus(ctx, tx, inv.ID, InvitationAccepted)
+		return setInvitationStatus(ctx, tx, inv, InvitationAccepted, now)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return inv, nil
 }

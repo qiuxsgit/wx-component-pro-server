@@ -27,7 +27,11 @@ func (e env) join(t *testing.T, tid, owner int64, acc *account.Account, role ten
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireError(t, e.tenants.RespondInvitation(t.Context(), inv.ID, acc.ID, acc.Phone, true), nil)
+	accepted, err := e.tenants.RespondInvitation(t.Context(), inv.ID, acc.ID, acc.Phone, true)
+	requireError(t, err, nil)
+	if accepted == nil || accepted.ID != inv.ID || accepted.TenantID != tid || accepted.Status != tenant.InvitationAccepted {
+		t.Fatalf("accepted = %+v", accepted)
+	}
 }
 
 func requireError(t *testing.T, got, want error) {
@@ -51,6 +55,13 @@ func TestMemberRolesAndOwnership(t *testing.T) {
 	tn, err := r.Get(ctx, tid)
 	if err != nil || tn.OwnerAccountID != user.ID {
 		t.Fatalf("tenant = %+v, %v", tn, err)
+	}
+	if tn.UpdatedAt.Before(tn.CreatedAt) {
+		t.Fatalf("transfer updated_at %v precedes created_at %v", tn.UpdatedAt, tn.CreatedAt)
+	}
+	var aligned int
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM tenant_member WHERE tenant_id = ? AND account_id IN (?, ?) AND updated_at = ?`, tid, user.ID, owner.ID, tn.UpdatedAt).Scan(&aligned); err != nil || aligned != 2 {
+		t.Fatalf("members matching transfer timestamp = %d, %v", aligned, err)
 	}
 	for id, role := range map[int64]tenantperm.Role{user.ID: tenantperm.RoleOwner, owner.ID: tenantperm.RoleAdmin} {
 		m, err := r.GetMember(ctx, tid, id)

@@ -31,13 +31,19 @@ func TestInvitationLifecycle(t *testing.T) {
 	_, err = r.Invite(ctx, tid, owner.ID, target.Phone, tenantperm.RoleUser)
 	requireError(t, err, tenant.ErrInvitationPending)
 	requireError(t, r.RevokeInvitation(ctx, tid, admin.ID, inv.ID), tenant.ErrForbidden)
-	requireError(t, r.RespondInvitation(ctx, inv.ID, admin.ID, admin.Phone, true), tenant.ErrNotFound)
+	result, err := r.RespondInvitation(ctx, inv.ID, admin.ID, admin.Phone, true)
+	requireError(t, err, tenant.ErrNotFound)
+	if result != nil {
+		t.Fatalf("wrong recipient received invitation %+v", result)
+	}
 	requireError(t, r.RevokeInvitation(ctx, tid, owner.ID, inv.ID), nil)
-	requireError(t, r.RespondInvitation(ctx, inv.ID, target.ID, target.Phone, true), tenant.ErrInvitationClosed)
+	_, err = r.RespondInvitation(ctx, inv.ID, target.ID, target.Phone, true)
+	requireError(t, err, tenant.ErrInvitationClosed)
 	expired, err := r.Invite(ctx, tid, admin.ID, target.Phone, tenantperm.RoleUser)
 	requireError(t, err, nil)
 	testdb.Exec(t, e.db, `UPDATE tenant_invitation SET expires_at=NOW(6) WHERE id=?`, expired.ID)
-	requireError(t, r.RespondInvitation(ctx, expired.ID, target.ID, target.Phone, true), tenant.ErrInvitationClosed)
+	_, err = r.RespondInvitation(ctx, expired.ID, target.ID, target.Phone, true)
+	requireError(t, err, tenant.ErrInvitationClosed)
 	list, err := r.ListPendingInvitations(ctx, target.Phone)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("expired inbox = %+v, %v", list, err)
@@ -48,7 +54,11 @@ func TestInvitationLifecycle(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ID != declined.ID {
 		t.Fatalf("pending = %+v, %v", list, err)
 	}
-	requireError(t, r.RespondInvitation(ctx, declined.ID, target.ID, target.Phone, false), nil)
+	result, err = r.RespondInvitation(ctx, declined.ID, target.ID, target.Phone, false)
+	requireError(t, err, nil)
+	if result == nil || result.ID != declined.ID || result.TenantID != tid || result.Status != tenant.InvitationDeclined {
+		t.Fatalf("declined = %+v", result)
+	}
 	list, err = r.ListInvitations(ctx, tid)
 	if err != nil || len(list) != 4 || list[0].Status != tenant.InvitationDeclined {
 		t.Fatalf("tenant invitations = %+v, %v", list, err)
@@ -69,7 +79,7 @@ func TestConcurrentAcceptJoinsOnce(t *testing.T) {
 	results := make([]error, 5)
 	var wg sync.WaitGroup
 	for i := range results {
-		wg.Go(func() { <-start; results[i] = r.RespondInvitation(ctx, inv.ID, target.ID, target.Phone, true) })
+		wg.Go(func() { <-start; _, results[i] = r.RespondInvitation(ctx, inv.ID, target.ID, target.Phone, true) })
 	}
 	close(start)
 	wg.Wait()
