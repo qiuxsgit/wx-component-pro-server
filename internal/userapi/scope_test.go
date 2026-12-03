@@ -1,6 +1,7 @@
 package userapi
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -29,4 +30,38 @@ func TestTenantRoutesRequireLogin(t *testing.T) {
 			t.Fatalf("%s: %+v", path, res)
 		}
 	}
+}
+
+func TestAccountRouteMetadata(t *testing.T) {
+	a := New(Deps{})
+	a.Register(gin.New().Group(""))
+	for _, want := range []routeSpec{
+		{"GET", "/auth/captcha", PermCustom, ""},
+		{"POST", "/auth/sms-code", PermCustom, skipAuthAudit},
+		{"POST", "/auth/login/sms", PermCustom, skipAuthAudit},
+		{"POST", "/auth/login/password", PermCustom, skipAuthAudit},
+		{"POST", "/auth/password", PermCustom, "account.password"},
+		{"POST", "/auth/logout", PermMember, skipAuthAudit},
+		{"GET", "/auth/me", PermMember, ""},
+		{"GET", "/tenants", PermMember, ""},
+		{"POST", "/tenants", PermMember, "tenant.create"},
+	} {
+		if !slices.Contains(a.routes, want) {
+			t.Errorf("missing registration %+v", want)
+		}
+	}
+	f := newFixture(t)
+	res, _ := f.request(t, "POST", "/auth/logout", "", nil)
+	if res.SubCode != 40101 || len(f.logs.rows) != 0 {
+		t.Fatalf("anonymous logout %+v, audit %+v", res, f.logs.rows)
+	}
+}
+
+func TestTenantWriteCannotSkipAudit(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("tenant write accepted an audit exemption")
+		}
+	}()
+	New(Deps{}).reg(gin.New().Group(""), "PATCH", "/tenants/:tid", tenantperm.TenantUpdate, skipAuthAudit, func(*gin.Context) {})
 }

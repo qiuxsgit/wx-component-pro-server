@@ -47,10 +47,12 @@ type ManagementStore interface {
 	ListMemberAuthorizers(context.Context, int64, int64) ([]string, error)
 	ReplaceMemberAuthorizers(context.Context, int64, int64, []string) error
 	RolePermissions(context.Context, int64, tenantperm.Role) ([]tenantperm.Key, error)
-	ReplaceRolePermissions(context.Context, int64, tenantperm.Role, []tenantperm.Key) error
+	ReplaceRolePermissionsAsOwner(context.Context, int64, int64, tenantperm.Role, []tenantperm.Key) error
 }
 
 const (
+	skipAuthAudit = "-"
+
 	PermMember tenantperm.Key = "member"
 	PermOwner  tenantperm.Key = "owner"
 	PermCustom tenantperm.Key = "custom"
@@ -65,6 +67,13 @@ type routeSpec struct {
 func (a *API) reg(g *gin.RouterGroup, method, path string, perm tenantperm.Key, action string, h gin.HandlerFunc) {
 	if _, ok := tenantperm.Lookup(perm); !ok && perm != PermMember && perm != PermOwner && perm != PermCustom {
 		panic("unknown tenant route permission: " + string(perm))
+	}
+	if action == skipAuthAudit {
+		switch method + " " + path {
+		case "POST /auth/sms-code", "POST /auth/login/sms", "POST /auth/login/password", "POST /auth/logout":
+		default:
+			panic("audit exemption is restricted to SMS, login and logout")
+		}
 	}
 	if method != http.MethodGet && action == "" {
 		if _, ok := tenantperm.Lookup(perm); !ok {
@@ -86,7 +95,7 @@ func tenantActor(u *account.Account) oplog.Actor {
 }
 
 func (a *API) audited(action string) []gin.HandlerFunc {
-	if a.deps.Oplog == nil || action == "" {
+	if a.deps.Oplog == nil || action == "" || action == skipAuthAudit {
 		return nil
 	}
 	return []gin.HandlerFunc{oplog.Middleware(a.deps.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {

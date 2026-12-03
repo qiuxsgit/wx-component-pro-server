@@ -313,6 +313,15 @@ func (r *Repository) HasPermission(ctx context.Context, tenantID int64, role ten
 //
 // keys 必须是调用方用 tenantperm.Normalize 校验过的结果。
 func (r *Repository) ReplaceRolePermissions(ctx context.Context, tenantID int64, role tenantperm.Role, keys []tenantperm.Key) error {
+	return r.replaceRolePermissions(ctx, tenantID, nil, role, keys)
+}
+
+// ReplaceRolePermissionsAsOwner 在替换权限的同一事务内复核 owner，避免转让前到达的请求覆盖新 owner 的设置。
+func (r *Repository) ReplaceRolePermissionsAsOwner(ctx context.Context, tenantID, ownerID int64, role tenantperm.Role, keys []tenantperm.Key) error {
+	return r.replaceRolePermissions(ctx, tenantID, &ownerID, role, keys)
+}
+
+func (r *Repository) replaceRolePermissions(ctx context.Context, tenantID int64, ownerID *int64, role tenantperm.Role, keys []tenantperm.Key) error {
 	if !role.Configurable() {
 		return fmt.Errorf("%w: %s", tenantperm.ErrRoleNotConfigurable, role)
 	}
@@ -321,32 +330,14 @@ func (r *Repository) ReplaceRolePermissions(ctx context.Context, tenantID int64,
 		return err
 	}
 
-	// 同一租户的覆盖操作在租户行上串行。READ COMMITTED 避免删除旧权限时锁住相邻租户的索引间隙。
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return fmt.Errorf("tenant.Repository.ReplaceRolePermissions 开事务: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // Commit 之后再 Rollback 只返回 ErrTxDone，无害
-
-	var locked int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM tenant WHERE id = ? AND status <> ? FOR UPDATE`,
-		tenantID, StatusDeleted).Scan(&locked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("tenant.Repository.ReplaceRolePermissions 锁租户: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM tenant_role_permission WHERE tenant_id = ? AND role = ?`, tenantID, role); err != nil {
-		return fmt.Errorf("tenant.Repository.ReplaceRolePermissions 删旧: %w", err)
-	}
-	if err := insertPermissions(ctx, tx, tenantID, role, keys, ids, time.Now()); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("tenant.Repository.ReplaceRolePermissions 提交: %w", err)
-	}
-	return nil
+	return r.withLockedTenant(ctx, tenantID, func(tx *sql.Tx, tn *Tenant) error {
+		if ownerID != nil && tn.OwnerAccountID != *ownerID {
+			return ErrForbidden
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM tenant_role_permission WHERE tenant_id = ? AND role = ?`, tenantID, role); err != nil {
+			return fmt.Errorf("tenant.Repository.ReplaceRolePermissions 删旧: %w", err)
+		}
+		return insertPermissions(ctx, tx, tenantID, role, keys, ids, time.Now())
+	})
 }

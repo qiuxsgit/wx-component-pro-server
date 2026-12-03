@@ -248,7 +248,7 @@ func (a *API) setPermissions(c *gin.Context) {
 		return
 	}
 	oplog.SetDetail(c, map[string]any{"role": role.String(), "permissions": keys})
-	finish(c, a.deps.Management.ReplaceRolePermissions(c.Request.Context(), tenantID(c), role, keys))
+	finish(c, a.deps.Management.ReplaceRolePermissionsAsOwner(c.Request.Context(), tenantID(c), currentUser(c).ID, role, keys))
 }
 
 type invitationItem struct {

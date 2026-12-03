@@ -4,6 +4,7 @@ package tenant_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
@@ -114,5 +115,21 @@ func TestDeleteCleansTenantAndRetainsAudit(t *testing.T) {
 		if err != nil || n != want {
 			t.Errorf("%s rows = %d, %v, want %d", table, n, err, want)
 		}
+	}
+}
+
+func TestFormerOwnerCannotOverwritePermissions(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	former, current := e.newAccount(t, "0140"), e.newAccount(t, "0141")
+	tid := e.createTenant(t, former)
+	e.join(t, tid, former.ID, current, tenantperm.RoleAdmin)
+	requireError(t, e.tenants.TransferOwner(ctx, tid, former.ID, current.ID), nil)
+	want := []tenantperm.Key{tenantperm.MPAudit}
+	requireError(t, e.tenants.ReplaceRolePermissionsAsOwner(ctx, tid, current.ID, tenantperm.RoleUser, want), nil)
+	requireError(t, e.tenants.ReplaceRolePermissionsAsOwner(ctx, tid, former.ID, tenantperm.RoleUser, nil), tenant.ErrForbidden)
+	got, err := e.tenants.RolePermissions(ctx, tid, tenantperm.RoleUser)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("permissions after stale write = %v, %v", got, err)
 	}
 }
