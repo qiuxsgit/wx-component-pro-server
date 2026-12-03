@@ -46,21 +46,21 @@ func (a *API) mpFail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, mpdev.ErrNotMiniProgram):
 		// 公众号访问小程序端点：400 而不是静默返回空（设计 §10）。
-		httpx.ErrorL(c, http.StatusBadRequest, "该授权方不是小程序，没有代小程序开发能力")
+		httpx.ErrorS(c, httpx.SubNotMiniProgram, "该授权方不是小程序，没有代小程序开发能力")
 	case errors.Is(err, mpdev.ErrNoTrialVersion):
-		httpx.ErrorL(c, http.StatusConflict, "尚未上传过代码，没有可提审的体验版")
+		httpx.ErrorS(c, httpx.SubNoTrialVersion, "尚未上传过代码，没有可提审的体验版")
 	case errors.Is(err, mpdev.ErrAuditInProgress):
-		httpx.ErrorL(c, http.StatusConflict, "已有进行中的审核，请先等待结果或撤回")
+		httpx.ErrorS(c, httpx.SubAuditInProgress, "已有进行中的审核，请先等待结果或撤回")
 	case errors.Is(err, mpdev.ErrNoAuditing):
-		httpx.ErrorL(c, http.StatusConflict, "当前没有进行中的审核")
+		httpx.ErrorS(c, httpx.SubNoAuditing, "当前没有进行中的审核")
 	case errors.Is(err, mpdev.ErrNoApprovedVersion):
-		httpx.ErrorL(c, http.StatusConflict, "没有审核通过待发布的版本")
+		httpx.ErrorS(c, httpx.SubNoApprovedVersion, "没有审核通过待发布的版本")
 	case errors.Is(err, bootstrap.ErrNotInitialized):
-		httpx.ErrorL(c, http.StatusForbidden, "系统尚未初始化，请先完成初始化")
+		httpx.ErrorS(c, httpx.SubNotInitialized, "系统尚未初始化，请先完成初始化")
 	case errors.As(err, &apiErr):
 		// 微信明确回答了，只是答案是否定的。把 errcode 带出去 ——
 		// 没有它，"提审失败"这四个字在微信侧几十种拒绝理由面前毫无用处。
-		httpx.ErrorL(c, http.StatusBadRequest,
+		httpx.ErrorS(c, httpx.SubWechatAPIError,
 			"微信接口返回错误："+strconv.Itoa(apiErr.ErrCode)+" "+apiErr.ErrMsg)
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "操作失败", err)

@@ -92,7 +92,7 @@ func (a *API) login(c *gin.Context) {
 	if a.overLoginFailLimit(ctx, req.Username, ip) {
 		// 注意这条响应刻意与 401 不同：它不泄露账号是否存在（限速是按
 		// 「你这个 IP 对这个用户名试太多次」触发的，与账号真伪无关）。
-		httpx.ErrorL(c, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+		httpx.ErrorS(c, httpx.SubTooManyRequests, "尝试过于频繁，请稍后再试")
 		return
 	}
 
@@ -103,7 +103,7 @@ func (a *API) login(c *gin.Context) {
 		// 不打用户名：登录失败的入参本身就是攻击者可控的，记它只会把日志喂脏。
 		a.d.Logger.Warn("adminapi: 登录失败")
 		a.noteLoginFailure(ctx, req.Username, ip)
-		httpx.ErrorL(c, http.StatusUnauthorized, badCredentialsMsg)
+		httpx.ErrorS(c, httpx.SubBadCredentials, badCredentialsMsg)
 		return
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "登录失败", err)
@@ -113,7 +113,7 @@ func (a *API) login(c *gin.Context) {
 	if err := adminuser.VerifyPassword(user.PasswordHash, req.Password); err != nil {
 		a.d.Logger.Warn("adminapi: 登录失败")
 		a.noteLoginFailure(ctx, req.Username, ip)
-		httpx.ErrorL(c, http.StatusUnauthorized, badCredentialsMsg)
+		httpx.ErrorS(c, httpx.SubBadCredentials, badCredentialsMsg)
 		return
 	}
 

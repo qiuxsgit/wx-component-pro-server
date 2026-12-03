@@ -1,8 +1,6 @@
 package adminsession
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
@@ -14,13 +12,13 @@ func Require(store *Store, cookieName string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, err := c.Cookie(cookieName)
 		if err != nil {
-			httpx.ErrorL(c, http.StatusUnauthorized, "未登录")
+			httpx.ErrorS(c, httpx.SubNotLoggedIn, "未登录")
 			c.Abort()
 			return
 		}
 		subject, err := store.Resolve(c.Request.Context(), id)
 		if err != nil {
-			httpx.ErrorL(c, http.StatusUnauthorized, "登录已失效，请重新登录")
+			httpx.ErrorS(c, httpx.SubNotLoggedIn, "登录已失效，请重新登录")
 			c.Abort()
 			return
 		}

@@ -224,7 +224,7 @@ func (a *API) replayCallbackEvent(c *gin.Context) {
 		return
 	}
 	if e.RawEncrypted == "" {
-		httpx.ErrorL(c, http.StatusConflict, "该流水未保存原始密文，无法重放")
+		httpx.ErrorS(c, httpx.SubReplayUnavailable, "该流水未保存原始密文，无法重放")
 		return
 	}
 
@@ -235,7 +235,7 @@ func (a *API) replayCallbackEvent(c *gin.Context) {
 	replayer, err := a.d.Registry.Replayer(ctx)
 	if err != nil {
 		if errors.Is(err, bootstrap.ErrNotInitialized) {
-			httpx.ErrorL(c, http.StatusConflict, "系统尚未初始化，无法重放")
+			httpx.ErrorS(c, httpx.SubReplayUnavailable, "系统尚未初始化，无法重放")
 			return
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取回调管线失败", err)
@@ -251,7 +251,7 @@ func (a *API) replayCallbackEvent(c *gin.Context) {
 			ctx, e.ID, callback.StatusFailed, err.Error()); markErr != nil {
 			a.d.Logger.Error("adminapi: 标记重放失败状态出错", "err", markErr)
 		}
-		httpx.ErrorL(c, http.StatusConflict, "重放失败，详情见流水的处理错误")
+		httpx.ErrorS(c, httpx.SubReplayUnavailable, "重放失败，详情见流水的处理错误")
 		return
 	}
 

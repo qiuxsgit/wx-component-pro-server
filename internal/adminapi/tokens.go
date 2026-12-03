@@ -68,7 +68,10 @@ func (a *API) refreshAuthorizerToken(c *gin.Context) {
 	httpx.OK(c, gin.H{"expires_at": expiresAt})
 }
 
-// tokenFailStatus 把作废重取路径上的错误翻译成 (HTTP 状态码, 人可读原因)。
+// subInternal 表示意外失败，由 httpx.Fail 记录原始错误。
+const subInternal = http.StatusInternalServerError * 100
+
+// tokenFailStatus 把作废重取路径上的错误翻译成 (子码, 人可读原因)。HTTP 语义码是 subCode/100。
 //
 // 这条路径的错误信息比别处更要紧：作废是先清后取，取不出来时旧值已经没了，
 // 所以每一支都要回答「现在该等什么、该做什么」，而不只是说一句失败。
@@ -80,32 +83,32 @@ func tokenFailStatus(err error) (int, string) {
 	var apiErr *wxopen.APIError
 	switch {
 	case errors.Is(err, component.ErrTicketNotReady):
-		return http.StatusConflict,
+		return httpx.SubTicketNotReady,
 			"尚未收到 component_verify_ticket，签不出服务商令牌；微信每 10 分钟推送一次，请稍后重试"
 	case errors.Is(err, authorizer.ErrNeedReauth):
-		return http.StatusConflict,
+		return httpx.SubNeedReauth,
 			"本地缺少该授权方的 refresh_token，无法取号，需商户重新授权"
 	case errors.Is(err, bootstrap.ErrNotInitialized):
-		return http.StatusForbidden, "系统尚未初始化，请先完成初始化"
+		return httpx.SubNotInitialized, "系统尚未初始化，请先完成初始化"
 	case errors.As(err, &apiErr):
 		// 微信明确回答了，只是答案是否定的。把 errcode 带出去 ——
 		// 没有它，"刷新失败"四个字在微信侧几十种拒绝理由面前毫无用处。
-		return http.StatusBadRequest,
+		return httpx.SubWechatAPIError,
 			"微信接口返回错误：" + strconv.Itoa(apiErr.ErrCode) + " " + apiErr.ErrMsg
 	default:
-		return http.StatusInternalServerError, ""
+		return subInternal, ""
 	}
 }
 
 // tokenFail 把作废重取路径上的错误写成响应。形状对齐 mp.go 的 mpFail。
 func (a *API) tokenFail(c *gin.Context, msg string, err error) {
-	status, reason := tokenFailStatus(err)
-	if status == http.StatusInternalServerError {
+	subCode, reason := tokenFailStatus(err)
+	if subCode == subInternal {
 		// 500 必须带上真实 err 交给 httpx.Fail 记 Error 日志（含 request_id）。
-		httpx.Fail(c, status, msg, err)
+		httpx.Fail(c, http.StatusInternalServerError, msg, err)
 		return
 	}
-	httpx.ErrorL(c, status, reason)
+	httpx.ErrorS(c, subCode, reason)
 }
 
 // recordForceRefresh 把一次人工作废重取记进审计。err 为 nil 即成功。
@@ -124,8 +127,8 @@ func (a *API) recordForceRefresh(c *gin.Context, kind tokenaudit.TokenKind, appI
 		RequestID:   httpx.RequestID(c),
 	}
 	if err != nil {
-		status, reason := tokenFailStatus(err)
-		rec.ResultCode = status
+		subCode, reason := tokenFailStatus(err)
+		rec.ResultCode = subCode / 100
 		if reason == "" {
 			// 500 那一支没有面向用户的话术，审计里退回错误原文 ——
 			// 这张表只有管理员看得到，不写就等于丢了排障线索。

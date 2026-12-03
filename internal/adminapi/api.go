@@ -94,7 +94,7 @@ func (a *API) requireInitialized() gin.HandlerFunc {
 			c.Next()
 			return
 		case errors.Is(err, bootstrap.ErrNotInitialized):
-			httpx.ErrorL(c, http.StatusForbidden, "系统尚未初始化，请先完成初始化")
+			httpx.ErrorS(c, httpx.SubNotInitialized, "系统尚未初始化，请先完成初始化")
 		default:
 			// 读库失败、主密钥解不开密文……都不是「未初始化」。
 			// 说成未初始化会把人指去重走 setup，正好覆盖掉本来好好的配置。

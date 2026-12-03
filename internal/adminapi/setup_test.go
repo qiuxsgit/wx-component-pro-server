@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 // envelope 解标准信封。成功用 code/data，失败用 code/message。
 type envelope struct {
 	Code    int             `json:"code"`
+	SubCode int             `json:"subCode"`
 	Data    json.RawMessage `json:"data"`
 	Message string          `json:"message"`
 }
