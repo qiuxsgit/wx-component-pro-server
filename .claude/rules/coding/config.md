@@ -12,7 +12,7 @@
 | `DB_PORT` | `3306` | MySQL 端口 |
 | `DB_USER` | `root` | MySQL 用户 |
 | `DB_PASSWORD` | (空) | MySQL 密码 |
-| `DB_NAME` | `wxcp` | MySQL 数据库（必填）。生产的 配置中心 配置里也显式写了同名 |
+| `DB_NAME` | `wxcp` | MySQL 数据库（必填） |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `LOG_FILE` | (空) | 空=日志写 stdout（本地）；非空=写该文件并启用应用内轮转。**生产必须填绝对路径**（如 `/opt/wx-component-pro/logs/app.log`）——启动脚本在 `nohup` 前不做 `cd`，相对路径会按「执行脚本时所在目录」解析而非 `$APP_DIR`。不可写时向 stderr 打醒目告警并回退 stdout，**不会**静默无日志。不用系统 logrotate：`nohup >>` 下需 `copytruncate`（有丢日志窗口）且配置落在仓库外 |
 | `LOG_MAX_SIZE_MB` | `100` | 单个日志文件上限，超过即轮转（仅 `LOG_FILE` 非空时生效） |
@@ -78,7 +78,7 @@
 
 下表由 **Go runtime 自己**读取，不是 `Config` 字段——新增时**不要**往 `Config` 结构体加字段。
 启动脚本用 `set -a; source .env; source .env.host; set +a` 导出后再 `nohup "$BIN"`，所以写在这两个文件里就能生效，无需改 Go 代码。
-**生产上 `.env` 是 配置中心 下发、两台共用的**（见下方「生产配置下发」），每台机专属的值一律写 `.env.host`。
+**生产上 `.env` 由发布流程下发、多台共用**（见下方「生产配置下发（可选）」），每台机专属的值一律写 `.env.host`。
 
 **[重要] 这几个只吃 `server.sh` 那条路径，`Load()` 的 `.env` 自动加载对它们无效**：
 Go runtime 在 `main` 之前就把 `GOMEMLIMIT` / `GOGC` 读完了，那时 `config.Load` 还没跑。
@@ -109,17 +109,18 @@ Go runtime 在 `main` 之前就把 `GOMEMLIMIT` / `GOGC` 读完了，那时 `con
 **软限制的代价**：若存活堆真的超过上限，Go 不会 OOM 而是持续 GC（GC 死亡螺旋），表现为延迟飙升而非进程消失。
 所以它是保命阀不是容量方案——延迟异常时先查是不是撞了这个上限。
 
-## 生产配置下发（配置中心）
+## 生产配置下发（可选）
 
-生产 `.env` 托管在 配置中心：应用 `wxcp`、环境 `prod`、文件 `.env`，DB / Redis 连接信息引用共享变量
-（`${cfg:db_host}` 等），库名 `wxcp`。Jenkins 凭据 `config-pull-token`。
+`scripts/deploy.sh` / `scripts/deploy-lib.sh` 支持可选地下发一份准备好的 `.env` 到目标机，机制如下：
 
-- 流水线（`Jenkinsfile` 的「拉取 配置中心 配置」阶段）用 `config-pull` 拉**已发布的最新版本**（草稿拉不到），
-  放进工作区外的临时目录，构建结束即删；`scripts/deploy-lib.sh` 的 `sync_env_file` 在重启前 rsync 到每台的 `.env`（0600），
-  并把 配置中心 版本号写进 `$APP_DIR/.deployed-config-version`
-- **[重要] 主密钥守卫**：目标机已有 `CONFIG_ENCRYPTION_KEY` 且与新配置不同 → **拒绝覆盖、不重启**。
-  在 配置中心 误改一次主密钥，否则就是两台一起起不来。只比 sha256，值不进日志。确属有意更换：删掉目标机 `.env` 或设 `wxc_allow_key_change=1`
-- `ONLY_ADMIN=1` 不拉也不替换配置：不重启 server 就换 `.env`，磁盘与进程内的配置会对不上
+- `wxc_env_file`：指向一份准备好的 `.env` 文件（由调用方——CI 或人工——准备）。给了就在重启前由
+  `scripts/deploy-lib.sh` 的 `sync_env_file` rsync 到每台的 `.env`（权限 `0600`）；不给则沿用目标机现有 `.env`
+- `wxc_config_version`：该配置的版本标识（任意字符串，如 `v3`），下发成功后写进目标机
+  `$APP_DIR/.deployed-config-version`，仅用于记录，不影响行为
+- **[重要] 主密钥守卫**：目标机已有 `CONFIG_ENCRYPTION_KEY` 且与新配置不同 → **拒绝覆盖、不重启**，
+  防止一次误改主密钥就让所有实例一起起不来。只比对 sha256，值不进日志。确属有意更换：删掉目标机 `.env`，
+  或设 `wxc_allow_key_change=1`
+- `ONLY_ADMIN=1` 时不下发也不替换配置：只构建部署 `admin-cli`，不重启 `server`，避免磁盘与进程内的配置对不上
 - 手工跑 `scripts/deploy.sh` 不给 `wxc_env_file` 时沿用目标机现有 `.env`
 
 ## 装载流程

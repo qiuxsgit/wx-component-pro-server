@@ -13,7 +13,7 @@
 #   wxc_tag          git tag 名，如 "v0.0.10-20260816"。给了就校验 HEAD 确实指向它，
 #                    并把版本号锁成这个 tag；留空则用 `git describe --tags --always
 #                    --dirty`（无 tag 时回落成短 commit hash，同样能反查到确切 commit）。
-#                    **流水线不再传它**（2026-09-13 起 Jenkinsfile 去掉了 RELEASE_TAG
+#                    **CI 流水线不再传它**（2026-09-13 起去掉了 RELEASE_TAG
 #                    参数，固定发 master 的 HEAD）；这一支保留给「将来恢复按 tag 发布」
 #                    与手工绕过流水线直接跑本脚本的情形。
 #   GOOS / GOARCH    交叉编译目标；缺省 linux/amd64
@@ -21,8 +21,8 @@
 #   BUILD_NUMBER     Jenkins 构建号
 #   ONLY_ADMIN       "1" 则只构建部署 admin-cli，跳过 server 构建/同步/重启。
 #                    用途：发版前先在目标机跑 sync-authorizers 这类数据处理
-#   wxc_env_file     下发到目标机的 .env（流水线从 配置中心 拉取，见 Jenkinsfile）；不给则沿用目标机现有 .env
-#   wxc_config_version  该配置的 配置中心 版本号，仅用于记录
+#   wxc_env_file     下发到目标机的 .env（由调用方——CI 或人工——准备）；不给则沿用目标机现有 .env
+#   wxc_config_version  该配置的版本标识（任意字符串，如 v3），写进目标机 .deployed-config-version，仅用于记录
 #
 # 目标机必须已配好免密 ssh（公钥）。
 

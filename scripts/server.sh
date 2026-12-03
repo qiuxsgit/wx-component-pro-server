@@ -18,13 +18,16 @@
 #   STOP_TIMEOUT   等待退出的秒数    缺省：30
 #   POLL_INTERVAL  轮询间隔秒        缺省：1
 #
-# [注意] 摘流量的四个值**不在这张表里**：它们写死在 lb_config()，不接受环境变量
-# 也不读 .env。要改就改那个函数 —— 见它上方的注释。
+#   LB_CONF_FILE   摘流量配置（本机专属，部署从不碰它）   缺省：$APP_DIR/.lb.conf
 #
-# [重要] 与 other-service 的同名脚本相比有三处刻意不同：
-#   1. HEALTH_PATH 缺省是 /health（本服务的探活端点不在 /api/v1 下）
-#   2. 摘流量的配置写死在 lb_config()，不像它那样散在环境变量里
-#   3. start 成功后额外探一次初始化状态并提示（见 report_init_hint）
+# 摘流量（发布时先把本机端口 NAT 到一个固定返回 502 的地址，让上游 Nginx 的被动健康检查
+# 尽快把本机摘掉）是**可选**的：没有 $LB_CONF_FILE 就不摘。需要时在该文件里写：
+#   LB_NAT=on
+#   FIREWALL_SCRIPT=/path/to/firewall.sh   # 接受 nat|unat <port> <host> <port>
+#   LB_BACKUP_HOST=10.0.0.90
+#   LB_BACKUP_PORT=8090
+#
+# [注意] start 成功后会额外探一次初始化状态并提示（见 report_init_hint）。
 
 set -euo pipefail
 
@@ -42,18 +45,20 @@ START_TIMEOUT="${START_TIMEOUT:-60}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-30}"
 POLL_INTERVAL="${POLL_INTERVAL:-1}"
 
-# --- 发布摘流量：**写死在这里，不走 .env** ---------------------------------
-# .env 是服务配置（DB / Redis / 密钥、每台不同），摘流量是部署设施的事，两者不该混。
-# 写在本文件还有个好处：server.sh 每次部署都会 rsync 到目标机，改一次全网生效；
-# .env 要走 配置中心 发布再跑一次流水线。
-#
-# LB_BACKUP_* 指向的是**固定返回 502 的端口**（与 other-service / other-service
-# 共用同一个），不是备机 —— 那个地址上没有本服务。见下方 lb_offload 的注释。
+LB_CONF_FILE="${LB_CONF_FILE:-$APP_DIR/.lb.conf}"
+
+# --- 发布摘流量：只认 $LB_CONF_FILE ------------------------------------------
+# 每次调用先回到「不摘」的缺省，再读本机文件。load_env 之后会再调一次，
+# 这样 .env 里残留的 LB_* 盖不掉它 ——「摘流量配置只有一个来源」才成立。
 lb_config() {
-  LB_NAT="on"
-  FIREWALL_SCRIPT="/path/to/firewall.sh"
-  LB_BACKUP_HOST="10.0.0.90"
-  LB_BACKUP_PORT="8090"
+  LB_NAT="off"
+  FIREWALL_SCRIPT=""
+  LB_BACKUP_HOST=""
+  LB_BACKUP_PORT=""
+  if [[ -f "$LB_CONF_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$LB_CONF_FILE"
+  fi
 }
 lb_config
 
@@ -72,7 +77,7 @@ load_env() {
     log "WARN: env file not found at $ENV_FILE — 进程将只拿到当前 shell 的环境变量"
   fi
 
-  # .env 由流水线从 配置中心 下发、两台共用同一份，每次部署都会覆盖；
+  # .env 由发布流程下发、多台共用同一份，每次部署都会覆盖；
   # 每台机自己才知道的值（GOMEMLIMIT 必须按本机内存现算）写在 .env.host，部署从不碰它。
   # 后 source 的覆盖先 source 的。它只对本脚本起的进程生效 —— admin-cli 的 config.Load 不读它，
   # 而 GOMEMLIMIT 这类 Go runtime 变量本来也只对 server 进程有意义。
@@ -84,7 +89,7 @@ load_env() {
   fi
 
   # [重要] source .env 用的是 set -a，里面若残留 LB_*（早期版本曾把它们配在 .env）
-  # 会盖掉上面写死的值。这里重新盖回来，让「摘流量配置只有 server.sh 一个来源」
+  # 会盖掉 $LB_CONF_FILE 的值。这里重新盖回来，让「摘流量配置只有一个来源」
   # 这句话真的成立，而不是一句愿望。
   lb_config
 }
@@ -130,13 +135,12 @@ report_init_hint() {
   log "    注意必须走 HTTPS —— 会话 Cookie 带 Secure，纯 HTTP 下浏览器与 curl 都不会回传。"
 }
 
-# 守的是 lb_config() 被改坏（把地址删空了）这种情况 —— 值已经写死，
+# 守的是 $LB_CONF_FILE 被改坏（把地址删空了但 LB_NAT=on）这种情况 ——
 # 正常路径下不会触发。空着就是把入包 DNAT 进黑洞，不如当场停下。
 lb_require_backup() {
   [[ -n "$LB_BACKUP_HOST" && -n "$LB_BACKUP_PORT" ]] || die \
-    "LB_NAT=on 但 lb_config() 里的 LB_BACKUP_HOST/LB_BACKUP_PORT 是空的。
-     这两个值要指向那个**固定返回 502 的端口**（与 other-service / other-service 共用同一个），
-     不是指向另一个能提供服务的实例。"
+    "LB_NAT=on 但 \$LB_CONF_FILE 里的 LB_BACKUP_HOST/LB_BACKUP_PORT 是空的。
+     这两个值要指向那个**固定返回 502 的端口**，不是指向另一个能提供服务的实例。"
 }
 
 # 摘流量的原理：把本机端口 DNAT 到一个**固定返回 502 的端口**（不是备机，
