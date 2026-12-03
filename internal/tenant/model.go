@@ -1,0 +1,81 @@
+// Package tenant 是租户、成员与角色权限的数据访问。
+//
+// 权限判定（谁能做什么）不在这里：判定规则在 tenantperm，判定链在 P3 的 API 层。
+// 这里只保证落库的事实互相一致 —— 例如建租户时 tenant、owner 成员行、
+// 两个角色的默认权限在同一个事务里写入。
+package tenant
+
+import (
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+)
+
+// Status 是租户状态。
+type Status int8
+
+const (
+	StatusDisabled Status = 0
+	StatusActive   Status = 1
+	// StatusDeleted 是注销。注销的租户对一切读取都等同于不存在，只保留行供审计关联。
+	StatusDeleted Status = 2
+)
+
+// MaxNameLen 是租户名的字符数上限，与 tenant.name VARCHAR(64) 对齐（MySQL 按字符计）。
+const MaxNameLen = 64
+
+var (
+	ErrNotFound      = errors.New("tenant: 租户不存在")
+	ErrNotMember     = errors.New("tenant: 不是该租户成员")
+	ErrQuotaExceeded = errors.New("tenant: 已达到可创建租户数上限")
+	ErrInvalidName   = errors.New("tenant: 租户名须为 1..64 个字符")
+)
+
+// NormalizeName 去掉首尾空白并校验长度。
+func NormalizeName(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if n := utf8.RuneCountInString(s); n == 0 || n > MaxNameLen {
+		return "", ErrInvalidName
+	}
+	return s, nil
+}
+
+// Tenant 是一个租户。
+type Tenant struct {
+	ID             int64
+	Name           string
+	OwnerAccountID int64
+	// CreatorAccountID 为 nil 表示平台代建，不占任何人的创建额度。
+	CreatorAccountID *int64
+	Status           Status
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// Member 是租户成员，Phone 取自 account 表。
+type Member struct {
+	TenantID  int64
+	AccountID int64
+	Phone     string
+	Role      tenantperm.Role
+	CreatedAt time.Time
+}
+
+// Membership 是「我加入的某个租户，以及我在里面的角色」。
+type Membership struct {
+	Tenant Tenant
+	Role   tenantperm.Role
+}
+
+// CreateParams 是建租户的参数。
+type CreateParams struct {
+	Name           string
+	OwnerAccountID int64
+	// SelfServiceQuota 非 nil 表示用户自助创建：creator_account_id = OwnerAccountID，
+	// 并要求该账号已创建且未注销的租户数小于此值。
+	// nil 表示平台代建：creator_account_id 为 NULL，不校验额度。
+	SelfServiceQuota *int
+}

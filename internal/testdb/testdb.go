@@ -19,7 +19,8 @@ import (
 // DSNEnv 是集成测试读取的 DSN 环境变量名，与既有 dispatch / callback 集成测试一致。
 const DSNEnv = "WXC_TEST_DSN"
 
-// Open 连测试库；未设置 DSNEnv 时跳过当前测试。
+// Open 连测试库；未设置 DSNEnv 时跳过。共用同一库的测试在 MySQL 上串行，
+// 使不同测试进程的本地取号器可以安全地从各表的 MAX(id) 开始。
 func Open(t testing.TB) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv(DSNEnv)
@@ -30,10 +31,20 @@ func Open(t testing.TB) *sql.DB {
 	if err != nil {
 		t.Fatalf("sql.Open() error = %v", err)
 	}
-	if err := db.PingContext(context.Background()); err != nil {
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
 		t.Fatalf("连不上测试库: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	// 清理数据后才归还专用连接。随后关闭连接池，MySQL 释放会话锁。
+	t.Cleanup(func() { _ = conn.Close() })
+	var locked int
+	err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('wxcp-test:', SHA1(DATABASE())), 30)`).Scan(&locked)
+	if err != nil || locked != 1 {
+		t.Fatalf("获取测试库锁失败: locked = %d, err = %v", locked, err)
+	}
 	return db
 }
 
