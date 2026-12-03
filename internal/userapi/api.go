@@ -14,9 +14,11 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
@@ -43,17 +45,21 @@ type SMSCodes interface {
 }
 
 type Deps struct {
-	Accounts AccountStore
-	Tenants  TenantStore
-	Settings SettingStore
-	Cache    cache.Cache
-	Captcha  captcha.Verifier
-	SMS      SMSCodes
-	Sessions *usersession.Store
-	Logger   *slog.Logger
+	Management ManagementStore
+	Ownership  OwnershipStore
+	Oplog      LogStore
+	Accounts   AccountStore
+	Tenants    TenantStore
+	Settings   SettingStore
+	Cache      cache.Cache
+	Captcha    captcha.Verifier
+	SMS        SMSCodes
+	Sessions   *usersession.Store
+	Logger     *slog.Logger
 }
 
 type API struct {
+	routes     []routeSpec
 	deps       Deps
 	resetSlots chan struct{}
 }
@@ -77,13 +83,11 @@ func (a *API) Register(g *gin.RouterGroup) {
 	auth.POST("/sms-code", a.sendCode)
 	auth.POST("/login/sms", a.loginSMS)
 	auth.POST("/login/password", a.loginPassword)
-	auth.POST("/password", a.resetPassword)
+	auth.POST("/password", append(a.audited(oplog.ActionAccountPassword), a.resetPassword)...)
 	auth.POST("/logout", a.requireUser, a.logout)
 
 	protected := g.Group("", a.requireUser, a.renewCookie)
-	protected.GET("/auth/me", a.me)
-	protected.GET("/tenants", a.listTenants)
-	protected.POST("/tenants", a.createTenant)
+	a.registerTenantRoutes(protected)
 }
 
 var (
@@ -112,7 +116,25 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorS(c, httpx.SubAccountDisabled, "账号已停用")
 	case errors.Is(err, usersession.ErrNoSession):
 		httpx.ErrorS(c, httpx.SubNotLoggedIn, "未登录或登录已失效")
-	case errors.Is(err, tenant.ErrInvalidName), errors.Is(err, adminuser.ErrPasswordTooShort), errors.Is(err, adminuser.ErrPasswordTooLong):
+	case errors.Is(err, tenant.ErrNotFound), errors.Is(err, tenant.ErrNotMember):
+		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")
+	case errors.Is(err, tenant.ErrForbidden):
+		httpx.ErrorS(c, httpx.SubForbidden, "没有权限")
+	case errors.Is(err, errTenantDisabled):
+		httpx.ErrorS(c, httpx.SubTenantDisabled, "租户已停用")
+	case errors.Is(err, tenant.ErrTenantHasAuthorizers):
+		httpx.ErrorS(c, httpx.SubTenantHasAuthorizers, "租户名下仍有授权方")
+	case errors.Is(err, tenant.ErrOwnerCannotLeave):
+		httpx.ErrorS(c, httpx.SubOwnerCannotLeave, "owner 不能退出租户")
+	case errors.Is(err, tenant.ErrInvitationClosed):
+		httpx.ErrorS(c, httpx.SubInvitationClosed, "邀请已处理或已过期")
+	case errors.Is(err, tenant.ErrAlreadyMember):
+		httpx.ErrorS(c, httpx.SubAlreadyMember, "已是本租户成员")
+	case errors.Is(err, tenant.ErrInvitationPending):
+		httpx.ErrorS(c, httpx.SubInvitationPending, "已有待处理邀请")
+	case errors.Is(err, tenantperm.ErrUnknownKey), errors.Is(err, tenantperm.ErrNotGrantable):
+		httpx.ErrorS(c, httpx.SubPermissionNotGrantable, "权限项无效或超出授予上限")
+	case errors.Is(err, tenant.ErrInvalidAssignment), errors.Is(err, tenantperm.ErrRoleNotConfigurable), errors.Is(err, tenant.ErrInvalidName), errors.Is(err, adminuser.ErrPasswordTooShort), errors.Is(err, adminuser.ErrPasswordTooLong):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, tenant.ErrQuotaExceeded):
 		httpx.ErrorS(c, httpx.SubTenantQuotaExceeded, "已达到可创建租户数上限")

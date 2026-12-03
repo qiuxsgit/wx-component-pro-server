@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
@@ -61,5 +62,6 @@ func (a *API) createTenant(c *gin.Context) {
 		fail(c, err)
 		return
 	}
+	oplog.SetTarget(c, oplog.Target{TenantID: &t.ID})
 	httpx.Created(c, tenantResponse(*t, tenantperm.RoleOwner))
 }

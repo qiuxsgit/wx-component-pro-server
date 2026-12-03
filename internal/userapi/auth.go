@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
@@ -263,11 +264,12 @@ func (a *API) resetPassword(c *gin.Context) {
 	case err != nil:
 		fail(c, err)
 		return
-	case row.Status != account.StatusActive:
+	}
+	oplog.SetActor(c, tenantActor(row))
+	if row.Status != account.StatusActive {
 		fail(c, errDisabled)
 		return
 	}
-
 	hash, err := adminuser.HashPassword(req.NewPassword)
 	if err == nil {
 		err = a.deps.Accounts.UpdatePassword(ctx, row.ID, hash)

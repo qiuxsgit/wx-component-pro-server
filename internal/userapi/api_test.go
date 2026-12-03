@@ -17,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -34,18 +35,19 @@ type fixture struct {
 	tenants      *fakeTenants
 	settings     *platformsetting.Settings
 	sessionCache *failingIndexCache
+	logs         *memoryLog
 }
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	f := fixture{router: gin.New(), cache: cache.NewLocal(), accounts: &fakeAccounts{},
-		codes: &fakeSMS{}, tenants: &fakeTenants{}, settings: &platformsetting.Settings{TenantQuotaDefault: 1}}
+		logs: &memoryLog{}, codes: &fakeSMS{}, tenants: &fakeTenants{}, settings: &platformsetting.Settings{TenantQuotaDefault: 1}}
 	f.sessionCache = &failingIndexCache{Cache: f.cache}
 	if err := f.router.SetTrustedProxies(nil); err != nil {
 		t.Fatal(err)
 	}
-	New(Deps{Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
+	New(Deps{Oplog: f.logs, Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
 		Captcha: fakeCaptcha{}, SMS: f.codes, Sessions: usersession.NewStore(f.sessionCache)}).Register(f.router.Group("/api/v1"))
 	return f
 }
@@ -148,6 +150,13 @@ func TestSMSLoginPasswordResetAndLogout(t *testing.T) {
 	res, _ = f.request(t, http.MethodGet, "/auth/me", "", fresh)
 	if res.SubCode != httpx.SubNotLoggedIn {
 		t.Fatalf("logged-out session = %+v", res)
+	}
+	if len(f.logs.rows) != 1 {
+		t.Fatalf("expected only a password audit, got %v", f.logs.rows)
+	}
+	record := f.logs.rows[0]
+	if record.Action != oplog.ActionAccountPassword || record.Result != oplog.ResultSuccess || record.Actor.Name != account.MaskPhone(phone) || record.Detail != nil {
+		t.Fatalf("password reset audit %+v", record)
 	}
 }
 

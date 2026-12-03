@@ -9,6 +9,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -31,14 +32,17 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.L
 	}
 
 	settings := platformsetting.NewRepository(db)
+	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		Accounts: account.NewRepository(db, ids),
-		Tenants:  tenant.NewRepository(db, ids),
-		Settings: settings,
-		Cache:    mc,
-		Captcha:  captcha.NewImage(mc),
-		SMS:      sms.NewService(mc, sender, settings, logger),
-		Sessions: usersession.NewStore(mc),
-		Logger:   logger,
+		Accounts:   account.NewRepository(db, ids),
+		Tenants:    tenants,
+		Management: tenants,
+		Oplog:      oplog.NewRepository(db, ids),
+		Settings:   settings,
+		Cache:      mc,
+		Captcha:    captcha.NewImage(mc),
+		SMS:        sms.NewService(mc, sender, settings, logger),
+		Sessions:   usersession.NewStore(mc),
+		Logger:     logger,
 	}), nil
 }
