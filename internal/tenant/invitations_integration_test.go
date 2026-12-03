@@ -41,9 +41,17 @@ func TestInvitationLifecycle(t *testing.T) {
 	requireError(t, err, tenant.ErrInvitationClosed)
 	expired, err := r.Invite(ctx, tid, admin.ID, target.Phone, tenantperm.RoleUser)
 	requireError(t, err, nil)
-	testdb.Exec(t, e.db, `UPDATE tenant_invitation SET expires_at=NOW(6) WHERE id=?`, expired.ID)
-	_, err = r.RespondInvitation(ctx, expired.ID, target.ID, target.Phone, true)
+	testdb.Exec(t, e.db, `UPDATE tenant_invitation SET expires_at = ? WHERE id = ?`, time.Now().Add(-time.Hour), expired.ID)
+	result, err = r.RespondInvitation(ctx, expired.ID, target.ID, admin.Phone, true)
+	requireError(t, err, tenant.ErrNotFound)
+	if result != nil {
+		t.Fatalf("wrong phone received invitation %+v", result)
+	}
+	result, err = r.RespondInvitation(ctx, expired.ID, target.ID, target.Phone, true)
 	requireError(t, err, tenant.ErrInvitationClosed)
+	if result == nil || *result != (tenant.Invitation{ID: expired.ID, TenantID: tid}) {
+		t.Fatalf("expired invitation audit identifiers = %+v", result)
+	}
 	list, err := r.ListPendingInvitations(ctx, target.Phone)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("expired inbox = %+v, %v", list, err)

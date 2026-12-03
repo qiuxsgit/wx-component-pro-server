@@ -118,6 +118,7 @@ func (r *Repository) RevokeInvitation(ctx context.Context, tenantID, actorID, in
 	})
 }
 
+// RespondInvitation 成功时返回已提交的邀请。核实收件人后若处理失败，返回邀请 ID 和租户 ID 供审计。
 func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accountID int64, phone string, accept bool) (*Invitation, error) {
 	// 先用已登录账号的手机号定位租户，再按统一顺序锁租户并检查邀请状态。
 	var tenantID int64
@@ -129,11 +130,12 @@ func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accoun
 	if err != nil {
 		return nil, fmt.Errorf("tenant 定位邀请: %w", err)
 	}
+	audit := &Invitation{ID: invitationID, TenantID: tenantID}
 	var memberID int64
 	if accept {
 		memberID, err = r.ids.Next(ctx, "tenant_member")
 		if err != nil {
-			return nil, fmt.Errorf("tenant 成员取号: %w", err)
+			return audit, fmt.Errorf("tenant 成员取号: %w", err)
 		}
 	}
 	var inv *Invitation
@@ -159,7 +161,7 @@ func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accoun
 		return setInvitationStatus(ctx, tx, inv, InvitationAccepted, now)
 	})
 	if err != nil {
-		return nil, err
+		return audit, err
 	}
 	return inv, nil
 }
