@@ -117,10 +117,35 @@ func (r *Repository) GetOrCreateByPhone(ctx context.Context, phone string) (*Acc
 // 下面几个按 id 的 UPDATE 都不判断「行是否存在」：调用方总是先取到账号再改，
 // 且本项目禁止用 RowsAffected 判断不存在（值没变时 MySQL 报 0 行变更）。
 
-// UpdatePassword 改写密码哈希。
-func (r *Repository) UpdatePassword(ctx context.Context, id int64, passwordHash string) error {
-	return r.exec(ctx, "UpdatePassword",
-		`UPDATE account SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, time.Now(), id)
+// UpdatePassword 以已验证的账号快照更新密码并吊销旧版本会话。
+func (r *Repository) UpdatePassword(ctx context.Context, current *Account, passwordHash string) error {
+	return r.updateCredential(ctx, current, "password_hash", passwordHash)
+}
+
+// UpdatePhone 以已验证的账号快照换号，保留账号 ID 并吊销旧版本会话。
+func (r *Repository) UpdatePhone(ctx context.Context, current *Account, phone string) error {
+	return r.updateCredential(ctx, current, "phone", phone)
+}
+
+func (r *Repository) updateCredential(ctx context.Context, current *Account, column, value string) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE account SET `+column+` = ?, session_version = session_version + 1, updated_at = ?
+		WHERE id = ? AND phone = ? AND session_version = ? AND status = ?`,
+		value, time.Now(), current.ID, current.Phone, current.SessionVersion, StatusActive)
+	if database.IsDuplicateKey(err, "uk_account_phone") {
+		return ErrPhoneExists
+	}
+	if err != nil {
+		return fmt.Errorf("account.Repository.updateCredential: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("account.Repository.updateCredential: %w", err)
+	}
+	// 版本总会递增。零行表示快照已失效，不能据此判断账号是否存在。
+	if updated == 0 {
+		return ErrCredentialChanged
+	}
+	return nil
 }
 
 // UpdateNickname 保存账号昵称，空字符串清除昵称。

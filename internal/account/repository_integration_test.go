@@ -92,7 +92,7 @@ func TestUpdates(t *testing.T) {
 	}
 
 	quota := 5
-	if err := repo.UpdatePassword(ctx, a.ID, "$2a$12$hash"); err != nil {
+	if err := repo.UpdatePassword(ctx, a, "$2a$12$hash"); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpdateNickname(ctx, a.ID, "李小满"); err != nil {
@@ -123,6 +123,37 @@ func TestUpdates(t *testing.T) {
 	}
 	if got, _ := repo.GetByID(ctx, a.ID); got.TenantQuota != nil {
 		t.Fatalf("TenantQuota = %v, want nil", *got.TenantQuota)
+	}
+}
+
+func TestUpdatePhoneRejectsOccupiedNumberAndStaleSnapshot(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	current, err := repo.Create(ctx, phonePrefix+"0004", "hash", "昵称")
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupied, err := repo.Create(ctx, phonePrefix+"0005", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdatePhone(ctx, current, occupied.Phone); !errors.Is(err, account.ErrPhoneExists) {
+		t.Fatalf("occupied phone = %v", err)
+	}
+	var wg sync.WaitGroup
+	var errorsByRequest [2]error
+	for i, number := range []string{phonePrefix + "0006", phonePrefix + "0007"} {
+		wg.Go(func() { errorsByRequest[i] = repo.UpdatePhone(ctx, current, number) })
+	}
+	wg.Wait()
+	if !(errorsByRequest[0] == nil && errors.Is(errorsByRequest[1], account.ErrCredentialChanged) ||
+		errorsByRequest[1] == nil && errors.Is(errorsByRequest[0], account.ErrCredentialChanged)) {
+		t.Fatalf("concurrent updates = %v", errorsByRequest)
+	}
+	got, err := repo.GetByID(ctx, current.ID)
+	if err != nil || got.Phone == current.Phone || got.Phone == occupied.Phone || got.SessionVersion != current.SessionVersion+1 ||
+		got.Nickname != current.Nickname || got.PasswordHash != current.PasswordHash {
+		t.Fatalf("updated account = %+v, %v", got, err)
 	}
 }
 

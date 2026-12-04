@@ -254,7 +254,7 @@ func TestSMSLoginPasswordResetAndLogout(t *testing.T) {
 		t.Fatalf("me = %s, cookies=%v", res.Data, cookies)
 	}
 	res, _ = f.request(t, http.MethodPost, "/auth/password", `{"phone":"13800000000","code":"123456","new_password":"newpass"}`, nil)
-	if res.Code != 200 || f.codes.verified != sms.SceneResetPassword {
+	if res.Code != 200 || !strings.HasPrefix(f.codes.verified, sms.SceneResetPassword+":") {
 		t.Fatalf("reset = %+v, verification %q", res, f.codes.verified)
 	}
 	for _, stale := range []*http.Cookie{first, second} {
@@ -282,6 +282,34 @@ func TestSMSLoginPasswordResetAndLogout(t *testing.T) {
 	record := f.logs.rows[0]
 	if record.Action != oplog.ActionAccountPassword || record.Result != oplog.ResultSuccess || record.Actor.Name != account.MaskPhone(phone) || record.Detail != nil {
 		t.Fatalf("password reset audit %+v", record)
+	}
+}
+
+func TestPasswordRecoveryKeepsOtherAccountCookie(t *testing.T) {
+	f := newFixture(t)
+	f.loginSMS(t)
+	otherSessions := usersession.NewStore(f.sessionCache)
+	id, err := otherSessions.Create(t.Context(), 9007199254740994, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &http.Cookie{Name: usersession.CookieName, Value: id}
+	res, cookies := f.request(t, http.MethodPost, "/auth/password", `{"phone":"13800000000","code":"123456","new_password":"newpass"}`, other)
+	if res.Code != http.StatusOK || len(cookies) != 0 {
+		t.Fatalf("recovery = %+v, other account cookie changed: %v", res, cookies)
+	}
+	if accountID, _, err := otherSessions.Resolve(t.Context(), id); err != nil || accountID != 9007199254740994 {
+		t.Fatalf("other account session = %d, %v", accountID, err)
+	}
+}
+
+func TestSMSLoginRejectsVersionChangeAfterCodeVerification(t *testing.T) {
+	f := newFixture(t)
+	f.loginSMS(t)
+	f.codes.verifyHook = func() { f.accounts.row.SessionVersion++ }
+	res, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
+	if res.SubCode != httpx.SubSMSCodeInvalid || len(cookies) != 0 {
+		t.Fatalf("stale SMS login = %+v, cookies %v", res, cookies)
 	}
 }
 
@@ -467,14 +495,6 @@ func (f *fakeAccounts) GetByPhone(ctx context.Context, phone string) (*account.A
 	}
 	return f.GetByID(ctx, f.row.ID)
 }
-func (f *fakeAccounts) GetOrCreateByPhone(ctx context.Context, phone string) (*account.Account, bool, error) {
-	if f.row != nil {
-		row, err := f.GetByPhone(ctx, phone)
-		return row, false, err
-	}
-	row, err := f.Create(ctx, phone, "", "")
-	return row, err == nil, err
-}
 func (f *fakeAccounts) Create(ctx context.Context, phone, hash, nickname string) (*account.Account, error) {
 	if f.row != nil {
 		return nil, account.ErrPhoneExists
@@ -482,8 +502,20 @@ func (f *fakeAccounts) Create(ctx context.Context, phone, hash, nickname string)
 	f.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive, PasswordHash: hash, Nickname: nickname}
 	return f.GetByID(ctx, f.row.ID)
 }
-func (f *fakeAccounts) UpdatePassword(_ context.Context, _ int64, hash string) error {
+func (f *fakeAccounts) UpdatePassword(_ context.Context, current *account.Account, hash string) error {
+	if current.SessionVersion != f.row.SessionVersion {
+		return account.ErrCredentialChanged
+	}
 	f.row.PasswordHash = hash
+	f.row.SessionVersion++
+	return nil
+}
+func (f *fakeAccounts) UpdatePhone(_ context.Context, current *account.Account, phone string) error {
+	if current.SessionVersion != f.row.SessionVersion {
+		return account.ErrCredentialChanged
+	}
+	f.row.Phone = phone
+	f.row.SessionVersion++
 	return nil
 }
 func (f *fakeAccounts) UpdateNickname(_ context.Context, _ int64, nickname string) error {
@@ -508,6 +540,7 @@ type fakeSMS struct {
 	sent, verified string
 	sendErr        error
 	sendHook       func()
+	verifyHook     func()
 }
 
 func (f *fakeSMS) Send(_ context.Context, _, scene, _ string) error {
@@ -521,6 +554,9 @@ func (f *fakeSMS) Verify(_ context.Context, _, scene, code string) error {
 	f.verified = scene
 	if code != "123456" {
 		return sms.ErrInvalidCode
+	}
+	if f.verifyHook != nil {
+		f.verifyHook()
 	}
 	return nil
 }

@@ -40,14 +40,16 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	const (
 		phone        = "19900200001"
 		smsOnlyPhone = "19900200002"
+		newPhone     = "19900200003"
 	)
 	t.Cleanup(func() {
-		const own = `(SELECT id FROM tenant WHERE owner_account_id IN (SELECT id FROM account WHERE phone = ?))`
-		testdb.Exec(t, db, `DELETE FROM tenant_role_permission WHERE tenant_id IN `+own, phone)
-		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+own, phone)
-		testdb.Exec(t, db, `DELETE FROM tenant WHERE owner_account_id IN (SELECT id FROM account WHERE phone = ?)`, phone)
-		testdb.Exec(t, db, `DELETE FROM account WHERE phone IN (?, ?)`, phone, smsOnlyPhone)
-		for _, number := range []string{phone, smsOnlyPhone} {
+		const owner = `(SELECT id FROM account WHERE phone IN (?, ?))`
+		const own = `(SELECT id FROM tenant WHERE owner_account_id IN ` + owner + `)`
+		testdb.Exec(t, db, `DELETE FROM tenant_role_permission WHERE tenant_id IN `+own, phone, newPhone)
+		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+own, phone, newPhone)
+		testdb.Exec(t, db, `DELETE FROM tenant WHERE owner_account_id IN `+owner, phone, newPhone)
+		testdb.Exec(t, db, `DELETE FROM account WHERE phone IN (?, ?, ?)`, phone, smsOnlyPhone, newPhone)
+		for _, number := range []string{phone, smsOnlyPhone, newPhone} {
 			if err := mc.Del(ctx, "wxcp:sms:cd:"+number); err != nil {
 				t.Error(err)
 			}
@@ -123,7 +125,7 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		}
 		return w.Result().Cookies()
 	}
-	smsRequest := func(phone, scene string, wantCode int) {
+	requestCaptcha := func(path string, payload map[string]string, wantCode int) {
 		t.Helper()
 		var challenge captcha.Challenge
 		request(http.MethodGet, "/auth/captcha", nil, http.StatusOK, &challenge)
@@ -131,9 +133,18 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("未保存图形挑战: %v", err)
 		}
-		request(http.MethodPost, "/auth/sms-code", map[string]string{
-			"phone": phone, "scene": scene, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
-		}, wantCode, nil)
+		payload["captcha_id"], payload["captcha_value"] = challenge.CaptchaID, answer
+		request(http.MethodPost, path, payload, wantCode, nil)
+	}
+	smsRequest := func(phone, scene string, wantCode int) {
+		t.Helper()
+		requestCaptcha("/auth/sms-code", map[string]string{"phone": phone, "scene": scene}, wantCode)
+	}
+	clearCooldown := func(number string) {
+		t.Helper()
+		if err := mc.Del(ctx, "wxcp:sms:cd:"+number); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	setQuota(platformsetting.KeySMSDailyLimit, "0")
@@ -184,6 +195,59 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	request(http.MethodGet, "/auth/me", nil, http.StatusOK, &smsAccount)
 	if smsAccount.ID == "" || smsAccount.Phone != smsOnlyPhone || smsAccount.HasPassword {
 		t.Fatalf("短信首登账号 = %+v", smsAccount)
+	}
+
+	var originalAccount struct {
+		ID string `json:"account_id"`
+	}
+	for attempt := 1; attempt <= 10; attempt++ {
+		code := httpx.SubBadCredentials
+		if attempt == 10 {
+			code = httpx.SubPasswordLocked
+		}
+		request(http.MethodPost, "/auth/login/password", map[string]string{"phone": newPhone, "password": "wrong-password"}, code, nil)
+	}
+	passwordLogin := map[string]string{"phone": phone, "password": "test-registration-123"}
+	cookie = request(http.MethodPost, "/auth/login/password", passwordLogin, http.StatusOK, &originalAccount)[0]
+	secondSession := request(http.MethodPost, "/auth/login/password", passwordLogin, http.StatusOK, nil)[0]
+	clearCooldown(phone)
+	smsRequest(phone, sms.SceneLogin, http.StatusOK)
+	oldLoginCode := codes.code
+	smsRequest(newPhone, sms.SceneLogin, http.StatusOK)
+	unboundLoginCode := codes.code
+	request(http.MethodPost, "/auth/phone/verify", map[string]string{"code": oldLoginCode}, httpx.SubSMSCodeInvalid, nil)
+	clearCooldown(phone)
+	requestCaptcha("/auth/phone/sms-code", map[string]string{}, http.StatusOK)
+	oldCode := map[string]string{"code": codes.code}
+	request(http.MethodPost, "/auth/phone/verify", oldCode, http.StatusOK, nil)
+	request(http.MethodPost, "/auth/phone/verify", oldCode, httpx.SubSMSCodeInvalid, nil)
+	clearCooldown(smsOnlyPhone)
+	requestCaptcha("/auth/phone/sms-code", map[string]string{"new_phone": smsOnlyPhone}, http.StatusOK)
+	request(http.MethodPut, "/auth/phone", map[string]string{"new_phone": smsOnlyPhone, "code": codes.code}, httpx.SubPhoneAlreadyRegistered, nil)
+	clearCooldown(newPhone)
+	requestCaptcha("/auth/phone/sms-code", map[string]string{"new_phone": newPhone}, http.StatusOK)
+	rotated := request(http.MethodPut, "/auth/phone", map[string]string{"new_phone": newPhone, "code": codes.code}, http.StatusOK, nil)
+	if len(rotated) != 1 || rotated[0].Name != usersession.CookieName || rotated[0].MaxAge >= 0 {
+		t.Fatalf("换号成功后没有清除当前 Cookie: %v", rotated)
+	}
+	request(http.MethodGet, "/auth/me", nil, http.StatusUnauthorized, nil)
+	cookie = secondSession
+	request(http.MethodGet, "/auth/me", nil, http.StatusUnauthorized, nil)
+	cookie = nil
+	request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": phone, "code": oldLoginCode}, httpx.SubSMSCodeInvalid, nil)
+	request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": newPhone, "code": unboundLoginCode}, httpx.SubSMSCodeInvalid, nil)
+	passwordLogin["phone"] = newPhone
+	var changedAccount struct {
+		ID string `json:"account_id"`
+	}
+	cookie = request(http.MethodPost, "/auth/login/password", passwordLogin, http.StatusOK, &changedAccount)[0]
+	if changedAccount.ID != originalAccount.ID {
+		t.Fatalf("换号后账号 ID 从 %q 变为 %q", originalAccount.ID, changedAccount.ID)
+	}
+	originalMembership := memberships[0]
+	request(http.MethodGet, "/tenants", nil, http.StatusOK, &memberships)
+	if len(memberships) != 1 || memberships[0] != originalMembership {
+		t.Fatalf("换号后工作空间关系 = %+v，原关系 %+v", memberships, originalMembership)
 	}
 }
 

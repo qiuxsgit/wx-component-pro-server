@@ -7,14 +7,15 @@ package httpx
 // 并且是全仓唯一定义处 —— 两个包各自起一个 40907 的事不能发生。
 // 设计见 docs/superpowers/specs/2026-12-03-multi-tenant-design.md §3。
 const (
-	SubCaptchaInvalid          = 40001 // 图形验证码错误或已过期
-	SubSMSCodeInvalid          = 40002 // 短信验证码错误或已过期
-	SubAuthStateInvalid        = 40003 // 授权链接已失效（state 无效、过期或不属于本租户）
-	SubPermissionNotGrantable  = 40004 // 权限点超出该角色的授予上限
-	SubWechatAPIError          = 40005 // 微信接口返回错误，message 带 errcode 与 errmsg
-	SubNotMiniProgram          = 40006 // 该授权方不是小程序
-	SubTenantIdentifierInvalid = 40007 // 工作空间标识无效
-	SubTenantRemarkInvalid     = 40008 // 工作空间备注过长
+	SubCaptchaInvalid           = 40001 // 图形验证码错误或已过期
+	SubSMSCodeInvalid           = 40002 // 短信验证码错误或已过期
+	SubAuthStateInvalid         = 40003 // 授权链接已失效（state 无效、过期或不属于本租户）
+	SubPermissionNotGrantable   = 40004 // 权限点超出该角色的授予上限
+	SubWechatAPIError           = 40005 // 微信接口返回错误，message 带 errcode 与 errmsg
+	SubNotMiniProgram           = 40006 // 该授权方不是小程序
+	SubTenantIdentifierInvalid  = 40007 // 工作空间标识无效
+	SubTenantRemarkInvalid      = 40008 // 工作空间备注过长
+	SubPhoneVerificationExpired = 40009 // 换号的当前手机号验证已失效
 
 	SubNotLoggedIn    = 40101 // 未登录或会话已过期
 	SubBadCredentials = 40102 // 用户名、手机号或密码错误
@@ -53,7 +54,7 @@ const (
 // allSubCodes 供 subcode_test.go 校验自洽性。新增常量必须同时加到这里。
 var allSubCodes = []int{
 	SubCaptchaInvalid, SubSMSCodeInvalid, SubAuthStateInvalid, SubPermissionNotGrantable,
-	SubWechatAPIError, SubNotMiniProgram, SubTenantIdentifierInvalid, SubTenantRemarkInvalid,
+	SubWechatAPIError, SubNotMiniProgram, SubTenantIdentifierInvalid, SubTenantRemarkInvalid, SubPhoneVerificationExpired,
 	SubNotLoggedIn, SubBadCredentials,
 	SubForbidden, SubTenantDisabled, SubAccountDisabled, SubNotInitialized,
 	SubNotFound,

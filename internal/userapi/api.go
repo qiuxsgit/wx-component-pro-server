@@ -27,9 +27,9 @@ import (
 type AccountStore interface {
 	GetByID(context.Context, int64) (*account.Account, error)
 	GetByPhone(context.Context, string) (*account.Account, error)
-	GetOrCreateByPhone(context.Context, string) (*account.Account, bool, error)
 	Create(context.Context, string, string, string) (*account.Account, error)
-	UpdatePassword(context.Context, int64, string) error
+	UpdatePassword(context.Context, *account.Account, string) error
+	UpdatePhone(context.Context, *account.Account, string) error
 	UpdateNickname(context.Context, int64, string) error
 	TouchLogin(context.Context, int64, string) error
 }
@@ -100,6 +100,9 @@ func (a *API) Register(g *gin.RouterGroup) {
 
 	protected := g.Group("", a.requireUser, a.renewCookie)
 	a.reg(protected, "PUT", "/auth/nickname", PermMember, oplog.ActionAccountNickname, a.updateNickname)
+	a.reg(protected, "POST", "/auth/phone/sms-code", PermMember, skipAuthAudit, a.sendPhoneCode)
+	a.reg(protected, "POST", "/auth/phone/verify", PermMember, skipAuthAudit, a.verifyCurrentPhone)
+	a.reg(g.Group("", a.requireUser), "PUT", "/auth/phone", PermMember, oplog.ActionAccountPhone, a.changePhone)
 	a.registerScan(g, protected)
 	a.registerTenantRoutes(protected)
 	a.registerAuthorizers(protected)

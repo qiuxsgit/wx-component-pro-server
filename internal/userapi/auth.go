@@ -67,26 +67,32 @@ func (a *API) sendCode(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if req.Scene == sms.SceneResetPassword {
-		row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
-		switch {
-		case errors.Is(err, account.ErrNotFound):
-		case err != nil:
-			a.deps.Logger.ErrorContext(ctx, "查询重置短信账号失败", "request_id", httpx.RequestID(c), "err", err)
-		case row.Status == account.StatusActive:
-			a.sendResetCode(ctx, req.Phone, ip, httpx.RequestID(c))
+	scene := req.Scene
+	if scene != sms.SceneRegister {
+		row, err := a.accountForSMS(ctx, req.Phone)
+		if scene == sms.SceneResetPassword {
+			if err != nil {
+				a.deps.Logger.ErrorContext(ctx, "查询重置短信账号失败", "request_id", httpx.RequestID(c), "err", err)
+			} else if row != nil && row.Status == account.StatusActive {
+				a.sendResetCode(ctx, req.Phone, accountCredentialScope(scene, row), ip, httpx.RequestID(c))
+			}
+			httpx.NoData(c)
+			return
 		}
-		httpx.NoData(c)
-		return
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		scene = accountCredentialScope(scene, row)
 	}
-	if err := a.deps.SMS.Send(ctx, req.Phone, req.Scene, ip); err != nil {
+	if err := a.deps.SMS.Send(ctx, req.Phone, scene, ip); err != nil {
 		fail(c, err)
 		return
 	}
 	httpx.NoData(c)
 }
 
-func (a *API) sendResetCode(ctx context.Context, phone, ip, requestID string) {
+func (a *API) sendResetCode(ctx context.Context, phone, scene, ip, requestID string) {
 	// 将短信供应商的延时和结果与响应分离，避免暴露手机号是否注册。
 	select {
 	case a.resetSlots <- struct{}{}:
@@ -98,11 +104,26 @@ func (a *API) sendResetCode(ctx context.Context, phone, ip, requestID string) {
 		defer func() { <-a.resetSlots }()
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 		defer cancel()
-		err := a.deps.SMS.Send(sendCtx, phone, sms.SceneResetPassword, ip)
+		err := a.deps.SMS.Send(sendCtx, phone, scene, ip)
 		if err != nil && !errors.Is(err, sms.ErrTooFrequent) && !errors.Is(err, sms.ErrDailyQuota) {
 			a.deps.Logger.WarnContext(sendCtx, "发送重置短信失败", "request_id", requestID, "err", err)
 		}
 	}()
+}
+
+func (a *API) accountForSMS(ctx context.Context, phone string) (*account.Account, error) {
+	row, err := a.deps.Accounts.GetByPhone(ctx, phone)
+	if errors.Is(err, account.ErrNotFound) {
+		return nil, nil
+	}
+	return row, err
+}
+
+func accountCredentialScope(key string, row *account.Account) string {
+	if row == nil {
+		return key
+	}
+	return fmt.Sprintf("%s:%d:%d", key, row.ID, row.SessionVersion)
 }
 
 func (a *API) registerAccount(c *gin.Context) {
@@ -143,7 +164,7 @@ func (a *API) registerAccount(c *gin.Context) {
 		return
 	}
 	oplog.SetActor(c, tenantActor(row))
-	a.login(c, row)
+	a.login(c, row, sms.ErrInvalidCode)
 }
 
 func (a *API) loginSMS(c *gin.Context) {
@@ -155,16 +176,26 @@ func (a *API) loginSMS(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := a.deps.SMS.Verify(ctx, req.Phone, sms.SceneLogin, req.Code); err != nil {
-		fail(c, err)
-		return
-	}
-	row, _, err := a.deps.Accounts.GetOrCreateByPhone(ctx, req.Phone)
+	row, err := a.accountForSMS(ctx, req.Phone)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	a.login(c, row)
+	if err := a.deps.SMS.Verify(ctx, req.Phone, accountCredentialScope(sms.SceneLogin, row), req.Code); err != nil {
+		fail(c, err)
+		return
+	}
+	if row == nil {
+		row, err = a.deps.Accounts.Create(ctx, req.Phone, "", "")
+		if errors.Is(err, account.ErrPhoneExists) {
+			err = sms.ErrInvalidCode
+		}
+		if err != nil {
+			fail(c, err)
+			return
+		}
+	}
+	a.login(c, row, sms.ErrInvalidCode)
 }
 
 func (a *API) loginPassword(c *gin.Context) {
@@ -181,7 +212,7 @@ func (a *API) loginPassword(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	a.login(c, row)
+	a.login(c, row, adminuser.ErrBadCredentials)
 }
 
 func (a *API) checkPassword(ctx context.Context, phone, password string) (*account.Account, error) {
@@ -201,7 +232,11 @@ func (a *API) checkPassword(ctx context.Context, phone, password string) (*accou
 		}
 	}()
 
-	key := "wxcp:pwdfail:" + phone
+	row, err := a.accountForSMS(ctx, phone)
+	if err != nil {
+		return nil, err
+	}
+	key := accountCredentialScope("wxcp:pwdfail:"+phone, row)
 	raw, found, err := a.deps.Cache.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -216,13 +251,8 @@ func (a *API) checkPassword(ctx context.Context, phone, password string) (*accou
 		}
 	}
 
-	row, err := a.deps.Accounts.GetByPhone(ctx, phone)
-	switch {
-	case errors.Is(err, account.ErrNotFound):
-	case err != nil:
-		return nil, err
-	case row.HasPassword() && len(password) <= adminuser.MaxPasswordLen &&
-		adminuser.VerifyPassword(row.PasswordHash, password) == nil:
+	if row != nil && row.HasPassword() && len(password) <= adminuser.MaxPasswordLen &&
+		adminuser.VerifyPassword(row.PasswordHash, password) == nil {
 		if row.Status != account.StatusActive {
 			return nil, errDisabled
 		}
@@ -242,7 +272,7 @@ func (a *API) checkPassword(ctx context.Context, phone, password string) (*accou
 	return nil, adminuser.ErrBadCredentials
 }
 
-func (a *API) login(c *gin.Context, row *account.Account) {
+func (a *API) login(c *gin.Context, row *account.Account, staleCredential error) {
 	if row.Status != account.StatusActive {
 		fail(c, errDisabled)
 		return
@@ -254,15 +284,17 @@ func (a *API) login(c *gin.Context, row *account.Account) {
 		return
 	}
 
-	// 如果密码重置先于这次会话签发，重读账号也能拦住靠旧密码通过校验的请求。
+	// 如果凭据在验证与会话签发间变化，重读阻止旧凭据获得会话。
 	current, err := a.deps.Accounts.GetByID(ctx, row.ID)
 	if err == nil {
 		switch {
+		case current.Phone != row.Phone || current.PasswordHash != row.PasswordHash || current.SessionVersion != row.SessionVersion:
+			err = staleCredential
 		case current.Status != account.StatusActive:
 			err = errDisabled
-		case current.PasswordHash != row.PasswordHash || current.SessionVersion != row.SessionVersion:
-			err = adminuser.ErrBadCredentials
 		}
+	} else if errors.Is(err, account.ErrNotFound) {
+		err = staleCredential
 	}
 	if err != nil {
 		if cleanupErr := a.deps.Sessions.Destroy(ctx, id); cleanupErr != nil {
@@ -303,16 +335,16 @@ func (a *API) resetPassword(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := a.deps.SMS.Verify(ctx, req.Phone, sms.SceneResetPassword, req.Code); err != nil {
+	row, err := a.accountForSMS(ctx, req.Phone)
+	switch {
+	case err != nil:
 		fail(c, err)
 		return
-	}
-	row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
-	switch {
-	case errors.Is(err, account.ErrNotFound):
+	case row == nil:
 		fail(c, sms.ErrInvalidCode)
 		return
-	case err != nil:
+	}
+	if err := a.deps.SMS.Verify(ctx, req.Phone, accountCredentialScope(sms.SceneResetPassword, row), req.Code); err != nil {
 		fail(c, err)
 		return
 	}
@@ -323,19 +355,26 @@ func (a *API) resetPassword(c *gin.Context) {
 	}
 	hash, err := adminuser.HashPassword(req.NewPassword)
 	if err == nil {
-		err = a.deps.Accounts.UpdatePassword(ctx, row.ID, hash)
+		err = a.deps.Accounts.UpdatePassword(ctx, row, hash)
+	}
+	if errors.Is(err, account.ErrCredentialChanged) {
+		err = sms.ErrInvalidCode
 	}
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	// 账号密码哈希已变化，旧会话已经无法认证。再清理 Redis 中的旧会话。
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	a.revokeSessions(c, row)
+	httpx.NoData(c)
+}
+
+// 凭据更新已推进数据库版本，清理 Redis 失败也不影响旧会话失效。
+func (a *API) revokeSessions(c *gin.Context, row *account.Account) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 3*time.Second)
 	defer cancel()
 	if err := a.deps.Sessions.DestroyVersion(cleanupCtx, row.ID, row.SessionVersion); err != nil {
 		a.deps.Logger.WarnContext(cleanupCtx, "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
 	}
-	httpx.NoData(c)
 }
 
 func (a *API) requireUser(c *gin.Context) {

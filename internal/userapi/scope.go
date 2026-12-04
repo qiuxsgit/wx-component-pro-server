@@ -70,7 +70,8 @@ func (a *API) reg(g *gin.RouterGroup, method, path string, perm tenantperm.Key, 
 	}
 	if action == skipAuthAudit {
 		switch method + " " + path {
-		case "POST /auth/sms-code", "POST /auth/login/sms", "POST /auth/login/password", "POST /auth/logout":
+		case "POST /auth/sms-code", "POST /auth/login/sms", "POST /auth/login/password", "POST /auth/logout",
+			"POST /auth/phone/sms-code", "POST /auth/phone/verify":
 		default:
 			panic("audit exemption is restricted to SMS, login and logout")
 		}

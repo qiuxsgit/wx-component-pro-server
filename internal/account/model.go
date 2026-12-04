@@ -19,8 +19,9 @@ const (
 )
 
 var (
-	ErrNotFound    = errors.New("account: 账号不存在")
-	ErrPhoneExists = errors.New("account: 手机号已注册")
+	ErrNotFound          = errors.New("account: 账号不存在")
+	ErrPhoneExists       = errors.New("account: 手机号已注册")
+	ErrCredentialChanged = errors.New("account: 账号身份已变化")
 )
 
 // Account 是一个租户侧账号。PasswordHash 只出现在本包与库里，绝不进响应体。
