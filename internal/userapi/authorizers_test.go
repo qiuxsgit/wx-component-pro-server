@@ -13,7 +13,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
@@ -35,7 +34,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
-		"POST /commit": tenantperm.MPCodeCommit, "POST /callback-events/:id/replay": tenantperm.CallbackReplay,
+		"POST /commit":      tenantperm.MPCodeCommit,
 		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
 		"GET /qrcode": PermMember, "GET /domain": PermMember, "GET /privacy": PermMember,
@@ -101,9 +100,12 @@ type tenantProfiles struct {
 	accountID *int64
 }
 
-func (s *tenantProfiles) ListProfilesForTenant(_ context.Context, tid int64, uid *int64) ([]authorizer.Summary, error) {
+func (s *tenantProfiles) ListProfilesForTenant(_ context.Context, tid int64, uid *int64) ([]authorizer.TenantSummary, error) {
 	s.tenantID, s.accountID = tid, uid
-	return []authorizer.Summary{{AppID: "wx", NickName: "demo"}}, nil
+	return []authorizer.TenantSummary{
+		{Summary: authorizer.Summary{AppID: "wx", NickName: "demo"}, ServiceType: 0},
+		{Summary: authorizer.Summary{AppID: "wx2", NickName: "demo2"}, ServiceType: 2},
+	}, nil
 }
 
 type authorizerBusiness struct {
@@ -142,8 +144,17 @@ func TestAuthorizedListAndTokenRefresh(t *testing.T) {
 			t.Fatalf("role %v got filter %+v", role, profiles)
 		}
 		var d struct{ Items []map[string]any }
-		if err := json.Unmarshal(res.Data, &d); err != nil || len(d.Items) != 1 || len(d.Items[0]) != 5 || d.Items[0]["appid"] != "wx" {
+		if err := json.Unmarshal(res.Data, &d); err != nil || res.Code != 200 || len(d.Items) != 2 {
 			t.Fatalf("list %+v %v", res, err)
+		}
+		for i, want := range []struct {
+			appid       string
+			serviceType float64
+		}{{"wx", 0}, {"wx2", 2}} {
+			item := d.Items[i]
+			if len(item) != 6 || item["appid"] != want.appid || item["service_type"] != want.serviceType {
+				t.Errorf("list item %d: got %v, want appid %q and service_type %v", i, item, want.appid, want.serviceType)
+			}
 		}
 	}
 	res, _ := f.request(t, "POST", "/tenants/1/authorizers/wx/token/refresh", "", cookie)
@@ -289,38 +300,7 @@ func (m *matrixAuthorizers) Policies(context.Context, []int64) (map[int64]mpdev.
 	return map[int64]mpdev.TemplatePolicy{42: {Visibility: 2, TenantIDs: []int64{1}}, 44: {Visibility: 1}}, nil
 }
 
-type matrixCallbacks struct{ adminapi.CallbackStore }
-
-func (matrixCallbacks) List(_ context.Context, f callback.ListFilter) ([]*callback.Event, error) {
-	if f.Scope == nil || f.Scope.TenantID != 1 || f.Scope.AccountID == nil {
-		panic("missing user scope")
-	}
-	return []*callback.Event{{ID: 7, Payload: []byte("tenant-payload"), RawEncrypted: "secret-envelope"}}, nil
-}
-func (matrixCallbacks) CountByFilter(_ context.Context, f callback.ListFilter) (int, error) {
-	if f.Scope == nil || f.Scope.TenantID != 1 || f.Scope.AccountID == nil {
-		panic("missing user scope")
-	}
-	return 1, nil
-}
-func (matrixCallbacks) GetFiltered(_ context.Context, id int64, f callback.ListFilter) (*callback.Event, error) {
-	if id != 7 || f.Scope == nil || f.Scope.TenantID != 1 || (f.AuthorizerAppID != "" && f.AuthorizerAppID != "wx") {
-		return nil, callback.ErrEventNotFound
-	}
-	return &callback.Event{ID: id, Payload: []byte("tenant-payload"), RawEncrypted: "secret-envelope", AuthorizerAppID: "wx"}, nil
-}
-func (matrixCallbacks) MarkProcessed(context.Context, int64, int8, string) error { return nil }
-func (m *matrixAuthorizers) CallbackRepo() adminapi.CallbackStore                { return matrixCallbacks{} }
-func (m *matrixAuthorizers) Replayer(context.Context) (adminapi.Replayer, error) { return m, nil }
-func (m *matrixAuthorizers) ReplayEvent(_ context.Context, e *callback.Event, tid *int64) error {
-	if tid == nil || *tid != 1 || e.ID != 7 {
-		panic("unexpected replay scope")
-	}
-	m.calls++
-	return nil
-}
-
-func TestTenantTemplateListAndHiddenResources(t *testing.T) {
+func TestTenantTemplateListAndHiddenTemplate(t *testing.T) {
 	f := newFixture(t)
 	scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
 	services := &matrixAuthorizers{}
@@ -340,27 +320,9 @@ func TestTenantTemplateListAndHiddenResources(t *testing.T) {
 		t.Fatalf("template list %s %v", list.Data, err)
 	}
 	scopes.role, scopes.granted, scopes.assigned = tenantperm.RoleUser, true, true
-	page, _ := f.request(t, "GET", "/tenants/1/callback-events", "", cookie)
-	if page.Code != 200 || strings.Contains(string(page.Data), "payload") || strings.Contains(string(page.Data), "secret-envelope") {
-		t.Fatalf("callback page %+v", page)
-	}
-	detail, _ := f.request(t, "GET", "/tenants/1/callback-events/7", "", cookie)
-	if detail.Code != 200 || !strings.Contains(string(detail.Data), "tenant-payload") || strings.Contains(string(detail.Data), "secret-envelope") {
-		t.Fatalf("callback detail %+v", detail)
-	}
-	denied, _ := f.request(t, "GET", "/tenants/1/callback-events/8", "", cookie)
-	if denied.SubCode != 40401 {
-		t.Fatalf("hidden detail %+v", denied)
-	}
-	for _, tc := range []struct{ path, body string }{
-		{"/tenants/1/authorizers/wx/commit", `{"template_id":"43","user_version":"v1"}`},
-		{"/tenants/1/authorizers/wx/callback-events/8/replay", ""},
-		{"/tenants/1/authorizers/wxother/callback-events/7/replay", ""},
-	} {
-		res, _ := f.request(t, "POST", tc.path, tc.body, cookie)
-		if res.SubCode != 40401 || services.calls != 0 {
-			t.Fatalf("%s %+v calls=%d", tc.path, res, services.calls)
-		}
+	res, _ := f.request(t, "POST", "/tenants/1/authorizers/wx/commit", `{"template_id":"43","user_version":"v1"}`, cookie)
+	if res.SubCode != 40401 || services.calls != 0 {
+		t.Fatalf("hidden template %+v uploads=%d", res, services.calls)
 	}
 }
 

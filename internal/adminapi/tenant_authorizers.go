@@ -3,7 +3,6 @@ package adminapi
 import (
 	"github.com/gin-gonic/gin"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
@@ -60,14 +59,4 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 // The visibility check writes the error envelope when it denies a request.
 func (h TenantAuthorizers) CommitIfVisible(visible func(*gin.Context, int64) bool) gin.HandlerFunc {
 	return func(c *gin.Context) { h.api.commit(c, visible) }
-}
-
-func (h TenantAuthorizers) CallbackEvents(c *gin.Context, scope callback.TenantScope) {
-	h.api.callbackEvents(c, &scope)
-}
-func (h TenantAuthorizers) CallbackDetail(c *gin.Context, scope callback.TenantScope) {
-	h.api.callbackDetail(c, &scope)
-}
-func (h TenantAuthorizers) ReplayEvent(c *gin.Context, scope callback.TenantScope) {
-	h.api.replayEvent(c, &scope)
 }

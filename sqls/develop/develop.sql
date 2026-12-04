@@ -6,3 +6,9 @@
 -- 说明：本文件只放**上次归档之后**新增的 DDL，对存量库整份跑即可。
 --       攒够一轮后用 /sql-archive 冻结成 release/v<version>.sql，本文件重置为本占位。
 -- 上次归档：v0.0.20（已固化为 release/v0.0.20.sql）。
+
+ALTER TABLE platform_setting
+    ADD COLUMN sms_providers_enc TEXT NULL DEFAULT NULL COMMENT '有序短信供应商配置，AES-256-GCM 加密' AFTER sms_daily_limit;
+
+ALTER TABLE platform_setting
+    ADD COLUMN console_url VARCHAR(255) NOT NULL DEFAULT '' COMMENT '官网展示的工作台站点地址';

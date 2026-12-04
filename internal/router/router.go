@@ -2,6 +2,7 @@
 package router
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
@@ -9,6 +10,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/middleware"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
@@ -30,6 +32,10 @@ type RuntimeRegistry interface {
 	Pipeline() *callback.Pipeline
 }
 
+type PublicSiteReader interface {
+	ConsoleURL(context.Context) (string, error)
+}
+
 // Deps 是路由装配所需的全部依赖，由 main 构造后注入。
 // 禁止在包级持有这些对象。
 type Deps struct {
@@ -46,6 +52,8 @@ type Deps struct {
 
 	// User 为空时不注册 /api/v1。
 	User *userapi.API
+
+	PublicSite PublicSiteReader
 
 	// Ops 为空时不注册 /ops。
 	//
@@ -98,6 +106,17 @@ func New(d Deps) *gin.Engine {
 	}
 	if d.User != nil {
 		d.User.Register(r.Group("/api/v1"))
+	}
+	if d.PublicSite != nil {
+		r.GET("/api/public/v1/site", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			value, err := d.PublicSite.ConsoleURL(c.Request.Context())
+			if err != nil {
+				httpx.Fail(c, http.StatusInternalServerError, "读取官网设置失败", err)
+				return
+			}
+			httpx.OK(c, gin.H{"console_url": value})
+		})
 	}
 
 	// 运维接口：标准信封，靠共享密钥头鉴权，由 opsapi 自己挂在组最前。

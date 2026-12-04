@@ -153,9 +153,6 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 				r.GET("/stale/:appid/endpoint", route.Handler)
 			}
 		}
-		r.POST("/tenant/:appid/events/:id/replay", func(c *gin.Context) { h.ReplayEvent(c, callback.TenantScope{TenantID: second}) })
-		r.GET("/tenant/events", func(c *gin.Context) { h.CallbackEvents(c, callback.TenantScope{TenantID: first}) })
-		r.GET("/tenant/events/:id", func(c *gin.Context) { h.CallbackDetail(c, callback.TenantScope{TenantID: first}) })
 		request := func(method, path string, code int) string {
 			t.Helper()
 			req := httptest.NewRequest(method, path, nil)
@@ -195,11 +192,8 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 			if err := repo.MarkProcessed(ctx, e.ID, status, "original"); err != nil {
 				t.Fatal(err)
 			}
-			path := fmt.Sprintf("/tenant/%s/events/%d/replay", app, e.ID)
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
-			if !strings.Contains(w.Body.String(), `"subCode":40915`) {
-				t.Errorf("tenant replay status=%d: %s", status, w.Body)
+			if err := p.ReplayEvent(ctx, e, &second); !errors.Is(err, callback.ErrTenantLocalReplay) {
+				t.Errorf("tenant replay status=%d: %v", status, err)
 			}
 			rows, err := versions.List(ctx, app, false, 10, 0)
 			if err != nil || len(rows) != i || (i == 1 && (rows[0].Stage != mpversion.StageAuditing || rows[0].UserVersion != "new-trial")) {
@@ -212,9 +206,6 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 			}
 		}
 		suffix := fmt.Sprintf("/%d", id)
-		if !strings.Contains(request("GET", "/tenant/events"+suffix, 200), `"process_error":"已跳过处理"`) {
-			t.Fatal("missing tenant skip summary")
-		}
 		platform := "/admin/platform/callback-events"
 		request("POST", fmt.Sprintf("%s/%d/replay", platform, eventID), 200)
 		row, err := versions.Latest(ctx, app)
@@ -228,12 +219,6 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 		for _, path := range []string{platform + "?authorizer_appid=" + app, platform + suffix} {
 			if !strings.Contains(request("GET", path, 200), privateDiagnostic) {
 				t.Errorf("%s lost platform diagnostic", path)
-			}
-		}
-		for _, path := range []string{"/tenant/events", "/tenant/events" + suffix} {
-			body := request("GET", path, 200)
-			if strings.Contains(body, privateDiagnostic) || !strings.Contains(body, `"process_error":"处理失败"`) {
-				t.Errorf("%s exposes platform replay diagnostic", path)
 			}
 		}
 	})

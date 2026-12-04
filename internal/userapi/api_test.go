@@ -38,7 +38,7 @@ type fixture struct {
 	logs         *memoryLog
 }
 
-func newFixture(t *testing.T) fixture {
+func newFixture(t *testing.T, publicOrigins ...string) fixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	f := fixture{router: gin.New(), cache: cache.NewLocal(), accounts: &fakeAccounts{},
@@ -47,7 +47,7 @@ func newFixture(t *testing.T) fixture {
 	if err := f.router.SetTrustedProxies(nil); err != nil {
 		t.Fatal(err)
 	}
-	New(Deps{Oplog: f.logs, Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
+	New(Deps{PublicOrigins: publicOrigins, Oplog: f.logs, Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
 		Captcha: fakeCaptcha{}, SMS: f.codes, Sessions: usersession.NewStore(f.sessionCache)}).Register(f.router.Group("/api/v1"))
 	return f
 }
@@ -116,6 +116,54 @@ func TestCaptchaAndSMSRequests(t *testing.T) {
 	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"login","captcha_value":"ABCD"}`, nil)
 	if res.SubCode != httpx.SubSMSDailyQuotaExhausted {
 		t.Fatalf("daily quota = %+v", res)
+	}
+}
+
+func TestPublicSiteSession(t *testing.T) {
+	const origin = "https://www.example.com"
+	f := newFixture(t, origin)
+	check := func(path, requestOrigin string, cookie *http.Cookie) (*httptest.ResponseRecorder, response) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1"+path, nil)
+		if requestOrigin != "" {
+			req.Header.Set("Origin", requestOrigin)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		var body response
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", w.Body, err)
+		}
+		return w, body
+	}
+	const path = "/auth/site-session"
+	w, body := check(path, origin, nil)
+	if body.SubCode != httpx.SubNotLoggedIn || w.Header().Get("Access-Control-Allow-Origin") != origin ||
+		w.Header().Get("Access-Control-Allow-Credentials") != "true" || w.Header().Get("Vary") != "Origin" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("anonymous session = %+v, headers=%v", body, w.Header())
+	}
+	session := f.loginSMS(t)
+	w, body = check(path, origin, session)
+	if body.Code != 200 || string(body.Data) != `{"phone_masked":"138****0000"}` || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("active session = %+v, headers=%v", body, w.Header())
+	}
+	for _, other := range []string{"", "null", "https://other.example.com", origin + ".invalid"} {
+		w, body = check(path, other, session)
+		if body.Code != http.StatusForbidden || w.Header().Get("Access-Control-Allow-Origin") != "" || len(body.Data) != 0 {
+			t.Fatalf("origin %q = %+v, headers=%v", other, body, w.Header())
+		}
+	}
+	w, body = check("/auth/me", origin, session)
+	if body.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("CORS must be scoped to the site session endpoint, got headers=%v", w.Header())
+	}
+	f.request(t, http.MethodPost, "/auth/logout", "", session)
+	_, body = check(path, origin, session)
+	if body.SubCode != httpx.SubNotLoggedIn {
+		t.Fatalf("logged-out session = %+v", body)
 	}
 }
 

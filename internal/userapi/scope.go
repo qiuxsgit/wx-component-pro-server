@@ -133,7 +133,11 @@ func (a *API) authorize(c *gin.Context, perm tenantperm.Key, authorizerPath bool
 	if !ok {
 		return tenant.ErrNotFound
 	}
-	ctx, uid, store := c.Request.Context(), currentUser(c).ID, a.deps.Management
+	return a.authorizeTenant(c, id, currentUser(c).ID, perm, authorizerPath)
+}
+
+func (a *API) authorizeTenant(c *gin.Context, id, uid int64, perm tenantperm.Key, authorizerPath bool) error {
+	ctx, store := c.Request.Context(), a.deps.Management
 	tn, err := store.Get(ctx, id)
 	if err != nil {
 		return err

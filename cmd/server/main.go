@@ -28,6 +28,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
@@ -124,11 +125,14 @@ func run() error {
 	})
 
 	templatePolicies := mpdev.NewVisibilityRepository(db, ids)
+	smsProviders := sms.NewProviderStore(db, box)
+	settings := platformsetting.NewRepository(db)
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
 		Tenants:          tenant.NewRepository(db, ids),
-		Settings:         platformsetting.NewRepository(db),
+		SMSProviders:     smsProviders,
+		Settings:         settings,
 		Profiles:         registry.AuthorizerRepo(),
 		UserSessions:     usersession.NewStore(mc),
 		Setup:            setupSvc,
@@ -143,18 +147,19 @@ func run() error {
 		TokenAudit:       auditRecorder,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
+	userAPI, err := newUserAPI(db, ids, mc, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
 	if err != nil {
 		return err
 	}
 
 	r := router.New(router.Deps{
-		Logger:   logger,
-		Registry: registry,
-		Inner:    innerAPI,
-		Admin:    adminAPI,
-		User:     userAPI,
-		Ops:      newOpsAPI(cfg.Ops, auditRepo, logger),
+		Logger:     logger,
+		Registry:   registry,
+		Inner:      innerAPI,
+		Admin:      adminAPI,
+		User:       userAPI,
+		PublicSite: settings,
+		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger),
 	})
 
 	srv := &http.Server{

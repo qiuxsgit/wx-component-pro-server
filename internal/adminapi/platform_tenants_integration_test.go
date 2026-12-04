@@ -4,6 +4,7 @@ package adminapi_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,11 +26,13 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/userapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func TestPlatformTenantOperations(t *testing.T) {
@@ -76,9 +79,13 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := &http.Cookie{Name: adminsession.CookieAdmin, Value: id}
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := gin.New()
 	adminapi.New(adminapi.Deps{Users: users, AdminSession: as, Registry: &fakeRegistry{initialized: true}, Logger: slog.Default(),
-		Accounts: accounts, Tenants: tenants, Settings: settings, Profiles: profiles, UserSessions: sessions, Oplog: oplog.NewRepository(db, ids)}).Register(r.Group("/api/admin/v1"))
+		Accounts: accounts, Tenants: tenants, Settings: settings, SMSProviders: sms.NewProviderStore(db, box), Profiles: profiles, UserSessions: sessions, Oplog: oplog.NewRepository(db, ids)}).Register(r.Group("/api/admin/v1"))
 	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Sessions: sessions, Cache: mc}).Register(r.Group("/api/v1"))
 	check := func(cookie *http.Cookie, method, path, body string, want int) json.RawMessage {
 		t.Helper()
@@ -93,6 +100,61 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Helper()
 		return check(cookie, method, "/api/admin/v1"+path, body, want)
 	}
+	t.Run("public site URL", func(t *testing.T) {
+		const path = "/platform/public-site"
+		original, err := settings.ConsoleURL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = settings.UpdateConsoleURL(ctx, original) })
+		if denied := decode(t, do(r, "PUT", "/api/admin/v1"+path, `{"console_url":"https://console.example.com"}`)); denied.Code != 401 {
+			t.Fatalf("anonymous update = %+v", denied)
+		}
+		want := `{"console_url":"https://console.example.com"}`
+		if saved := string(call("PUT", path, `{"console_url":"https://Console.Example.com/"}`, 200)); saved != want {
+			t.Fatal(saved)
+		}
+		for _, invalid := range []string{`{}`, `{"console_url":null}`, `{"console_url":"javascript:alert(1)"}`} {
+			call("PUT", path, invalid, 400)
+		}
+		if current := string(call("GET", path, "", 200)); current != want {
+			t.Fatal(current)
+		}
+		if cleared := string(call("PUT", path, `{"console_url":""}`, 200)); cleared != `{"console_url":""}` {
+			t.Fatal(cleared)
+		}
+		var audits int
+		if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE action=? AND actor_id=? AND result=1", oplog.ActionPublicSiteUpdate, admin.ID).Scan(&audits); err != nil || audits != 2 {
+			t.Fatalf("public site audit records = %d, err = %v", audits, err)
+		}
+	})
+	t.Run("SMS provider secrets", func(t *testing.T) {
+		const path = "/platform/sms-providers"
+		var original sql.NullString
+		if err := db.QueryRow("SELECT sms_providers_enc FROM platform_setting WHERE id=-1").Scan(&original); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testdb.Exec(t, db, "UPDATE platform_setting SET sms_providers_enc=? WHERE id=-1", original) })
+		testdb.Exec(t, db, "UPDATE platform_setting SET sms_providers_enc=NULL WHERE id=-1")
+		call("PUT", path, `{"providers":[{"provider":"aliyun","enabled":true}]}`, 400)
+		call("PUT", path, `{"providers":[{"provider":"aliyun","enabled":true,"access_key_id":"fixture-ak-id","access_key_secret":"fixture-ak-secret","sign_name":"sign","template_code":"SMS_TEMPLATE"}]}`, 200)
+		call("PUT", path, `{"providers":[{"provider":"aliyun","enabled":true,"access_key_secret":"","sign_name":"edited","template_code":"SMS_TEMPLATE"}]}`, 200)
+		view := string(call("GET", path, "", 200))
+		var stored, audit string
+		if err := db.QueryRow("SELECT sms_providers_enc FROM platform_setting WHERE id=-1").Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow("SELECT detail FROM operation_log WHERE action=? AND actor_id=? AND result=1 ORDER BY id DESC LIMIT 1", oplog.ActionSMSProvidersUpdate, admin.ID).Scan(&audit); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(view+stored+audit, "fixture-ak") || !strings.Contains(view, `"access_key_secret_configured":true`) || !strings.Contains(audit, "access_key_secret_configured") {
+			t.Fatal("credential disclosure or missing status")
+		}
+		plain, err := box.Open(stored)
+		if err != nil || !strings.Contains(plain, "fixture-ak-id") || !strings.Contains(plain, "fixture-ak-secret") || !strings.Contains(plain, "edited") {
+			t.Fatal("encrypted provider update lost credentials")
+		}
+	})
 	// 额度为零也允许平台代建；无效设置不改变当前值。
 	call("PUT", "/platform/settings", `{"tenant_quota_default":0,"sms_daily_limit":0}`, 200)
 	settingsData := decodeMap(t, call("GET", "/platform/settings", "", 200))

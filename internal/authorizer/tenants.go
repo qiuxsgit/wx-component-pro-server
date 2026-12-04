@@ -20,7 +20,7 @@ func (r *Repository) TenantOf(ctx context.Context, appID string) (*int64, error)
 	return id, nil
 }
 
-// Summary contains the public fields shown in the tenant authorizer list.
+// Summary contains the public fields shared by the tenant and platform lists.
 type Summary struct {
 	AppID       string `json:"appid"`
 	AccountType int8   `json:"account_type"`
@@ -29,9 +29,15 @@ type Summary struct {
 	AuthStatus  int8   `json:"auth_status"`
 }
 
+// TenantSummary adds the WeChat service type used by the tenant console.
+type TenantSummary struct {
+	Summary
+	ServiceType int8 `json:"service_type"`
+}
+
 // ListProfilesForTenant limits users to their assignments within the owning tenant.
-func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64) ([]Summary, error) {
-	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status
+func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64) ([]TenantSummary, error) {
+	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status, a.service_type
         FROM authorizer a WHERE a.tenant_id = ?`
 	args := []any{tenantID}
 	if accountID != nil {
@@ -44,10 +50,10 @@ func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, 
 		return nil, fmt.Errorf("authorizer.ListProfilesForTenant: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck // read-only cursor
-	out := []Summary{}
+	out := []TenantSummary{}
 	for rows.Next() {
-		var p Summary
-		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus); err != nil {
+		var p TenantSummary
+		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus, &p.ServiceType); err != nil {
 			return nil, fmt.Errorf("authorizer.ListProfilesForTenant scan: %w", err)
 		}
 		out = append(out, p)

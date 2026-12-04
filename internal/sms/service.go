@@ -127,6 +127,9 @@ func (s *Service) Send(ctx context.Context, phone, scene, ip string) error {
 		if err := s.cache.ReturnQuota(stateCtx, keys); err != nil {
 			s.logger.ErrorContext(ctx, "sms: could not return reserved quotas")
 		}
+		if errors.Is(err, ErrUnavailable) {
+			return ErrUnavailable
+		}
 		return errSendFailed
 	}
 	sent = true

@@ -6,13 +6,12 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
 type TenantProfileStore interface {
-	ListProfilesForTenant(context.Context, int64, *int64) ([]authorizer.Summary, error)
+	ListProfilesForTenant(context.Context, int64, *int64) ([]authorizer.TenantSummary, error)
 }
 
 func (a *API) registerAuthorizers(g *gin.RouterGroup) {
@@ -30,9 +29,6 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 	})
 	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) { h.Templates(c, tenantID(c), a.deps.TemplatePolicies) })
 	a.reg(g, "POST", list+"/:appid/commit", tenantperm.MPCodeCommit, "", h.CommitIfVisible(a.templateVisible))
-	a.reg(g, "GET", "/tenants/:tid/callback-events", tenantperm.CallbackView, "", func(c *gin.Context) { h.CallbackEvents(c, callbackScope(c)) })
-	a.reg(g, "GET", "/tenants/:tid/callback-events/:id", tenantperm.CallbackView, "", func(c *gin.Context) { h.CallbackDetail(c, callbackScope(c)) })
-	a.reg(g, "POST", list+"/:appid/callback-events/:id/replay", tenantperm.CallbackReplay, "", func(c *gin.Context) { h.ReplayEvent(c, callbackScope(c)) })
 	for _, r := range h.Routes(PermMember, tenantID) {
 		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
 	}
@@ -50,14 +46,6 @@ func (a *API) listAuthorizers(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, gin.H{"items": profiles})
-}
-
-func callbackScope(c *gin.Context) callback.TenantScope {
-	scope := callback.TenantScope{TenantID: tenantID(c)}
-	if currentMembership(c).Role == tenantperm.RoleUser {
-		scope.AccountID = &currentUser(c).ID
-	}
-	return scope
 }
 
 func (a *API) templateVisible(c *gin.Context, id int64) bool {

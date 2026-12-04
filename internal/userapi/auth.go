@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -331,6 +332,23 @@ func (a *API) logout(c *gin.Context) {
 
 func (a *API) me(c *gin.Context) {
 	httpx.OK(c, accountResponse(currentUser(c)))
+}
+
+func (a *API) requirePublicOrigin(c *gin.Context) {
+	c.Writer.Header().Add("Vary", "Origin")
+	origin := c.GetHeader("Origin")
+	if origin == "" || !slices.Contains(a.deps.PublicOrigins, origin) {
+		httpx.ErrorL(c, http.StatusForbidden, "不允许此来源查询登录状态")
+		c.Abort()
+		return
+	}
+	c.Header("Access-Control-Allow-Origin", origin)
+	c.Header("Access-Control-Allow-Credentials", "true")
+	c.Next()
+}
+
+func (a *API) siteSession(c *gin.Context) {
+	httpx.OK(c, gin.H{"phone_masked": account.MaskPhone(currentUser(c).Phone)})
 }
 
 func currentUser(c *gin.Context) *account.Account {

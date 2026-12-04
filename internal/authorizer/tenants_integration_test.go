@@ -20,13 +20,14 @@ func TestTenantAuthorizerQueries(t *testing.T) {
 	account := int64(44)
 	repo := authorizer.NewRepository(db, nil)
 	for i, row := range []struct {
-		app    string
-		tenant any
+		app         string
+		tenant      any
+		serviceType int8
 	}{
-		{"t4_a", first}, {"t4_b", first}, {"t4_other", second}, {"t4_free", nil},
+		{"t4_a", first, 0}, {"t4_b", first, 2}, {"t4_other", second, 0}, {"t4_free", nil, 0},
 	} {
 		id := -4301 - i
-		testdb.Exec(t, db, "INSERT INTO authorizer (id,appid,tenant_id,created_at,updated_at) VALUES (?,?,?,NOW(6),NOW(6))", id, row.app, row.tenant)
+		testdb.Exec(t, db, "INSERT INTO authorizer (id,appid,tenant_id,service_type,created_at,updated_at) VALUES (?,?,?,?,NOW(6),NOW(6))", id, row.app, row.tenant, row.serviceType)
 		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM authorizer WHERE id=?", id) })
 	}
 	for i, row := range []struct {
@@ -51,19 +52,23 @@ func TestTenantAuthorizerQueries(t *testing.T) {
 	if !errors.Is(err, authorizer.ErrNotFound) {
 		t.Fatalf("absent: %v", err)
 	}
+	type profile struct {
+		app         string
+		serviceType int8
+	}
 	for _, tc := range []struct {
 		id   *int64
-		want []string
+		want []profile
 	}{
-		{nil, []string{"t4_a", "t4_b"}}, {&account, []string{"t4_a"}},
+		{nil, []profile{{"t4_a", 0}, {"t4_b", 2}}}, {&account, []profile{{"t4_a", 0}}},
 	} {
 		profiles, err := repo.ListProfilesForTenant(ctx, first, tc.id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []string
+		var got []profile
 		for _, p := range profiles {
-			got = append(got, p.AppID)
+			got = append(got, profile{p.AppID, p.ServiceType})
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("got %v want %v", got, tc.want)

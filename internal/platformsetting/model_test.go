@@ -32,3 +32,19 @@ func TestSettingsValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeConsoleURL(t *testing.T) {
+	for input, want := range map[string]string{
+		"": "", " https://Console.Example.com/ ": "https://console.example.com",
+		"http://localhost:8083": "http://localhost:8083", "https://console.example.com:8443": "https://console.example.com:8443",
+	} {
+		if got, err := platformsetting.NormalizeConsoleURL(input); err != nil || got != want {
+			t.Errorf("%q = %q, %v, want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"console.example.com", "https://user@console.example.com", "javascript:alert(1)", "https://console.example.com/login", "https://console.example.com?a=1", "https://console.example.com#fragment", "http://console.example.com"} {
+		if _, err := platformsetting.NormalizeConsoleURL(input); !errors.Is(err, platformsetting.ErrInvalidConsoleURL) {
+			t.Errorf("%q = %v, want ErrInvalidConsoleURL", input, err)
+		}
+	}
+}

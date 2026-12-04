@@ -17,6 +17,7 @@ import (
 )
 
 type AuthorizationFlow interface {
+	PreAuthCodeExpiry(context.Context) (string, int, error)
 	PreAuthCode(context.Context) (string, error)
 	ComponentAppID() string
 	Exchange(context.Context, string) (string, error)

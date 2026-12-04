@@ -25,6 +25,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
@@ -59,6 +60,7 @@ type Deps struct {
 	TemplatePolicies *mpdev.VisibilityRepository
 	Profiles         *authorizer.Repository
 	Settings         *platformsetting.Repository
+	SMSProviders     *sms.ProviderStore
 	UserSessions     *usersession.Store
 	Setup            SetupService
 	Users            UserStore

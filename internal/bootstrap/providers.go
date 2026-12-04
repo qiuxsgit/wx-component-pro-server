@@ -96,6 +96,14 @@ func (r *Registry) PreAuthCode(ctx context.Context) (string, error) {
 	return c.AuthFlow.PreAuthCode(ctx)
 }
 
+func (r *Registry) PreAuthCodeExpiry(ctx context.Context) (string, int, error) {
+	c, err := r.Components(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	return c.AuthFlow.PreAuthCodeExpiry(ctx)
+}
+
 // Exchange shares signed authorization event results with browser claims.
 func (r *Registry) Exchange(ctx context.Context, code string) (string, error) {
 	c, err := r.Components(ctx)

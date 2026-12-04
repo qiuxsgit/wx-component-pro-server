@@ -44,6 +44,10 @@ type ownershipRegistry struct {
 
 func (r ownershipRegistry) AuthorizerRepo() adminapi.AuthorizerStore { return r.profiles }
 func (r *ownershipRegistry) CallbackRepo() adminapi.CallbackStore    { return r.events }
+func (r *ownershipRegistry) PreAuthCodeExpiry(ctx context.Context) (string, int, error) {
+	code, err := r.PreAuthCode(ctx)
+	return code, 600, err
+}
 func (r *ownershipRegistry) Exchange(context.Context, string) (string, error) {
 	if r.afterExchange != nil {
 		r.afterExchange()
@@ -345,10 +349,9 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 		t.Fatal(rawB)
 	}
 
-	if !strings.Contains(customerData(tidA, eventPath), "historical-payload") {
-		t.Fatal("original tenant lost event")
+	if !strings.Contains(string(req("GET", "/platform"+eventPath, "", 200)), "historical-payload") {
+		t.Fatal("platform lost historical event")
 	}
-	call(customer, "GET", "/api/v1/tenants/"+tidB+eventPath, "", 40401)
 
 	// Older events can have no tenant snapshot. Resolve normal authorizer messages
 	// against their current owner; a contradictory signed payload stays platform-only.

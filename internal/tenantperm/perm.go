@@ -70,8 +70,6 @@ const (
 	MPDomain            Key = "mp.domain"
 	MPPrivacy           Key = "mp.privacy"
 	DispatchManage      Key = "dispatch.manage"
-	CallbackView        Key = "callback.view"
-	CallbackReplay      Key = "callback.replay"
 	TokenRefresh        Key = "token.refresh"
 )
 
@@ -107,8 +105,6 @@ var catalog = []Permission{
 	{MPDomain, "修改服务器域名", RoleUser, true, false},
 	{MPPrivacy, "修改隐私设置", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
-	{CallbackView, "查看回调流水（含明文）", RoleUser, true, false},
-	{CallbackReplay, "回放回调", RoleUser, true, false},
 	{TokenRefresh, "手动刷新授权方令牌", RoleUser, true, false},
 }
 
@@ -157,7 +153,7 @@ func Defaults(r Role) []Key {
 }
 
 // Normalize 校验一组要配置给角色 r 的权限点：去重、按清单顺序排列。
-// 任何一项未知或超出上限都返回错误，调用方据此整组拒绝，不做部分保存。
+// 已下线的两项回调权限可随老表单回传，其余未知或超出上限的权限会整组拒绝。
 // 空输入合法，表示收回该角色全部可配置权限。
 func Normalize(r Role, keys []Key) ([]Key, error) {
 	if !r.Configurable() {
@@ -165,6 +161,9 @@ func Normalize(r Role, keys []Key) ([]Key, error) {
 	}
 	want := make(map[Key]bool, len(keys))
 	for _, k := range keys {
+		if k == "callback.view" || k == "callback.replay" {
+			continue
+		}
 		if _, ok := byKey[k]; !ok {
 			return nil, fmt.Errorf("%w: %s", ErrUnknownKey, k)
 		}

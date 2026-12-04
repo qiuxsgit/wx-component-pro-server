@@ -52,6 +52,7 @@ type Deps struct {
 	Claims           ClaimStore
 	AuthFlow         AuthorizationFlow
 	RedirectHosts    []string
+	PublicOrigins    []string
 	Authorizers      adminapi.TenantAuthorizers
 	Profiles         TenantProfileStore
 	Management       ManagementStore
@@ -93,8 +94,10 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.reg(g, "POST", "/auth/login/password", PermCustom, skipAuthAudit, a.loginPassword)
 	a.reg(g, "POST", "/auth/password", PermCustom, oplog.ActionAccountPassword, a.resetPassword)
 	a.reg(g.Group("", a.requireUser), "POST", "/auth/logout", PermMember, skipAuthAudit, a.logout)
+	a.reg(g.Group("", a.requirePublicOrigin, a.requireUser), "GET", "/auth/site-session", PermMember, "", a.siteSession)
 
 	protected := g.Group("", a.requireUser, a.renewCookie)
+	a.registerScan(g, protected)
 	a.registerTenantRoutes(protected)
 	a.registerAuthorizers(protected)
 }

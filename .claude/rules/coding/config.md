@@ -40,8 +40,8 @@
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `USER_AUTH_REDIRECT_HOSTS` | (空) | 租户授权回跳允许的主机名，多个主机用逗号分隔。留空时无法生成租户授权链接 |
+| `USER_AUTH_PUBLIC_ORIGINS` | (空) | 官网登录态查询允许的 HTTP(S) 来源，多个用逗号分隔。每项包含协议、主机和必要的端口，不带路径 |
 | `CAPTCHA_PROVIDER` | `image` | 租户 API 人机验证，当前支持图形验证码 |
-| `ALIYUN_SMS_ACCESS_KEY_ID`、`ALIYUN_SMS_ACCESS_KEY_SECRET`、`ALIYUN_SMS_SIGN_NAME`、`ALIYUN_SMS_TEMPLATE_CODE` | (空) | 四项同时设置以启用租户短信，模板变量为 `code`。由 `server` 在加载基础环境后读取 |
 
 租户 API 使用 Secure Cookie，反代 `/api/v1/` 时走 HTTPS。沿用管理端的来源 IP 约定，最外层反代覆盖
 `X-Forwarded-For`，后端端口仅对可信代理开放，验证码和短信的 IP 限频据此区分客户端。

@@ -15,7 +15,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
 // 分页上限。管理端只服务自己的账号，没有一次拉几千行的正当理由。
@@ -32,7 +31,7 @@ func (a *API) registerPlatform(g *gin.RouterGroup) {
 	g.GET("/platform/status", a.platformStatus)
 	g.GET("/platform/callback-events", a.listCallbackEvents)
 	g.GET("/platform/callback-events/:id", a.getCallbackEvent)
-	a.write(g, http.MethodPost, "/platform/callback-events/:id/replay", string(tenantperm.CallbackReplay), a.replayCallbackEvent)
+	a.write(g, http.MethodPost, "/platform/callback-events/:id/replay", oplog.ActionPlatformCallbackReplay, a.replayCallbackEvent)
 }
 
 // platformStatus 汇报服务商自身的健康信号。
@@ -99,12 +98,7 @@ func clampInt(raw string, def, minVal, maxVal int) int {
 }
 
 func (a *API) listCallbackEvents(c *gin.Context) {
-	a.callbackEvents(c, nil)
-}
-
-func (a *API) callbackEvents(c *gin.Context, scope *callback.TenantScope) {
 	f := callback.ListFilter{
-		Scope:           scope,
 		InfoType:        c.Query("info_type"),
 		AuthorizerAppID: c.Query("authorizer_appid"),
 		Limit:           clampInt(c.Query("limit"), defaultPageSize, 1, maxPageSize),
@@ -150,7 +144,7 @@ func (a *API) callbackEvents(c *gin.Context, scope *callback.TenantScope) {
 			"info_type":        e.InfoType,
 			"msg_type":         e.MsgType,
 			"process_status":   e.ProcessStatus,
-			"process_error":    callbackProcessError(e, scope),
+			"process_error":    e.ProcessError,
 			"received_at":      e.ReceivedAt,
 		})
 	}
@@ -167,43 +161,17 @@ func idParam(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-// A platform replay may have used another tenant's current endpoint. Its
-// diagnostic can contain that endpoint's URL or response body.
-func callbackProcessError(e *callback.Event, scope *callback.TenantScope) string {
-	if scope == nil {
-		return e.ProcessError
-	}
-	switch e.ProcessStatus {
-	case callback.StatusFailed:
-		return "处理失败"
-	case callback.StatusSkipped:
-		return "已跳过处理"
-	default:
-		return ""
-	}
-}
-
-func callbackNotFound(c *gin.Context, scope *callback.TenantScope) {
-	if scope != nil {
-		httpx.ErrorS(c, httpx.SubNotFound, "流水不存在")
-		return
-	}
-	httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
-}
-
 // getCallbackEvent returns the platform detail, including the full payload.
-func (a *API) getCallbackEvent(c *gin.Context) { a.callbackDetail(c, nil) }
-
-func (a *API) callbackDetail(c *gin.Context, scope *callback.TenantScope) {
+func (a *API) getCallbackEvent(c *gin.Context) {
 	id, ok := idParam(c)
 	if !ok {
 		return
 	}
 
-	e, err := a.d.Registry.CallbackRepo().GetFiltered(c.Request.Context(), id, callback.ListFilter{Scope: scope})
+	e, err := a.d.Registry.CallbackRepo().GetFiltered(c.Request.Context(), id, callback.ListFilter{})
 	if err != nil {
 		if errors.Is(err, callback.ErrEventNotFound) {
-			callbackNotFound(c, scope)
+			httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
 			return
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水详情失败", err)
@@ -219,21 +187,10 @@ func (a *API) callbackDetail(c *gin.Context, scope *callback.TenantScope) {
 		"idempotency_key":  e.IdempotencyKey,
 		"payload":          string(e.Payload),
 		"process_status":   e.ProcessStatus,
-		"process_error":    callbackProcessError(e, scope),
+		"process_error":    e.ProcessError,
 		"received_at":      e.ReceivedAt,
 	})
 }
-
-// replayCallbackEvent 重放一条流水。
-//
-// 注意 authorized / updateauthorized 大概率会失败：它们携带的 authorization_code
-// 只有约 10 分钟有效期。重放对 unauthorized 与 component_verify_ticket 才真正有用。
-// 这一点前端要在按钮旁写清楚，否则会被当成 bug 报上来。
-//
-// **对事件下推特别有用**：业务消息没有那个 10 分钟时效问题。微信已直推一段时间，
-// callback_event 里攒着一批落进「未注册/未配置」分支的业务消息 ——
-// 下推配好之后这批可以直接回放补投给下游。
-func (a *API) replayCallbackEvent(c *gin.Context) { a.replayEvent(c, nil) }
 
 // Scope the audit only when the callback path and the stored message identify
 // the same authorizer. Older messages may carry the appid only in the path.
@@ -253,7 +210,8 @@ func replayAuditAppID(e *callback.Event) string {
 	return e.AuthorizerAppID
 }
 
-func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
+// replayCallbackEvent 重放一条流水。业务消息可补投给下游，授权事件的授权码可能已过期。
+func (a *API) replayCallbackEvent(c *gin.Context) {
 	id, ok := idParam(c)
 	if !ok {
 		return
@@ -264,23 +222,17 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 	// 不存在的 id 会正确地回 404「流水不存在」，而不是 409「尚未初始化」——
 	// 404 与 409 各归其位。
 	oplog.SetDetail(c, map[string]any{"event_id": strconv.FormatInt(id, 10)})
-	filter := callback.ListFilter{Scope: scope}
-	var tid *int64
-	if scope != nil {
-		filter.AuthorizerAppID = c.Param("appid")
-		tid = &scope.TenantID
-	}
-	e, err := a.d.Registry.CallbackRepo().GetFiltered(ctx, id, filter)
+	e, err := a.d.Registry.CallbackRepo().GetFiltered(ctx, id, callback.ListFilter{})
 	if err != nil {
 		if errors.Is(err, callback.ErrEventNotFound) {
-			callbackNotFound(c, scope)
+			httpx.ErrorL(c, http.StatusNotFound, "流水不存在")
 			return
 		}
 		httpx.Fail(c, http.StatusInternalServerError, "获取流水失败", err)
 		return
 	}
 	// Payload reads keep the historical tenant. A platform replay is a new operation on the current authorizer.
-	if scope == nil && a.d.Oplog != nil {
+	if a.d.Oplog != nil {
 		oplog.SetTarget(c, a.authorizerAuditTarget(ctx, replayAuditAppID(e)))
 	}
 	if e.RawEncrypted == "" {
@@ -304,25 +256,14 @@ func (a *API) replayEvent(c *gin.Context, scope *callback.TenantScope) {
 
 	// source 与 eventID 都来自刚读出来的这一行：前者让授权方的未注册报文能落到
 	// 下推转发器（而不是直接返 ErrNoHandler），后者拼进投递上下文交给下游做去重。
-	if !a.allowAuthorizerWrite(c) {
-		return
-	}
-	if err := replayer.ReplayEvent(ctx, e, tid); err != nil {
-		if scope != nil && errors.Is(err, callback.ErrTenantLocalReplay) {
-			httpx.ErrorS(c, httpx.SubReplayUnavailable, "租户无法重放本地处理的回调")
-			return
-		}
+	if err := replayer.ReplayEvent(ctx, e, nil); err != nil {
 		a.d.Logger.Error("adminapi: 重放失败", "event_id", id, "info_type", e.InfoType, "err", err)
 		// 重放失败要把原因写回流水，否则界面上看不出这次重放做了什么。
 		if markErr := a.d.Registry.CallbackRepo().MarkProcessed(
 			ctx, e.ID, callback.StatusFailed, err.Error()); markErr != nil {
 			a.d.Logger.Error("adminapi: 标记重放失败状态出错", "err", markErr)
 		}
-		message := "重放失败，详情见流水的处理错误"
-		if scope != nil {
-			message = "重放失败，请联系平台排查"
-		}
-		httpx.ErrorS(c, httpx.SubReplayUnavailable, message)
+		httpx.ErrorS(c, httpx.SubReplayUnavailable, "重放失败，详情见流水的处理错误")
 		return
 	}
 

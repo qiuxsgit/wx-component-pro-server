@@ -227,16 +227,19 @@ func TestReplaceRolePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPRelease, tenantperm.CallbackView}
+	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPRelease}
 	if err := e.tenants.ReplaceRolePermissions(ctx, tn.ID, tenantperm.RoleUser, want); err != nil {
 		t.Fatalf("ReplaceRolePermissions() error = %v", err)
 	}
+	testdb.Exec(t, e.db, `INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at)
+		VALUES (-2210021,?,?,'callback.view',NOW(6),NOW(6)), (-2210022,?,?,'callback.replay',NOW(6),NOW(6))`,
+		tn.ID, tenantperm.RoleUser, tn.ID, tenantperm.RoleUser)
 	got, err := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleUser)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("RolePermissions() = %v, %v, want %v", got, err, want)
 	}
 	// 只动 user，admin 保持默认。
-	if adm, _ := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); len(adm) != 15 {
+	if adm, _ := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); len(adm) != 13 {
 		t.Errorf("admin 权限被波及：%v", adm)
 	}
 
@@ -278,7 +281,7 @@ func TestReplaceRolePermissionsConcurrent(t *testing.T) {
 	requests := [][]tenantperm.Key{
 		{tenantperm.MPCodeCommit, tenantperm.MPAudit},
 		{tenantperm.MPRelease, tenantperm.MPDomain},
-		{tenantperm.CallbackView, tenantperm.CallbackReplay},
+		{tenantperm.DispatchManage, tenantperm.TokenRefresh},
 		{tenantperm.MPPrivacy, tenantperm.TokenRefresh},
 	}
 	results := make([]error, len(requests))

@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"fmt"
 	"log/slog"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
@@ -21,19 +20,11 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, flow userapi.AuthorizationFlow, templatePolicies *mpdev.VisibilityRepository) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, flow userapi.AuthorizationFlow, templatePolicies *mpdev.VisibilityRepository) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
 	}
-	var sender sms.Sender
-	if cfg.SMS.Enabled() {
-		sender, err = sms.NewAliyun(cfg.SMS.AccessKeyID, cfg.SMS.AccessKeySecret, cfg.SMS.SignName, cfg.SMS.TemplateCode)
-		if err != nil {
-			return nil, fmt.Errorf("初始化阿里云短信: %w", err)
-		}
-	}
-
 	settings := platformsetting.NewRepository(db)
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
@@ -42,6 +33,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, logger *slog.L
 		Claims:           profiles,
 		AuthFlow:         flow,
 		RedirectHosts:    cfg.RedirectHosts,
+		PublicOrigins:    cfg.PublicOrigins,
 		Profiles:         profiles,
 		Authorizers:      handlers,
 		Accounts:         account.NewRepository(db, ids),

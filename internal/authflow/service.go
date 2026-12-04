@@ -100,18 +100,23 @@ func callWithComponentToken[T any](ctx context.Context, comp ComponentTokenProvi
 
 // PreAuthCode 取预授权码。
 func (s *Service) PreAuthCode(ctx context.Context) (string, error) {
-	code, err := callWithComponentToken(ctx, s.comp, "authflow.PreAuthCode",
-		func(ctx context.Context, compToken string) (string, error) {
-			code, _, err := s.wx.CreatePreAuthCode(ctx, compToken, s.componentAppID)
-			return code, err
-		})
-	if err != nil {
-		return "", err
+	code, _, err := s.PreAuthCodeExpiry(ctx)
+	return code, err
+}
+
+func (s *Service) PreAuthCodeExpiry(ctx context.Context) (string, int, error) {
+	type preAuth struct {
+		code    string
+		seconds int
 	}
-	if code == "" {
-		return "", fmt.Errorf("authflow.PreAuthCode: 微信返回空预授权码")
+	result, err := callWithComponentToken(ctx, s.comp, "authflow.PreAuthCode", func(ctx context.Context, token string) (preAuth, error) {
+		code, seconds, err := s.wx.CreatePreAuthCode(ctx, token, s.componentAppID)
+		return preAuth{code, seconds}, err
+	})
+	if err == nil && result.code == "" {
+		err = fmt.Errorf("authflow.PreAuthCode: 微信返回空预授权码")
 	}
-	return code, nil
+	return result.code, result.seconds, err
 }
 
 // CompleteAuthorization 用授权码换授权信息并落库，返回授权方 appid。
