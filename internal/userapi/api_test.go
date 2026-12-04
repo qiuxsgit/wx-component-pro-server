@@ -539,7 +539,9 @@ func (c *failingIndexCache) DelIndex(ctx context.Context, index string) error {
 	return c.Cache.DelIndex(ctx, index)
 }
 
-func (f fakeSettings) Get(context.Context) (*platformsetting.Settings, error) { return f.row, nil }
+func (f fakeSettings) TenantQuotaDefault(context.Context) (int, error) {
+	return f.row.TenantQuotaDefault, nil
+}
 
 type fakeTenants struct {
 	list      []tenant.Membership

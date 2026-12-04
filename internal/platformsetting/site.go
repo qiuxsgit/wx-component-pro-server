@@ -1,0 +1,134 @@
+package platformsetting
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+)
+
+type PublicSite struct {
+	ConsoleURL   string  `json:"console_url"`
+	PlatformName string  `json:"platform_name"`
+	IconURL      *string `json:"icon_url"`
+}
+
+type SiteSettings struct {
+	PublicSite
+	IconFileID string `json:"icon_file_id"`
+}
+
+type SiteUpdate struct {
+	ConsoleURL   *string `json:"console_url"`
+	PlatformName *string `json:"platform_name"`
+	IconFileID   *string `json:"icon_file_id"`
+	IconOrigin   string  `json:"-"`
+}
+
+func (r *Repository) GFSConfig(ctx context.Context) (*gfs.Client, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT config_key, config_value FROM system_config WHERE config_key IN (?, ?, ?, ?)`,
+		KeyGFSURL, KeyGFSAppID, KeyGFSAppSecret, KeyGFSPublicReadSecret)
+	if err != nil {
+		return nil, fmt.Errorf("read GFS settings: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	values := make(map[string]string, 4)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("scan GFS settings: %w", err)
+		}
+		values[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read GFS settings rows: %w", err)
+	}
+	if values[KeyGFSURL] == "" || values[KeyGFSAppID] == "" || values[KeyGFSAppSecret] == "" || values[KeyGFSPublicReadSecret] == "" {
+		return nil, gfs.ErrNotConfigured
+	}
+	url := values[KeyGFSURL]
+	return gfs.New(gfs.Config{
+		URL: url, AppID: values[KeyGFSAppID],
+		AppSecret:        r.openGFSSecret(values[KeyGFSAppSecret], url),
+		PublicReadSecret: r.openGFSSecret(values[KeyGFSPublicReadSecret], url),
+	})
+}
+
+func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
+	site, err := r.Site(ctx)
+	return site.PublicSite, err
+}
+
+func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
+	const q = `SELECT p.console_url, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin
+		FROM platform_setting AS p LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
+	var result SiteSettings
+	var origin string
+	err := r.db.QueryRowContext(ctx, q, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.PlatformName, &result.IconFileID, &origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SiteSettings{}, ErrMissingRow
+	}
+	if err != nil {
+		return SiteSettings{}, fmt.Errorf("read public site settings: %w", err)
+	}
+	if result.IconFileID != "" {
+		id, parseErr := strconv.ParseInt(result.IconFileID, 10, 64)
+		client, configErr := r.GFSConfig(ctx)
+		if parseErr == nil && id > 0 && configErr == nil && client.Origin() == origin {
+			value := client.ReadURL(id)
+			result.IconURL = &value
+		}
+	}
+	return result, nil
+}
+
+func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
+	if change.ConsoleURL != nil {
+		value, err := NormalizeConsoleURL(*change.ConsoleURL)
+		if err != nil {
+			return err
+		}
+		change.ConsoleURL = &value
+	}
+	if change.PlatformName != nil {
+		value, err := NormalizePlatformName(*change.PlatformName)
+		if err != nil {
+			return err
+		}
+		change.PlatformName = &value
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin public site settings update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no effect after commit
+	if change.ConsoleURL != nil || change.IconFileID != nil {
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM platform_setting WHERE id=? FOR UPDATE`, singletonID).Scan(&id); err != nil {
+			return fmt.Errorf("lock public site settings: %w", err)
+		}
+		var origin *string
+		if change.IconFileID != nil {
+			origin = &change.IconOrigin
+		}
+		const q = `UPDATE platform_setting SET console_url=COALESCE(?, console_url),
+			public_site_icon_file_id=COALESCE(?, public_site_icon_file_id), public_site_icon_origin=COALESCE(?, public_site_icon_origin),
+			updated_at=NOW(6) WHERE id=?`
+		if _, err := tx.ExecContext(ctx, q, change.ConsoleURL, change.IconFileID, origin, id); err != nil {
+			return fmt.Errorf("write public site settings: %w", err)
+		}
+	}
+	if change.PlatformName != nil {
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM system_config WHERE config_key=? FOR UPDATE`, KeyPlatformName).Scan(&id); err != nil {
+			return fmt.Errorf("lock platform name setting: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE system_config SET config_value=?, updated_at=NOW(6) WHERE id=?`, *change.PlatformName, id); err != nil {
+			return fmt.Errorf("write platform name: %w", err)
+		}
+	}
+	return tx.Commit()
+}

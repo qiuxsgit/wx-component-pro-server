@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 )
 
 const (
@@ -44,7 +43,7 @@ type Sender interface {
 }
 
 type settingsReader interface {
-	Get(context.Context) (*platformsetting.Settings, error)
+	SMSDailyLimit(context.Context) (int, error)
 }
 
 type Service struct {
@@ -90,7 +89,7 @@ func (s *Service) Send(ctx context.Context, phone, scene, ip string) error {
 		}
 	}()
 
-	settings, err := s.settings.Get(ctx)
+	dailyLimit, err := s.settings.SMSDailyLimit(ctx)
 	if err != nil {
 		return fmt.Errorf("sms: read platform settings: %w", err)
 	}
@@ -99,13 +98,13 @@ func (s *Service) Send(ctx context.Context, phone, scene, ip string) error {
 		return fmt.Errorf("sms: generate verification code: %w", err)
 	}
 	code := fmt.Sprintf("%06d", number.Int64())
-	quotas := sendQuotas(time.Now(), phone, ip, settings.SMSDailyLimit)
+	quotas := sendQuotas(time.Now(), phone, ip, dailyLimit)
 	exceeded, err := s.cache.TakeQuota(ctx, quotas)
 	if err != nil {
 		return errors.New("sms: could not reserve quotas")
 	}
 	if exceeded == len(quotas)-1 {
-		s.logger.ErrorContext(ctx, "sms: platform daily quota exhausted", "limit", settings.SMSDailyLimit)
+		s.logger.ErrorContext(ctx, "sms: platform daily quota exhausted", "limit", dailyLimit)
 		return ErrDailyQuota
 	}
 	if exceeded >= 0 {

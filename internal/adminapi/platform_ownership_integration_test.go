@@ -184,7 +184,12 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			if !strings.HasPrefix(route.Path, base+"/") || route.Method == "GET" || strings.HasPrefix(route.Path, base+"/setup/") || route.Path == base+"/auth/login" || route.Path == base+"/auth/logout" {
 				continue
 			}
-			path := strings.NewReplacer(":appid", "bad!appid", ":tid", "bad", ":id", "bad").Replace(route.Path)
+			switch route.Path {
+			case base + "/accounts/:id/phone", base + "/platform/public-site/upload-token":
+				// Phone reveal audits the actual disclosure; issuing an upload policy does not mutate settings.
+				continue
+			}
+			path := strings.NewReplacer(":appid", "bad!appid", ":tid", "bad", ":id", "bad", ":key", "missing").Replace(route.Path)
 			before := countLogs()
 			w := doWithCookie(r, route.Method, path, "{", operator)
 			if after := countLogs(); after != before+1 {

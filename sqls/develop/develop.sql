@@ -48,3 +48,25 @@ ALTER TABLE tenant
 UPDATE tenant
 SET identifier = CONCAT('ws-', LOWER(HEX(RANDOM_BYTES(16))))
 WHERE identifier IS NULL;
+
+-- 服务商配置保留 singleton='X'，运营设置由 admin-cli migrate-platform-settings 手动预置。
+ALTER TABLE system_config
+    MODIFY COLUMN singleton CHAR(1) NULL DEFAULT 'X' COMMENT '服务商配置为 X，运营配置为 NULL';
+
+ALTER TABLE system_config
+    ADD COLUMN config_key VARCHAR(64) COLLATE utf8mb4_0900_bin NULL DEFAULT NULL COMMENT '运营配置键';
+
+ALTER TABLE system_config
+    ADD COLUMN config_value TEXT NULL DEFAULT NULL COMMENT '运营配置值，密钥以密文保存';
+
+ALTER TABLE system_config
+    ADD COLUMN remark VARCHAR(500) NOT NULL DEFAULT '' COMMENT '运营配置备注';
+
+ALTER TABLE system_config
+    ADD UNIQUE KEY uk_system_config_config_key (config_key);
+
+ALTER TABLE platform_setting
+    ADD COLUMN public_site_icon_file_id VARCHAR(32) NOT NULL DEFAULT '' COMMENT '官网图标的 GFS 文件 ID';
+
+ALTER TABLE platform_setting
+    ADD COLUMN public_site_icon_origin VARCHAR(512) NOT NULL DEFAULT '' COMMENT '保存官网图标时的 GFS 地址和应用标识';

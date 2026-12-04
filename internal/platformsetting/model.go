@@ -1,4 +1,4 @@
-// Package platformsetting 管理平台运营方可调的全局设置。单行表，预置行 id = -1。
+// Package platformsetting 管理平台运营配置、官网设置及额度。
 package platformsetting
 
 import (
@@ -20,9 +20,7 @@ const (
 )
 
 var (
-	// ErrMissingRow 表示预置行不在：develop.sql 没执行完整。不回退默认值 ——
-	// 静默用默认值会让「平台改了设置却不生效」变成查不动的问题。
-	ErrMissingRow        = errors.New("platformsetting: 缺少预置行 id=-1，先执行 sqls/develop/develop.sql")
+	ErrMissingRow        = errors.New("platformsetting: 缺少预置行 id=-1，请先补齐数据库基线")
 	ErrInvalid           = errors.New("platformsetting: 取值越界")
 	ErrInvalidConsoleURL = errors.New("请输入工作台的 HTTPS 站点地址，例如 https://console.example.com")
 )
@@ -57,11 +55,15 @@ type Settings struct {
 
 // Validate 校验取值范围。
 func (s Settings) Validate() error {
-	if s.TenantQuotaDefault < 0 || s.TenantQuotaDefault > MaxTenantQuota {
-		return fmt.Errorf("%w: tenant_quota_default 须在 0..%d", ErrInvalid, MaxTenantQuota)
+	if err := validateQuota(KeyTenantQuotaDefault, s.TenantQuotaDefault, MaxTenantQuota); err != nil {
+		return err
 	}
-	if s.SMSDailyLimit < 0 || s.SMSDailyLimit > MaxSMSDailyLimit {
-		return fmt.Errorf("%w: sms_daily_limit 须在 0..%d", ErrInvalid, MaxSMSDailyLimit)
+	return validateQuota(KeySMSDailyLimit, s.SMSDailyLimit, MaxSMSDailyLimit)
+}
+
+func validateQuota(key string, value, max int) error {
+	if value < 0 || value > max {
+		return fmt.Errorf("%w: %s 须在 0..%d", ErrInvalid, key, max)
 	}
 	return nil
 }

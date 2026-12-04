@@ -27,8 +27,11 @@ func (a *API) registerTenantOperations(g *gin.RouterGroup) {
 	a.write(g, http.MethodPut, "/platform/sms-providers", oplog.ActionSMSProvidersUpdate, a.updateSMSProviders)
 	g.GET("/platform/settings", a.getSettings)
 	a.write(g, http.MethodPut, "/platform/settings", oplog.ActionPlatformSettingsUpdate, a.updateSettings)
+	g.GET("/platform/system-settings", a.listSystemSettings)
+	a.write(g, http.MethodPatch, "/platform/system-settings/:key", oplog.ActionPlatformSettingsUpdate, a.updateSystemSetting)
 	g.GET("/platform/public-site", a.getPublicSite)
 	a.write(g, http.MethodPut, "/platform/public-site", oplog.ActionPublicSiteUpdate, a.updatePublicSite)
+	g.POST("/platform/public-site/upload-token", a.publicSiteUploadToken)
 }
 
 func positiveParam(c *gin.Context, name string) (int64, bool) {

@@ -54,7 +54,26 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		}
 	})
 	ids := testdb.IDGen(t, db, "account", "tenant", "tenant_member", "tenant_role_permission")
-	settings := platformsetting.NewRepository(db)
+	settings := platformsetting.NewRepository(db, nil)
+	original, err := settings.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := settings.Update(ctx, *original); err != nil {
+			t.Error(err)
+		}
+	})
+	setQuota := func(key, value string) {
+		t.Helper()
+		var remark string
+		if err := db.QueryRow("SELECT remark FROM system_config WHERE config_key=?", key).Scan(&remark); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := settings.UpdateSetting(ctx, key, &value, remark); err != nil {
+			t.Fatal(err)
+		}
+	}
 	codes := &captureSender{}
 	logger := slog.New(slog.DiscardHandler)
 	api := userapi.New(userapi.Deps{
@@ -86,7 +105,12 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 			SubCode int             `json:"subCode"`
 			Data    json.RawMessage `json:"data"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || w.Code != 200 || envelope.Code != wantCode {
+		wantStatus := wantCode
+		if wantCode >= 1000 {
+			wantStatus = wantCode / 100
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || w.Code != 200 ||
+			envelope.Code != wantStatus || (wantCode >= 1000 && envelope.SubCode != wantCode) {
 			t.Fatalf("%s %s = HTTP %d, %s", method, path, w.Code, w.Body.String())
 		}
 		if wantCode == http.StatusUnauthorized && envelope.SubCode != httpx.SubNotLoggedIn {
@@ -99,16 +123,26 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		}
 		return w.Result().Cookies()
 	}
-
-	var challenge captcha.Challenge
-	request(http.MethodGet, "/auth/captcha", nil, http.StatusOK, &challenge)
-	answer, found, err := mc.Get(ctx, "wxcp:captcha:"+challenge.CaptchaID)
-	if err != nil || !found {
-		t.Fatalf("未保存图形挑战: %v", err)
+	smsRequest := func(phone, scene string, wantCode int) {
+		t.Helper()
+		var challenge captcha.Challenge
+		request(http.MethodGet, "/auth/captcha", nil, http.StatusOK, &challenge)
+		answer, found, err := mc.Get(ctx, "wxcp:captcha:"+challenge.CaptchaID)
+		if err != nil || !found {
+			t.Fatalf("未保存图形挑战: %v", err)
+		}
+		request(http.MethodPost, "/auth/sms-code", map[string]string{
+			"phone": phone, "scene": scene, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
+		}, wantCode, nil)
 	}
-	request(http.MethodPost, "/auth/sms-code", map[string]string{
-		"phone": phone, "scene": sms.SceneRegister, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
-	}, http.StatusOK, nil)
+
+	setQuota(platformsetting.KeySMSDailyLimit, "0")
+	smsRequest(phone, sms.SceneRegister, httpx.SubSMSDailyQuotaExhausted)
+	if codes.phone != "" {
+		t.Fatal("额度为零仍调用了短信供应商")
+	}
+	setQuota(platformsetting.KeySMSDailyLimit, "500")
+	smsRequest(phone, sms.SceneRegister, http.StatusOK)
 	if codes.phone != phone || len(codes.code) != 6 {
 		t.Fatalf("短信发送参数不正确")
 	}
@@ -120,6 +154,9 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	}
 	cookie = login[0]
 	request(http.MethodPost, "/auth/register", payload, http.StatusBadRequest, nil)
+	setQuota(platformsetting.KeyTenantQuotaDefault, "0")
+	request(http.MethodPost, "/tenants", map[string]string{"name": "itest-p2-tenant"}, httpx.SubTenantQuotaExceeded, nil)
+	setQuota(platformsetting.KeyTenantQuotaDefault, "1")
 	request(http.MethodPost, "/tenants", map[string]string{"name": "itest-p2-tenant"}, http.StatusCreated, nil)
 	var memberships []struct {
 		ID   string `json:"tenant_id"`
@@ -133,14 +170,7 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	request(http.MethodGet, "/auth/me", nil, http.StatusUnauthorized, nil)
 
 	cookie = nil
-	request(http.MethodGet, "/auth/captcha", nil, http.StatusOK, &challenge)
-	answer, found, err = mc.Get(ctx, "wxcp:captcha:"+challenge.CaptchaID)
-	if err != nil || !found {
-		t.Fatalf("未保存登录图形挑战: %v", err)
-	}
-	request(http.MethodPost, "/auth/sms-code", map[string]string{
-		"phone": smsOnlyPhone, "scene": sms.SceneLogin, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
-	}, http.StatusOK, nil)
+	smsRequest(smsOnlyPhone, sms.SceneLogin, http.StatusOK)
 	login = request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": smsOnlyPhone, "code": codes.code}, http.StatusOK, nil)
 	if len(login) != 1 || login[0].Name != usersession.CookieName {
 		t.Fatalf("首登会话未签发")

@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/middleware"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -46,7 +49,11 @@ func TestPlatformTenantOperations(t *testing.T) {
 	mc := &cleanupCache{Cache: cache.NewRedis(addr, "", 0)}
 	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account", "admin_user", "operation_log", "authorizer")
 	tenants, accounts := tenant.NewRepository(db, ids), account.NewRepository(db, ids)
-	settings := platformsetting.NewRepository(db)
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := platformsetting.NewRepository(db, box)
 	profiles := authorizer.NewRepository(db, ids)
 	prev, err := settings.Get(ctx)
 	if err != nil {
@@ -80,13 +87,9 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := &http.Cookie{Name: adminsession.CookieAdmin, Value: id}
-	box, err := secretbox.New(strings.Repeat("ab", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := gin.New()
 	r.Use(middleware.RequestID())
-	adminapi.New(adminapi.Deps{Users: users, AdminSession: as, Registry: &fakeRegistry{initialized: true}, Logger: slog.Default(),
+	adminapi.New(adminapi.Deps{Users: users, AdminSession: as, Registry: &fakeRegistry{initialized: true}, Logger: slog.Default(), MC: mc,
 		Accounts: accounts, Tenants: tenants, Settings: settings, SMSProviders: sms.NewProviderStore(db, box), Profiles: profiles, UserSessions: sessions, Oplog: oplog.NewRepository(db, ids)}).Register(r.Group("/api/admin/v1"))
 	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Sessions: sessions, Cache: mc}).Register(r.Group("/api/v1"))
 	check := func(cookie *http.Cookie, method, path, body string, want int) json.RawMessage {
@@ -102,6 +105,83 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Helper()
 		return check(cookie, method, "/api/admin/v1"+path, body, want)
 	}
+	t.Run("system settings", func(t *testing.T) {
+		const path = "/platform/system-settings"
+		for _, key := range []string{"tenant_quota_default", "sms_daily_limit", "gfs_url", "gfs_app_secret"} {
+			var value, remark string
+			if err := db.QueryRow("SELECT config_value, remark FROM system_config WHERE config_key=?", key).Scan(&value, &remark); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				testdb.Exec(t, db, "UPDATE system_config SET config_value=?, remark=? WHERE config_key=?", value, remark, key)
+			})
+		}
+		call("PATCH", path+"/sms_daily_limit", `{"value":"27","remark":"keep SMS remark"}`, 200)
+		call("PATCH", path+"/tenant_quota_default", `{"value":"0","remark":""}`, 200)
+		summary := decodeMap(t, call("GET", "/platform/settings", "", 200))
+		if summary["tenant_quota_default"] != float64(0) || summary["sms_daily_limit"] != float64(27) {
+			t.Fatalf("legacy summary = %v", summary)
+		}
+		call("PATCH", path+"/tenant_quota_default", `{"value":"1.5","remark":""}`, 400)
+		call("PATCH", path+"/missing", `{"value":"0","remark":""}`, 404)
+
+		const secret = "gfs-fixture-secret"
+		const gfsURL = "https://gfs.example.test"
+		call("PATCH", path+"/gfs_url", `{"value":"","remark":""}`, 200)
+		call("PATCH", path+"/gfs_app_secret", `{"value":"`+secret+`","remark":""}`, 400)
+		call("PATCH", path+"/gfs_url", `{"value":"`+gfsURL+`/","remark":""}`, 200)
+		update := call("PATCH", path+"/gfs_app_secret", `{"value":"`+secret+`","remark":"new credential"}`, 200)
+		if row := decodeMap(t, update); row["key"] != "gfs_app_secret" || row["secret"] != true || row["configured"] != true || row["value"] != nil {
+			t.Fatalf("masked PATCH response = %v", row)
+		}
+		var encrypted string
+		if err := db.QueryRow("SELECT config_value FROM system_config WHERE config_key='gfs_app_secret'").Scan(&encrypted); err != nil {
+			t.Fatal(err)
+		}
+		plain, err := box.Open(encrypted)
+		var bound struct{ URL, Value string }
+		if err != nil || json.Unmarshal([]byte(plain), &bound) != nil || bound.URL != gfsURL || bound.Value != secret {
+			t.Fatal("configured secret was not bound to its URL and encrypted in system_config")
+		}
+		call("PATCH", path+"/gfs_app_secret", `{"value":"","remark":"edited remark"}`, 200)
+		var stored string
+		if err := db.QueryRow("SELECT config_value FROM system_config WHERE config_key='gfs_app_secret'").Scan(&stored); err != nil || stored != encrypted {
+			t.Fatal("editing the remark changed the encrypted secret")
+		}
+
+		raw := call("GET", path, "", 200)
+		if strings.Contains(string(raw), encrypted) || strings.Contains(string(raw), secret) {
+			t.Fatal("GET response exposes GFS secret")
+		}
+		var list struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) < 7 {
+			t.Fatalf("system settings GET response = %s (%v)", raw, err)
+		}
+		items := make(map[string]map[string]any, len(list.Items))
+		for _, row := range list.Items {
+			items[row["key"].(string)] = row
+		}
+		if row := items["sms_daily_limit"]; row["value"] != "27" || row["remark"] != "keep SMS remark" {
+			t.Fatalf("editing tenant quota changed SMS row: %v", row)
+		}
+		if row := items["gfs_app_secret"]; row["remark"] != "edited remark" || row["configured"] != true || row["value"] != nil {
+			t.Fatalf("masked GET row = %v", row)
+		}
+		call("PATCH", path+"/gfs_url", `{"value":"https://other-gfs.example.test","remark":""}`, 200)
+		afterChange := decodeMap(t, call("PATCH", path+"/gfs_app_secret", `{"remark":"edited remark"}`, 200))
+		if afterChange["configured"] != false || afterChange["value"] != nil {
+			t.Fatalf("old secret remained configured after changing GFS URL: %v", afterChange)
+		}
+		var detail string
+		err = db.QueryRow(`SELECT detail FROM operation_log WHERE actor_id=? AND actor_name=? AND action='platform.settings.update'
+			AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.key'))='gfs_app_secret' ORDER BY created_at DESC LIMIT 1`, admin.ID, admin.Username).Scan(&detail)
+		audit := decodeMap(t, json.RawMessage(detail))
+		if err != nil || len(audit) != 1 || audit["key"] != "gfs_app_secret" {
+			t.Fatalf("settings audit detail = %q, %v", detail, err)
+		}
+	})
 	t.Run("public site URL", func(t *testing.T) {
 		const path = "/platform/public-site"
 		original, err := settings.ConsoleURL(ctx)
@@ -112,22 +192,102 @@ func TestPlatformTenantOperations(t *testing.T) {
 		if denied := decode(t, do(r, "PUT", "/api/admin/v1"+path, `{"console_url":"https://console.example.com"}`)); denied.Code != 401 {
 			t.Fatalf("anonymous update = %+v", denied)
 		}
-		want := `{"console_url":"https://console.example.com"}`
-		if saved := string(call("PUT", path, `{"console_url":"https://Console.Example.com/"}`, 200)); saved != want {
+		const want = "https://console.example.com"
+		if saved := decodeMap(t, call("PUT", path, `{"console_url":"https://Console.Example.com/"}`, 200)); saved["console_url"] != want {
 			t.Fatal(saved)
 		}
 		for _, invalid := range []string{`{}`, `{"console_url":null}`, `{"console_url":"javascript:alert(1)"}`} {
 			call("PUT", path, invalid, 400)
 		}
-		if current := string(call("GET", path, "", 200)); current != want {
+		if current := decodeMap(t, call("GET", path, "", 200)); current["console_url"] != want {
 			t.Fatal(current)
 		}
-		if cleared := string(call("PUT", path, `{"console_url":""}`, 200)); cleared != `{"console_url":""}` {
+		if cleared := decodeMap(t, call("PUT", path, `{"console_url":""}`, 200)); cleared["console_url"] != "" {
 			t.Fatal(cleared)
 		}
 		var audits int
 		if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE action=? AND actor_id=? AND result=1", oplog.ActionPublicSiteUpdate, admin.ID).Scan(&audits); err != nil || audits != 2 {
 			t.Fatalf("public site audit records = %d, err = %v", audits, err)
+		}
+	})
+	t.Run("public site icon upload", func(t *testing.T) {
+		const path = "/platform/public-site"
+		const fid = "9007199254740993"
+		var ticketPath atomic.Value
+		ticketPath.Store("wxcp-site-icons/other/upload.png")
+		gfsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/read/url/"):
+				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":"https://test-bucket.oss.example.com/%s"}}`, ticketPath.Load().(string))
+			case r.URL.Path == "/alioss/objects/"+fid+"/metadata":
+				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":%s,"fileSize":4096,"contentType":"image/png","imageMetadata":{"format":"png"}}}`, fid)
+			default:
+				t.Errorf("unexpected GFS request: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(gfsServer.Close)
+		var originalFile, originalOrigin string
+		if err := db.QueryRow("SELECT public_site_icon_file_id, public_site_icon_origin FROM platform_setting WHERE id=-1").Scan(&originalFile, &originalOrigin); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			testdb.Exec(t, db, "UPDATE platform_setting SET public_site_icon_file_id=?, public_site_icon_origin=? WHERE id=-1", originalFile, originalOrigin)
+		})
+		for _, config := range []struct{ key, value string }{
+			{"gfs_url", gfsServer.URL}, {"gfs_app_id", "fixture-app"}, {"gfs_app_secret", "fixture-app-secret"},
+			{"gfs_public_read_secret", "fixture-read-secret"}, {"platform_name", "开源站"},
+		} {
+			key, value := config.key, config.value
+			var originalValue, originalRemark string
+			if err := db.QueryRow("SELECT config_value, remark FROM system_config WHERE config_key=?", key).Scan(&originalValue, &originalRemark); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				testdb.Exec(t, db, "UPDATE system_config SET config_value=?, remark=? WHERE config_key=?", originalValue, originalRemark, key)
+			})
+			if _, err := settings.UpdateSetting(ctx, key, &value, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if denied := decode(t, do(r, "POST", "/api/admin/v1"+path+"/upload-token", "")); denied.Code != 401 {
+			t.Fatalf("anonymous upload token = %+v", denied)
+		}
+		result := decodeMap(t, call("POST", path+"/upload-token", "", 200))
+		ticket, ok := result["upload_ticket"].(string)
+		if !ok || ticket == "" || result["gfsHost"] != gfsServer.URL {
+			t.Fatalf("upload token = %v", result)
+		}
+		body := fmt.Sprintf(`{"icon_file_id":%q,"icon_upload_ticket":%q}`, fid, ticket)
+		call("PUT", path, `{"icon_file_id":"`+fid+`"}`, 400)
+		call("PUT", path, fmt.Sprintf(`{"icon_file_id":%q,"icon_upload_ticket":%q}`, fid, strings.Repeat("A", 26)), 409)
+		call("PUT", path, body, 400)
+		ticketPath.Store("wxcp-site-icons/" + ticket + "/upload.png")
+		saved := decodeMap(t, call("PUT", path, body, 200))
+		if saved["icon_file_id"] != fid || saved["icon_url"] == nil || saved["platform_name"] != "开源站" {
+			t.Fatalf("saved site settings = %v", saved)
+		}
+		public := router.New(router.Deps{PublicSite: settings, Logger: slog.Default()})
+		read := func() map[string]any {
+			response := do(public, "GET", "/api/public/v1/site", "")
+			if response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("expected fresh brand configuration")
+			}
+			return decodeMap(t, decode(t, response).Data)
+		}
+		if got := read(); len(got) != 3 || got["icon_url"] == nil || got["platform_name"] != "开源站" {
+			t.Fatalf("public site configuration = %v", got)
+		}
+		otherApp := "other-gfs-app"
+		if _, err := settings.UpdateSetting(ctx, "gfs_app_id", &otherApp, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); got["icon_url"] != nil || got["platform_name"] != "开源站" {
+			t.Fatalf("public site after GFS app change = %v", got)
+		}
+		cleared := decodeMap(t, call("PUT", path, `{"icon_file_id":""}`, 200))
+		if cleared["icon_file_id"] != "" || cleared["icon_url"] != nil || cleared["platform_name"] != "开源站" {
+			t.Fatalf("cleared icon settings = %v", cleared)
 		}
 	})
 	t.Run("SMS provider secrets", func(t *testing.T) {

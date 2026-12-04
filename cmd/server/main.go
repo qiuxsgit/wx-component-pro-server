@@ -128,7 +128,7 @@ func run() error {
 
 	templatePolicies := mpdev.NewVisibilityRepository(db, ids)
 	smsProviders := sms.NewProviderStore(db, box)
-	settings := platformsetting.NewRepository(db)
+	settings := platformsetting.NewRepository(db, box)
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
@@ -149,7 +149,7 @@ func run() error {
 		TokenAudit:       auditRecorder,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
 	if err != nil {
 		return err
 	}

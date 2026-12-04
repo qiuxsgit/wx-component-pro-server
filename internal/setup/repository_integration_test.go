@@ -19,7 +19,7 @@ func initFixture(t *testing.T) (*sql.DB, *adminuser.Repository, *systemconfig.Re
 	t.Helper()
 	db := testdb.Open(t)
 	var n int
-	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM admin_user) + (SELECT COUNT(*) FROM system_config)").Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM admin_user) + (SELECT COUNT(*) FROM system_config WHERE singleton='X')").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("initialization tests need an empty test fixture: rows=%d, err=%v", n, err)
 	}
 	t.Cleanup(func() {
@@ -157,5 +157,26 @@ func TestRecoverConfigKeepsAdminAccess(t *testing.T) {
 	child, err := users.GetByID(ctx, other.ID)
 	if err != nil || child.Role != adminuser.RoleAdmin || child.Status != 1 || child.PasswordHash != "other" || child.SessionVersion != 0 {
 		t.Fatalf("recovery changed sub-admin access: %v", err)
+	}
+}
+
+func TestInitializeAndRecoverWithSystemSettings(t *testing.T) {
+	db, _, cfg, repo := initFixture(t)
+	ctx := context.Background()
+	testdb.Exec(t, db, "INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at) VALUES (-100, NULL, 'setup_test_key', 'kept', '', NOW(6), NOW(6))")
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM system_config WHERE config_key='setup_test_key'") })
+	if _, err := cfg.Get(ctx); !errors.Is(err, systemconfig.ErrNotInitialized) {
+		t.Fatalf("setting makes service appear initialized: %v", err)
+	}
+	if err := repo.Initialize(ctx, "setup-test-owner", "first-hash", initRow(t)); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "DELETE FROM system_config WHERE singleton='X'")
+	if err := repo.Initialize(ctx, "setup-test-owner", "new-hash", initRow(t)); err != nil {
+		t.Fatal(err)
+	}
+	var value string
+	if err := db.QueryRow("SELECT config_value FROM system_config WHERE config_key='setup_test_key'").Scan(&value); err != nil || value != "kept" {
+		t.Fatalf("setting after setup recovery = %q, %v", value, err)
 	}
 }

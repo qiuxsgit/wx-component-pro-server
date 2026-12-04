@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/middleware"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/userapi"
 )
 
@@ -33,7 +34,7 @@ type RuntimeRegistry interface {
 }
 
 type PublicSiteReader interface {
-	ConsoleURL(context.Context) (string, error)
+	PublicSite(context.Context) (platformsetting.PublicSite, error)
 }
 
 // Deps 是路由装配所需的全部依赖，由 main 构造后注入。
@@ -110,12 +111,12 @@ func New(d Deps) *gin.Engine {
 	if d.PublicSite != nil {
 		r.GET("/api/public/v1/site", func(c *gin.Context) {
 			c.Header("Cache-Control", "no-store")
-			value, err := d.PublicSite.ConsoleURL(c.Request.Context())
+			value, err := d.PublicSite.PublicSite(c.Request.Context())
 			if err != nil {
 				httpx.Fail(c, http.StatusInternalServerError, "读取官网设置失败", err)
 				return
 			}
-			httpx.OK(c, gin.H{"console_url": value})
+			httpx.OK(c, value)
 		})
 	}
 

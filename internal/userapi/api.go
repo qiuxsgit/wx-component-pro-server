@@ -18,7 +18,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -41,7 +40,7 @@ type TenantStore interface {
 }
 
 type SettingStore interface {
-	Get(context.Context) (*platformsetting.Settings, error)
+	TenantQuotaDefault(context.Context) (int, error)
 }
 
 type SMSCodes interface {

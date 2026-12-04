@@ -13,7 +13,7 @@ import (
 
 func TestRepositoryGetUpdate(t *testing.T) {
 	db := testdb.Open(t)
-	repo := platformsetting.NewRepository(db)
+	repo := platformsetting.NewRepository(db, nil)
 	ctx := context.Background()
 
 	orig, err := repo.Get(ctx)

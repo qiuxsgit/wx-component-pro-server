@@ -8,27 +8,34 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/userapi"
 )
 
-type siteURL string
+type siteConfig platformsetting.PublicSite
 
-func (u siteURL) ConsoleURL(context.Context) (string, error) { return string(u), nil }
+func (s siteConfig) PublicSite(context.Context) (platformsetting.PublicSite, error) {
+	return platformsetting.PublicSite(s), nil
+}
 
 func TestPublicSiteSettings(t *testing.T) {
 	const consoleURL = "https://console.example.com"
 	d := testDeps()
-	d.PublicSite = siteURL(consoleURL)
+	d.PublicSite = siteConfig{ConsoleURL: consoleURL, PlatformName: "开源平台"}
 	r := router.New(d)
 	const path = "/api/public/v1/site"
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 	var envelope struct {
 		Code int
-		Data map[string]string
+		Data map[string]any
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || envelope.Code != 200 || len(envelope.Data) != 1 || envelope.Data["console_url"] != consoleURL || w.Header().Get("Cache-Control") != "no-store" {
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	icon, hasIcon := envelope.Data["icon_url"]
+	if envelope.Code != 200 || len(envelope.Data) != 3 || envelope.Data["console_url"] != consoleURL || envelope.Data["platform_name"] != "开源平台" || !hasIcon || icon != nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("public configuration = %s, headers=%v", w.Body, w.Header())
 	}
 	w = httptest.NewRecorder()

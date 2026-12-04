@@ -11,7 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-// singletonValue 是 singleton 列的恒定值，配合 uk_system_config_singleton 把表钉成单行。
+// singletonValue 标记唯一的服务商记录；运营设置行的 singleton 为 NULL。
 const singletonValue = "X"
 
 // Repository 只做 SQL，不含业务判断，也不碰明文。

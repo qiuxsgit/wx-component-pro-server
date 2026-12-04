@@ -34,6 +34,8 @@ func usage() string {
 commands:
   execute-sql --file PATH [--count]
         逐条执行发布 SQL。--count 只解析并统计语句，数据库无须连接。
+  migrate-platform-settings [--rollback | --from-legacy]
+        迁移平台额度和运营配置。可将新额度回写旧列，或从旧列刷新新额度。
   sync-authorizers [--dry-run]
         拉取微信侧全量已授权 appid，与本地库对账，报告"微信有本地无 / 本地有微信无 / 两侧都有"。
         [重要] api_get_authorizer_list 只返回 appid 列表、不返回 refresh_token：
@@ -48,10 +50,14 @@ func run() error {
 		fmt.Print(usage())
 		return errors.New("缺少子命令")
 	}
-	if os.Args[1] == "execute-sql" {
+	switch os.Args[1] {
+	case "execute-sql", "migrate-platform-settings":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
-		return executeSQL(ctx, os.Args[2:], os.Stdout)
+		if os.Args[1] == "execute-sql" {
+			return executeSQL(ctx, os.Args[2:], os.Stdout)
+		}
+		return runPlatformSettingsMigration(ctx, os.Args[2:], os.Stdout)
 	}
 
 	cfg, err := config.Load()

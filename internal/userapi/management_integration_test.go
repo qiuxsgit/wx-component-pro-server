@@ -31,7 +31,7 @@ func TestMemberManagementThroughAPI(t *testing.T) {
 	logs := oplog.NewRepository(db, ids)
 	sessions := usersession.NewStore(cache.NewLocal())
 	f := fixture{router: gin.New()}
-	New(Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Oplog: logs, Settings: platformsetting.NewRepository(db), Sessions: sessions}).Register(f.router.Group("/api/v1"))
+	New(Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Oplog: logs, Settings: platformsetting.NewRepository(db, nil), Sessions: sessions}).Register(f.router.Group("/api/v1"))
 	login := func(phone string) (int64, *http.Cookie) {
 		t.Helper()
 		u, _, err := accounts.GetOrCreateByPhone(ctx, phone)

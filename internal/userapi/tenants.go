@@ -54,12 +54,12 @@ func (a *API) createTenant(c *gin.Context) {
 	ctx, user := c.Request.Context(), currentUser(c)
 	quota := user.TenantQuota
 	if quota == nil {
-		settings, err := a.deps.Settings.Get(ctx)
+		defaultQuota, err := a.deps.Settings.TenantQuotaDefault(ctx)
 		if err != nil {
 			fail(c, err)
 			return
 		}
-		quota = &settings.TenantQuotaDefault
+		quota = &defaultQuota
 	}
 	t, err := a.deps.Tenants.Create(ctx, tenant.CreateParams{
 		Name: name, Identifier: req.Identifier, Remark: req.Remark, OwnerAccountID: user.ID, SelfServiceQuota: quota,

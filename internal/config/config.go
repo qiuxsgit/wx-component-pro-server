@@ -116,7 +116,7 @@ type OpsConfig struct {
 // SecurityConfig 是管理端与凭据加密相关的配置。
 type SecurityConfig struct {
 	// EncryptionKey 是 system_config 里三项密钥的 AES-256-GCM 主密钥，hex 编码 64 字符。
-	// 丢失则库中密文永久不可解，只能清空 system_config 重走 setup。
+	// 丢失则库中密文永久不可解。删除服务商初始化记录后重走 setup，并重新录入加密的运营凭据。
 	EncryptionKey string
 	// SetupTokenFile 是初始 token 的落盘路径，权限 0600，初始化完成后删除。
 	SetupTokenFile string

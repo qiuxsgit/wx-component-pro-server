@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 )
 
 const testPhone = "13800000000"
@@ -29,8 +28,8 @@ func (f senderFunc) Send(ctx context.Context, phone, code string) error {
 
 type dailyLimit int
 
-func (l dailyLimit) Get(context.Context) (*platformsetting.Settings, error) {
-	return &platformsetting.Settings{SMSDailyLimit: int(l)}, nil
+func (l dailyLimit) SMSDailyLimit(context.Context) (int, error) {
+	return int(l), nil
 }
 
 func newTestService(limit int) (*Service, *string) {
