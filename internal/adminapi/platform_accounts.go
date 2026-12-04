@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -35,7 +36,8 @@ func (a *API) listAccounts(c *gin.Context) {
 	for _, r := range rows {
 		items = append(items, gin.H{
 			"account_id":    strconv.FormatInt(r.ID, 10),
-			"phone":         r.Phone,
+			"phone":         account.MaskPhone(r.Phone),
+			"nickname":      r.Nickname,
 			"status":        r.Status,
 			"tenant_quota":  r.TenantQuota,
 			"last_login_at": r.LastLoginAt,
@@ -44,6 +46,43 @@ func (a *API) listAccounts(c *gin.Context) {
 		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": total, "limit": limit, "offset": offset})
+}
+
+func (a *API) revealAccountPhone(c *gin.Context) {
+	id, ok := positiveParam(c, "id")
+	if !ok {
+		return
+	}
+	customer, err := a.d.Accounts.GetByID(c.Request.Context(), id)
+	if err != nil {
+		tenantOperationError(c, err)
+		return
+	}
+	actor := oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}
+	a.writeRevealedAccountPhone(c, customer, actor)
+}
+
+func (a *API) writeRevealedAccountPhone(c *gin.Context, customer *account.Account, actor oplog.Actor) {
+	if a.d.Oplog == nil {
+		httpx.Fail(c, http.StatusInternalServerError, "记录手机号查看失败", errors.New("operation audit writer is unavailable"))
+		return
+	}
+	// 手机号只有在审计完成后才能返回。
+	err := a.d.Oplog.Append(c.Request.Context(), oplog.Record{
+		Actor:     actor,
+		Action:    oplog.ActionPlatformAccountPhoneView,
+		Detail:    map[string]any{"account_id": strconv.FormatInt(customer.ID, 10)},
+		Result:    oplog.ResultSuccess,
+		RequestID: httpx.RequestID(c),
+		IP:        c.ClientIP(),
+		CreatedAt: time.Now(),
+	})
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "记录手机号查看失败", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	httpx.OK(c, gin.H{"phone": customer.Phone})
 }
 
 func (a *API) updateAccount(c *gin.Context) {

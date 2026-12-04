@@ -1,4 +1,4 @@
-// Package oplog 记录已认证账号执行的写操作。
+// Package oplog 记录已认证账号执行的操作。
 package oplog
 
 import "time"
@@ -23,6 +23,7 @@ const (
 	ActionPlatformTenantCreate          = "platform.tenant.create"
 	ActionPlatformTenantStatus          = "platform.tenant.status"
 	ActionPlatformAccountUpdate         = "platform.account.update"
+	ActionPlatformAccountPhoneView      = "platform.account.phone.view"
 	ActionSMSProvidersUpdate            = "platform.sms_providers.update"
 	ActionPlatformSettingsUpdate        = "platform.settings.update"
 	ActionPublicSiteUpdate              = "platform.public_site.update"

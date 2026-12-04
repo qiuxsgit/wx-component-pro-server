@@ -24,6 +24,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/middleware"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -61,7 +62,7 @@ func TestPlatformTenantOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const phone = "19958000001"
+	const phone, maskedPhone = "19958000001", "199****0001"
 	t.Cleanup(func() {
 		for _, table := range []string{"tenant_member", "tenant_role_permission"} {
 			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE tenant_id IN (SELECT id FROM tenant WHERE name LIKE 'p5-operations-%')")
@@ -84,6 +85,7 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := gin.New()
+	r.Use(middleware.RequestID())
 	adminapi.New(adminapi.Deps{Users: users, AdminSession: as, Registry: &fakeRegistry{initialized: true}, Logger: slog.Default(),
 		Accounts: accounts, Tenants: tenants, Settings: settings, SMSProviders: sms.NewProviderStore(db, box), Profiles: profiles, UserSessions: sessions, Oplog: oplog.NewRepository(db, ids)}).Register(r.Group("/api/admin/v1"))
 	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Sessions: sessions, Cache: mc}).Register(r.Group("/api/v1"))
@@ -174,7 +176,9 @@ func TestPlatformTenantOperations(t *testing.T) {
 		raw := call("POST", "/tenants", fmt.Sprintf(`{"name":%q,"owner_phone":%q}`, "p5-operations-"+suffix, phone), 201)
 		item := decodeMap(t, raw)
 		tid, ok := item["tenant_id"].(string)
-		if !ok || tid == "" || item["owner_account_id"] == nil || item["creator_account_id"] != nil {
+		ownerID, hasOwner := item["owner_account_id"].(string)
+		if !ok || tid == "" || !hasOwner || ownerID == "" || item["owner_phone"] != maskedPhone ||
+			item["creator_account_id"] != nil || strings.Contains(string(raw), phone) {
 			t.Fatal(item)
 		}
 		return tid
@@ -183,6 +187,11 @@ func TestPlatformTenantOperations(t *testing.T) {
 	owner, err := accounts.GetByPhone(ctx, phone)
 	if err != nil || owner.HasPassword() {
 		t.Fatalf("owner %v err=%v", owner, err)
+	}
+	ownerID := strconv.FormatInt(owner.ID, 10)
+	const nickname = "代建租户运营"
+	if err := accounts.UpdateNickname(ctx, owner.ID, nickname); err != nil {
+		t.Fatal(err)
 	}
 	var creators int
 	if err := db.QueryRow("SELECT COUNT(*) FROM tenant WHERE creator_account_id=?", owner.ID).Scan(&creators); err != nil || creators != 0 {
@@ -194,9 +203,14 @@ func TestPlatformTenantOperations(t *testing.T) {
 		}
 		testdb.Exec(t, db, "UPDATE authorizer SET tenant_id=? WHERE appid=?", ownerTenant, appID)
 	}
-	list := decodeMap(t, call("GET", "/tenants?q="+phone+"&limit=1&offset=1", "", 200))
+	page := call("GET", "/tenants?q="+phone+"&limit=1&offset=1", "", 200)
+	list := decodeMap(t, page)
 	if list["total"] != float64(2) || len(list["items"].([]any)) != 1 {
 		t.Fatal(list)
+	}
+	listedTenant := list["items"].([]any)[0].(map[string]any)
+	if listedTenant["owner_account_id"] != ownerID || listedTenant["owner_phone"] != maskedPhone || strings.Contains(string(page), phone) {
+		t.Fatal(string(page))
 	}
 	path := "/tenants/" + tid
 	call("PATCH", path, `{"status":2}`, 400)
@@ -204,9 +218,12 @@ func TestPlatformTenantOperations(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE actor_type=1 AND actor_id=? AND tenant_id=? AND action=? AND result=0 AND error_code=40000", admin.ID, tid, oplog.ActionPlatformTenantStatus).Scan(&failed); err != nil || failed != 1 {
 		t.Errorf("tenant status validation audits=%d, err=%v", failed, err)
 	}
-	call("PATCH", path, `{"status":0}`, 200)
-	list = decodeMap(t, call("GET", "/tenants?q=operations-first&status=0", "", 200))
-	if list["total"] != float64(1) || !strings.Contains(fmt.Sprint(list["items"]), phone) {
+	if result := call("PATCH", path, `{"status":0}`, 200); string(result) != "null" {
+		t.Fatalf("tenant PATCH data = %s, want null", result)
+	}
+	page = call("GET", "/tenants?q=operations-first&status=0", "", 200)
+	list = decodeMap(t, page)
+	if list["total"] != float64(1) || !strings.Contains(string(page), maskedPhone) || strings.Contains(string(page), phone) {
 		t.Fatal(list)
 	}
 	call("GET", "/tenants?status=2", "", 400)
@@ -215,6 +232,11 @@ func TestPlatformTenantOperations(t *testing.T) {
 	roles := detail["role_permissions"].(map[string]any)
 	if len(detail["members"].([]any)) != 1 || !strings.Contains(string(raw), "p5ops-visible") || strings.Contains(string(raw), "p5ops-other") || len(roles["admin"].([]any)) != len(tenantperm.Defaults(tenantperm.RoleAdmin)) || len(roles["user"].([]any)) != len(tenantperm.Defaults(tenantperm.RoleUser)) {
 		t.Fatal(detail)
+	}
+	member := detail["members"].([]any)[0].(map[string]any)
+	if detail["owner_account_id"] != ownerID || detail["owner_phone"] != maskedPhone || member["account_id"] != ownerID ||
+		member["phone"] != maskedPhone || strings.Contains(string(raw), phone) {
+		t.Fatal(string(raw))
 	}
 	hash, err := adminuser.HashPassword("operations-password")
 	if err != nil {
@@ -244,12 +266,40 @@ func TestPlatformTenantOperations(t *testing.T) {
 	check(old, "GET", "/api/v1/tenants", "", 200)
 	call("PATCH", path, `{"status":1}`, 200)
 	check(old, "GET", "/api/v1"+path, "", 200)
-	list = decodeMap(t, call("GET", "/accounts?phone=1995800000&limit=1", "", 200))
-	if list["total"] != float64(1) || strings.Contains(fmt.Sprint(list), "hash") {
+	page = call("GET", "/accounts?phone=1995800000&limit=1", "", 200)
+	list = decodeMap(t, page)
+	if list["total"] != float64(1) || strings.Contains(string(page), "hash") || strings.Contains(string(page), phone) {
 		t.Fatal(list)
 	}
+	listedAccount := list["items"].([]any)[0].(map[string]any)
+	if listedAccount["account_id"] != ownerID || listedAccount["phone"] != maskedPhone || listedAccount["nickname"] != nickname {
+		t.Fatal(listedAccount)
+	}
 	call("GET", "/accounts?phone=%25", "", 400)
-	ap := "/accounts/" + strconv.FormatInt(owner.ID, 10)
+	ap := "/accounts/" + ownerID
+	t.Run("ordinary admin can reveal an account phone after exactly one audit", func(t *testing.T) {
+		check(cookie, "GET", "/api/admin/v1/platform/settings", "", 200)
+		w := doWithCookie(r, http.MethodPost, "/api/admin/v1"+ap+"/phone", "", cookie)
+		e := decode(t, w)
+		if w.Code != 200 || e.Code != 200 || decodeMap(t, e.Data)["phone"] != phone || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("reveal response = HTTP %d %s, headers=%v", w.Code, w.Body, w.Header())
+		}
+		var total, matches int
+		err := db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN actor_type=? AND actor_id=? AND action=? AND result=?
+			AND JSON_UNQUOTE(JSON_EXTRACT(detail,'$.account_id'))=? AND LOCATE(?, CAST(detail AS CHAR))=0 THEN 1 END)
+			FROM operation_log WHERE request_id=?`, oplog.ActorPlatform, admin.ID, oplog.ActionPlatformAccountPhoneView, oplog.ResultSuccess,
+			ownerID, phone, w.Header().Get(middleware.HeaderRequestID)).Scan(&total, &matches)
+		if err != nil || total != 1 || matches != 1 {
+			t.Fatalf("phone reveal audits = %d (matching %d), err=%v", total, matches, err)
+		}
+
+		w = doWithCookie(r, http.MethodPost, "/api/admin/v1/accounts/9223372036854775807/phone", "", cookie)
+		assertSub(t, decode(t, w), 40401)
+		err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operation_log WHERE request_id=?", w.Header().Get(middleware.HeaderRequestID)).Scan(&total)
+		if err != nil || total != 0 {
+			t.Fatalf("missing account produced %d audits, err=%v", total, err)
+		}
+	})
 	call("PATCH", "/accounts/9223372036854775807", `{"status":0}`, 40401)
 	call("PATCH", "/accounts/9223372036854775807", `{"tenant_quota":null}`, 40401)
 	for _, bad := range []string{`{}`, `{"status":2}`, `{"status":null}`, `{"status":0,"tenant_quota":null}`, `{"tenant_quota":1001}`, `{"tenant_quota":-1}`, `{"tenant_quota":1,"extra":1}`} {
@@ -257,7 +307,9 @@ func TestPlatformTenantOperations(t *testing.T) {
 	}
 	// 模拟 Redis 清理失败：恢复后拒绝旧会话，延迟清理只清空旧版索引。
 	oldForCleanup := login()
-	call("PATCH", ap, `{"tenant_quota":0}`, 200)
+	if result := call("PATCH", ap, `{"tenant_quota":0}`, 200); string(result) != "null" {
+		t.Fatalf("account PATCH data = %s, want null", result)
+	}
 	call("PATCH", ap, `{"status":0}`, 200)
 	index := mc.failedIndex
 	if index == "" {

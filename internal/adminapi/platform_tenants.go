@@ -21,6 +21,7 @@ func (a *API) registerTenantOperations(g *gin.RouterGroup) {
 	a.write(g, http.MethodPost, "/tenants", oplog.ActionPlatformTenantCreate, a.createTenant)
 	a.write(g, http.MethodPatch, "/tenants/:tid", oplog.ActionPlatformTenantStatus, a.updateTenant)
 	g.GET("/accounts", a.listAccounts)
+	g.POST("/accounts/:id/phone", a.revealAccountPhone)
 	a.write(g, http.MethodPatch, "/accounts/:id", oplog.ActionPlatformAccountUpdate, a.updateAccount)
 	g.GET("/platform/sms-providers", a.getSMSProviders)
 	a.write(g, http.MethodPut, "/platform/sms-providers", oplog.ActionSMSProvidersUpdate, a.updateSMSProviders)
@@ -65,7 +66,7 @@ func platformTenantSummary(t *tenant.Tenant, ownerPhone string) gin.H {
 		"name":               t.Name,
 		"status":             t.Status,
 		"owner_account_id":   strconv.FormatInt(t.OwnerAccountID, 10),
-		"owner_phone":        ownerPhone,
+		"owner_phone":        account.MaskPhone(ownerPhone),
 		"creator_account_id": creator,
 		"created_at":         t.CreatedAt,
 		"updated_at":         t.UpdatedAt,
@@ -151,7 +152,7 @@ func (a *API) getTenant(c *gin.Context) {
 		if m.AccountID == row.OwnerAccountID {
 			ownerPhone = m.Phone
 		}
-		items = append(items, gin.H{"account_id": strconv.FormatInt(m.AccountID, 10), "phone": m.Phone, "role": m.Role.String(), "created_at": m.CreatedAt})
+		items = append(items, gin.H{"account_id": strconv.FormatInt(m.AccountID, 10), "phone": account.MaskPhone(m.Phone), "role": m.Role.String(), "created_at": m.CreatedAt})
 	}
 	profiles, err := a.d.Profiles.ListProfilesForTenant(ctx, id, nil)
 	if err != nil {
