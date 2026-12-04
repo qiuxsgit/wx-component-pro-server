@@ -15,9 +15,9 @@ RUN CGO_ENABLED=0 go build -trimpath \
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S app && adduser -S -G app app \
- && mkdir -p /app/bin /app/data && chown -R app:app /app
+ && mkdir -p /app/bin /app/data /app/sqls && chown -R app:app /app
 COPY --from=build /out/ /app/bin/
-COPY sqls/develop/develop.sql /app/sqls/develop.sql
+COPY --chmod=0644 sqls/develop/develop.sql /app/sqls/develop.sql
 USER app
 WORKDIR /app
 # LOG_FILE 留空 = 日志写 stdout，交给 docker logs。
