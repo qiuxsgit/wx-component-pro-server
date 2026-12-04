@@ -146,8 +146,8 @@ func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 		return
 	}
 	templateID, err := strconv.ParseInt(req.TemplateID, 10, 64)
-	if err != nil || templateID <= 0 {
-		httpx.ErrorL(c, http.StatusBadRequest, "template_id 必填且须为正整数")
+	if err != nil || templateID < 0 {
+		httpx.ErrorL(c, http.StatusBadRequest, "template_id 必填且须为非负整数")
 		return
 	}
 	if req.UserVersion == "" {

@@ -76,7 +76,7 @@ func TestCommitSendsFourFields(t *testing.T) {
 	c := serve(t, `{"errcode":0}`, &got)
 
 	err := c.Commit(context.Background(), "auth-token", wxopen.CommitInput{
-		TemplateID: 3, ExtJSON: `{"extAppid":"wx1"}`, UserVersion: "1.2.0", UserDesc: "改了首页",
+		TemplateID: 0, ExtJSON: `{"extAppid":"wx1"}`, UserVersion: "1.2.0", UserDesc: "改了首页",
 	})
 	if err != nil {
 		t.Fatalf("Commit() error = %v", err)
@@ -88,7 +88,7 @@ func TestCommitSendsFourFields(t *testing.T) {
 	if _, ok := got.body["ext_json"].(string); !ok {
 		t.Errorf("ext_json 类型 = %T，want string", got.body["ext_json"])
 	}
-	if got.body["user_version"] != "1.2.0" || got.body["user_desc"] != "改了首页" {
+	if got.body["template_id"] != float64(0) || got.body["user_version"] != "1.2.0" || got.body["user_desc"] != "改了首页" {
 		t.Errorf("body = %v", got.body)
 	}
 }

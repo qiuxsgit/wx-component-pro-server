@@ -315,15 +315,23 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 	httpx.NoData(c)
 }
 
+func templateIDParam(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id < 0 {
+		httpx.ErrorL(c, http.StatusBadRequest, "id 须为非负整数")
+		return 0, false
+	}
+	return id, true
+}
+
 func (a *API) platformDeleteTemplate(c *gin.Context) {
 	svc, err := a.d.Registry.MPDev(c.Request.Context())
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return
 	}
-	templateID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || templateID <= 0 {
-		httpx.ErrorL(c, http.StatusBadRequest, "id 须为正整数")
+	templateID, ok := templateIDParam(c)
+	if !ok {
 		return
 	}
 
@@ -345,7 +353,7 @@ func (a *API) platformDeleteTemplate(c *gin.Context) {
 }
 
 func (a *API) platformTemplateVisibility(c *gin.Context) {
-	id, ok := positiveParam(c, "id")
+	id, ok := templateIDParam(c)
 	if !ok {
 		return
 	}

@@ -102,7 +102,7 @@ func TestMPCommitValidatesTemplateID(t *testing.T) {
 		`{"user_version":"1.0"}`,
 		`{"template_id":"","user_version":"1.0"}`,
 		`{"template_id":"abc","user_version":"1.0"}`,
-		`{"template_id":"0","user_version":"1.0"}`,
+		`{"template_id":"-1","user_version":"1.0"}`,
 	} {
 		r := mpRouterWith(t, &fakeMPDev{})
 		e := decode(t, doAuthed(r, http.MethodPost,
@@ -118,11 +118,11 @@ func TestMPCommitPassesInputThrough(t *testing.T) {
 	r := mpRouterWith(t, fake)
 
 	e := decode(t, doAuthed(r, http.MethodPost, "/api/admin/v1/authorizers/"+mpAppID+"/commit",
-		`{"template_id":"77","user_version":"2.1.0","user_desc":"改首页","ext_json":"{\"a\":1}"}`))
+		`{"template_id":"0","user_version":"2.1.0","user_desc":"改首页","ext_json":"{\"a\":1}"}`))
 	if e.Code != http.StatusOK {
 		t.Fatalf("code = %d msg = %s", e.Code, e.Message)
 	}
-	if fake.lastCommit.TemplateID != 77 || fake.lastCommit.UserVersion != "2.1.0" ||
+	if fake.lastCommit.TemplateID != 0 || fake.lastCommit.UserVersion != "2.1.0" ||
 		fake.lastCommit.ExtJSON != `{"a":1}` {
 		t.Errorf("input = %+v", fake.lastCommit)
 	}
@@ -267,6 +267,25 @@ func TestPlatformDeleteTemplateValidatesID(t *testing.T) {
 	}
 }
 
+func TestPlatformDeleteTemplatePassesZeroID(t *testing.T) {
+	fake := &fakeMPDev{lastDeleteID: -1, deleteErr: &wxopen.APIError{ErrCode: 85064}}
+	r := mpRouterWith(t, fake)
+	e := decode(t, doAuthed(r, http.MethodDelete, "/api/admin/v1/platform/templates/0", ""))
+	assertSub(t, e, httpx.SubWechatAPIError)
+	if fake.lastDeleteID != 0 {
+		t.Fatalf("lastDeleteID = %d, want 0", fake.lastDeleteID)
+	}
+}
+
+func TestPlatformTemplateVisibilityParsesZeroID(t *testing.T) {
+	r := mpRouterWith(t, &fakeMPDev{})
+	e := decode(t, doAuthed(r, http.MethodPut, "/api/admin/v1/platform/templates/0/visibility",
+		`{"visibility":2,"tenant_ids":["-1"]}`))
+	if e.Code != http.StatusBadRequest || !strings.Contains(e.Message, "tenant_id") {
+		t.Fatalf("expected tenant_id validation, got code = %d, msg = %s", e.Code, e.Message)
+	}
+}
+
 func TestPlatformAddTemplateParsesStringDraftID(t *testing.T) {
 	const uncalled = -2
 	for _, tc := range []struct {
@@ -298,10 +317,10 @@ func TestPlatformAddTemplateParsesStringDraftID(t *testing.T) {
 func TestTenantCommitChecksParsedTemplateBeforeUpload(t *testing.T) {
 	svc := &fakeMPDev{}
 	a := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{initialized: true, mpdev: svc}, Logger: slog.Default()})
-	seen := int64(0)
+	seen := int64(-1)
 	h := a.TenantAuthorizers().CommitIfVisible(func(c *gin.Context, id int64) bool {
 		seen = id
-		if id != 8 {
+		if id != 0 {
 			httpx.ErrorS(c, httpx.SubNotFound, "模板不存在")
 			return false
 		}
@@ -315,8 +334,9 @@ func TestTenantCommitChecksParsedTemplateBeforeUpload(t *testing.T) {
 		code     int
 		uploaded int64
 	}{
-		{"bad", 0, 400, 0}, {"7", 7, 404, 0}, {"8", 8, 200, 8},
+		{"bad", -1, 400, -1}, {"7", 7, 404, -1}, {"0", 0, 200, 0},
 	} {
+		svc.lastCommit.TemplateID = -1
 		e := decode(t, doAuthed(r, "POST", "/authorizers/wx/commit", `{"template_id":"`+tc.template+`","user_version":"1"}`))
 		if e.Code != tc.code || seen != tc.seen || svc.lastCommit.TemplateID != tc.uploaded {
 			t.Fatalf("%+v => %+v seen=%d uploaded=%d", tc, e, seen, svc.lastCommit.TemplateID)
