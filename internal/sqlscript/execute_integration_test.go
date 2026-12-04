@@ -24,7 +24,7 @@ func TestReleaseSQLRetryAndStop(t *testing.T) {
 		t.Fatal("accepted a mismatched database")
 	}
 	stmts, err := Split([]byte(`CREATE TABLE IF NOT EXISTS release_sql_exec_test (id BIGINT PRIMARY KEY);
-ALTER TABLE release_sql_exec_test ADD COLUMN label VARCHAR(50) NOT NULL DEFAULT 'a;b';
+ALTER TABLE release_sql_exec_test ADD COLUMN label VARCHAR(50) NOT NULL DEFAULT 'a;b', ALGORITHM=INSTANT;
 ALTER TABLE release_sql_exec_test ADD KEY idx_label (label);`))
 	if err != nil {
 		t.Fatal(err)

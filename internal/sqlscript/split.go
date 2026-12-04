@@ -38,7 +38,12 @@ func operation(t []token) Operation {
 		return InsertRows
 	}
 	if words(0, "ALTER", "TABLE") && words(3, "ADD") {
-		for _, tok := range t {
+		end := len(t)
+		// ALGORITHM=INSTANT is an execution option for the single ADD.
+		if end >= 9 && t[end-4].word == "," && t[end-4].depth == 0 && words(end-3, "ALGORITHM") && t[end-2].word == "=" && words(end-1, "INSTANT") {
+			end -= 4
+		}
+		for _, tok := range t[:end] {
 			// Executable comments can contain additional ALTER operations that
 			// are deliberately not parsed here. Never grant them an exemption.
 			if tok.kind == 'c' || tok.word == "," && tok.depth == 0 {

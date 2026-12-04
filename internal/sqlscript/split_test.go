@@ -44,6 +44,7 @@ ALTER TABLE t ADD COLUMN note VARCHAR(80) DEFAULT "a;b" COMMENT "双引号";`
 func TestSplitNeverLabelsCompoundAlterAsIgnorableDuplicate(t *testing.T) {
 	for _, src := range []string{
 		"ALTER TABLE t ADD COLUMN a INT DEFAULT 0, ADD COLUMN b INT DEFAULT 0;",
+		"ALTER TABLE t ADD COLUMN a INT DEFAULT 0, ADD COLUMN b INT DEFAULT 0, ALGORITHM=INSTANT;",
 		"ALTER TABLE t ADD INDEX a (id), ADD INDEX b (name);",
 		"ALTER TABLE t ADD COLUMN (a INT, b INT);",
 		"ALTER TABLE t ADD COLUMN a INT /*!80000 , ADD COLUMN b INT */;",
@@ -59,6 +60,13 @@ func TestSplitNeverLabelsCompoundAlterAsIgnorableDuplicate(t *testing.T) {
 		if err != nil || len(statements) != 1 || statements[0].Operation != AddIndex {
 			t.Fatal("compound index must remain one ADD operation")
 		}
+	}
+}
+
+func TestSplitClassifiesAddColumnWithInstantAlgorithm(t *testing.T) {
+	statements, err := Split([]byte("ALTER TABLE account ADD COLUMN nickname VARCHAR(40) NOT NULL DEFAULT '', ALGORITHM=INSTANT;"))
+	if err != nil || len(statements) != 1 || statements[0].Operation != AddColumn {
+		t.Fatalf("ADD COLUMN with ALGORITHM=INSTANT: %+v, %v", statements, err)
 	}
 }
 
