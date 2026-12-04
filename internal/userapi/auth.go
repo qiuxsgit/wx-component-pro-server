@@ -159,12 +159,8 @@ func (a *API) loginSMS(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
-	switch {
-	case errors.Is(err, account.ErrNotFound):
-		httpx.ErrorS(c, httpx.SubNotFound, "该手机号尚未注册，请先注册")
-		return
-	case err != nil:
+	row, _, err := a.deps.Accounts.GetOrCreateByPhone(ctx, req.Phone)
+	if err != nil {
 		fail(c, err)
 		return
 	}

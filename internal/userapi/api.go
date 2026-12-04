@@ -28,6 +28,7 @@ import (
 type AccountStore interface {
 	GetByID(context.Context, int64) (*account.Account, error)
 	GetByPhone(context.Context, string) (*account.Account, error)
+	GetOrCreateByPhone(context.Context, string) (*account.Account, bool, error)
 	Create(context.Context, string, string, string) (*account.Account, error)
 	UpdatePassword(context.Context, int64, string) error
 	UpdateNickname(context.Context, int64, string) error

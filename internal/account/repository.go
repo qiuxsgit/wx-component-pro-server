@@ -88,7 +88,7 @@ func (r *Repository) Create(ctx context.Context, phone, passwordHash, nickname s
 	}
 }
 
-// GetOrCreateByPhone 给平台代建用：有就取，没有就建一个没有密码的账号。
+// GetOrCreateByPhone 给短信登录与平台代建用：有就取，没有就建一个没有密码的账号。
 // 并发下两边都判定「不存在」时，后到者撞 uk_account_phone，回查拿到先到者建的那个。
 // 第二个返回值表示本次是否新建。
 func (r *Repository) GetOrCreateByPhone(ctx context.Context, phone string) (*Account, bool, error) {

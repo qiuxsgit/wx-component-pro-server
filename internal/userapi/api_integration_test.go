@@ -37,15 +37,20 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const phone = "19900200001"
+	const (
+		phone        = "19900200001"
+		smsOnlyPhone = "19900200002"
+	)
 	t.Cleanup(func() {
 		const own = `(SELECT id FROM tenant WHERE owner_account_id IN (SELECT id FROM account WHERE phone = ?))`
 		testdb.Exec(t, db, `DELETE FROM tenant_role_permission WHERE tenant_id IN `+own, phone)
 		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+own, phone)
 		testdb.Exec(t, db, `DELETE FROM tenant WHERE owner_account_id IN (SELECT id FROM account WHERE phone = ?)`, phone)
-		testdb.Exec(t, db, `DELETE FROM account WHERE phone = ?`, phone)
-		if err := mc.Del(ctx, "wxcp:sms:cd:"+phone); err != nil {
-			t.Error(err)
+		testdb.Exec(t, db, `DELETE FROM account WHERE phone IN (?, ?)`, phone, smsOnlyPhone)
+		for _, number := range []string{phone, smsOnlyPhone} {
+			if err := mc.Del(ctx, "wxcp:sms:cd:"+number); err != nil {
+				t.Error(err)
+			}
 		}
 	})
 	ids := testdb.IDGen(t, db, "account", "tenant", "tenant_member", "tenant_role_permission")
@@ -126,6 +131,30 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	}
 	request(http.MethodPost, "/auth/logout", nil, http.StatusOK, nil)
 	request(http.MethodGet, "/auth/me", nil, http.StatusUnauthorized, nil)
+
+	cookie = nil
+	request(http.MethodGet, "/auth/captcha", nil, http.StatusOK, &challenge)
+	answer, found, err = mc.Get(ctx, "wxcp:captcha:"+challenge.CaptchaID)
+	if err != nil || !found {
+		t.Fatalf("未保存登录图形挑战: %v", err)
+	}
+	request(http.MethodPost, "/auth/sms-code", map[string]string{
+		"phone": smsOnlyPhone, "scene": sms.SceneLogin, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
+	}, http.StatusOK, nil)
+	login = request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": smsOnlyPhone, "code": codes.code}, http.StatusOK, nil)
+	if len(login) != 1 || login[0].Name != usersession.CookieName {
+		t.Fatalf("首登会话未签发")
+	}
+	cookie = login[0]
+	var smsAccount struct {
+		ID          string `json:"account_id"`
+		Phone       string `json:"phone"`
+		HasPassword bool   `json:"has_password"`
+	}
+	request(http.MethodGet, "/auth/me", nil, http.StatusOK, &smsAccount)
+	if smsAccount.ID == "" || smsAccount.Phone != smsOnlyPhone || smsAccount.HasPassword {
+		t.Fatalf("短信首登账号 = %+v", smsAccount)
+	}
 }
 
 type captureSender struct {

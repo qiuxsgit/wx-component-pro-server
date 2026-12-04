@@ -81,9 +81,6 @@ func (f fixture) request(t *testing.T, method, path, body string, cookie *http.C
 
 func (f fixture) loginSMS(t *testing.T) *http.Cookie {
 	t.Helper()
-	if f.accounts.row == nil {
-		f.accounts.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive}
-	}
 	res, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
 	if res.Code != 200 || len(cookies) != 1 || cookies[0].Name != usersession.CookieName {
 		t.Fatalf("SMS login = %+v, %v", res, cookies)
@@ -155,11 +152,27 @@ func TestRegisterWithSMSAndPassword(t *testing.T) {
 	}
 }
 
-func TestSMSLoginRequiresExistingAccount(t *testing.T) {
+func TestSMSLoginCreatesAccountOnlyAfterValidCode(t *testing.T) {
 	f := newFixture(t)
-	got, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
-	if got.Code != 404 || len(cookies) != 0 || f.accounts.row != nil {
-		t.Fatalf("unknown SMS login = %+v, cookies=%d", got, len(cookies))
+	const passwordAttempt = `{"phone":"13800000000","password":"sample123"}`
+	got, cookies := f.request(t, http.MethodPost, "/auth/login/password", passwordAttempt, nil)
+	if got.SubCode != httpx.SubBadCredentials || len(cookies) != 0 || f.accounts.row != nil {
+		t.Fatalf("password login before account creation = %+v, cookies=%d", got, len(cookies))
+	}
+	got, cookies = f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"invalid"}`, nil)
+	if got.SubCode != httpx.SubSMSCodeInvalid || len(cookies) != 0 || f.accounts.row != nil {
+		t.Fatalf("invalid SMS login = %+v, cookies=%d", got, len(cookies))
+	}
+	for i := 0; i < 2; i++ {
+		got, cookies = f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
+		if got.Code != 200 || len(cookies) != 1 || cookies[0].Name != usersession.CookieName ||
+			string(got.Data) != `{"account_id":"9007199254740993","phone":"13800000000","has_password":false}` {
+			t.Fatalf("SMS login %d = %+v, cookies=%d", i, got, len(cookies))
+		}
+	}
+	got, cookies = f.request(t, http.MethodPost, "/auth/login/password", passwordAttempt, nil)
+	if got.SubCode != httpx.SubBadCredentials || len(cookies) != 0 {
+		t.Fatalf("password login before setting a password = %+v, cookies=%d", got, len(cookies))
 	}
 }
 
@@ -422,6 +435,14 @@ func (f *fakeAccounts) GetByPhone(ctx context.Context, phone string) (*account.A
 		return nil, account.ErrNotFound
 	}
 	return f.GetByID(ctx, f.row.ID)
+}
+func (f *fakeAccounts) GetOrCreateByPhone(ctx context.Context, phone string) (*account.Account, bool, error) {
+	if f.row != nil {
+		row, err := f.GetByPhone(ctx, phone)
+		return row, false, err
+	}
+	row, err := f.Create(ctx, phone, "", "")
+	return row, err == nil, err
 }
 func (f *fakeAccounts) Create(ctx context.Context, phone, hash, nickname string) (*account.Account, error) {
 	if f.row != nil {
