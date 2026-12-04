@@ -59,7 +59,7 @@ func (a *API) sendCode(c *gin.Context) {
 		return
 	}
 	if !sms.ValidScene(req.Scene) {
-		httpx.ErrorL(c, http.StatusBadRequest, "scene 须为 login 或 reset_password")
+		httpx.ErrorL(c, http.StatusBadRequest, "scene 须为 login、register 或 reset_password")
 		return
 	}
 	ctx, ip := c.Request.Context(), c.ClientIP()
@@ -105,6 +105,47 @@ func (a *API) sendResetCode(ctx context.Context, phone, ip, requestID string) {
 	}()
 }
 
+func (a *API) registerAccount(c *gin.Context) {
+	var req struct {
+		Phone    string `json:"phone" binding:"required"`
+		Code     string `json:"code" binding:"required"`
+		Nickname string `json:"nickname"`
+		Password string `json:"password" binding:"required"`
+	}
+	if !bind(c, &req) || !validPhone(c, req.Phone) {
+		return
+	}
+	nickname := strings.TrimSpace(req.Nickname)
+	if !validNickname(c, nickname) {
+		return
+	}
+	if err := passwordLengthError(req.Password); err != nil {
+		fail(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	if err := a.deps.SMS.Verify(ctx, req.Phone, sms.SceneRegister, req.Code); err != nil {
+		fail(c, err)
+		return
+	}
+	hash, err := adminuser.HashPassword(req.Password)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	row, err := a.deps.Accounts.Create(ctx, req.Phone, hash, nickname)
+	switch {
+	case errors.Is(err, account.ErrPhoneExists):
+		httpx.ErrorS(c, httpx.SubPhoneAlreadyRegistered, "该手机号已有账号，请登录")
+		return
+	case err != nil:
+		fail(c, err)
+		return
+	}
+	oplog.SetActor(c, tenantActor(row))
+	a.login(c, row)
+}
+
 func (a *API) loginSMS(c *gin.Context) {
 	var req struct {
 		Phone string `json:"phone" binding:"required"`
@@ -118,8 +159,12 @@ func (a *API) loginSMS(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	row, _, err := a.deps.Accounts.GetOrCreateByPhone(ctx, req.Phone)
-	if err != nil {
+	row, err := a.deps.Accounts.GetByPhone(ctx, req.Phone)
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+		httpx.ErrorS(c, httpx.SubNotFound, "该手机号尚未注册，请先注册")
+		return
+	case err != nil:
 		fail(c, err)
 		return
 	}
@@ -237,6 +282,17 @@ func (a *API) login(c *gin.Context, row *account.Account) {
 	httpx.OK(c, accountResponse(current))
 }
 
+func passwordLengthError(password string) error {
+	switch {
+	case len(password) < adminuser.MinPasswordLen:
+		return adminuser.ErrPasswordTooShort
+	case len(password) > adminuser.MaxPasswordLen:
+		return adminuser.ErrPasswordTooLong
+	default:
+		return nil
+	}
+}
+
 func (a *API) resetPassword(c *gin.Context) {
 	var req struct {
 		Phone       string `json:"phone" binding:"required"`
@@ -246,12 +302,8 @@ func (a *API) resetPassword(c *gin.Context) {
 	if !bind(c, &req) || !validPhone(c, req.Phone) {
 		return
 	}
-	switch {
-	case len(req.NewPassword) < adminuser.MinPasswordLen:
-		fail(c, adminuser.ErrPasswordTooShort)
-		return
-	case len(req.NewPassword) > adminuser.MaxPasswordLen:
-		fail(c, adminuser.ErrPasswordTooLong)
+	if err := passwordLengthError(req.NewPassword); err != nil {
+		fail(c, err)
 		return
 	}
 	ctx := c.Request.Context()
@@ -345,8 +397,7 @@ func (a *API) updateNickname(c *gin.Context) {
 		return
 	}
 	nickname := strings.TrimSpace(*req.Nickname)
-	if utf8.RuneCountInString(nickname) > 40 {
-		httpx.ErrorL(c, http.StatusBadRequest, "昵称最多 40 个字符")
+	if !validNickname(c, nickname) {
 		return
 	}
 	if err := a.deps.Accounts.UpdateNickname(c.Request.Context(), currentUser(c).ID, nickname); err != nil {
@@ -398,5 +449,13 @@ func validPhone(c *gin.Context, phone string) bool {
 		return true
 	}
 	httpx.ErrorL(c, http.StatusBadRequest, "phone 须为中国大陆 11 位手机号")
+	return false
+}
+
+func validNickname(c *gin.Context, nickname string) bool {
+	if utf8.RuneCountInString(nickname) <= 40 {
+		return true
+	}
+	httpx.ErrorL(c, http.StatusBadRequest, "昵称最多 40 个字符")
 	return false
 }

@@ -39,6 +39,7 @@ const (
 	SubNoAuditing             = 40913 // 当前没有进行中的审核
 	SubNoApprovedVersion      = 40914 // 没有审核通过待发布的版本
 	SubReplayUnavailable      = 40915 // 该流水无法重放
+	SubPhoneAlreadyRegistered = 40916 // 手机号已注册
 
 	SubTooManyRequests        = 42901 // 请求过于频繁
 	SubSMSTooFrequent         = 42902 // 短信发送过于频繁
@@ -56,6 +57,6 @@ var allSubCodes = []int{
 	SubTenantQuotaExceeded, SubTenantHasAuthorizers, SubOwnerCannotLeave, SubInvitationClosed,
 	SubAlreadyMember, SubInvitationPending, SubAuthorizerOwnedByOther, SubCannotDisableAdminUser,
 	SubTicketNotReady, SubNeedReauth, SubNoTrialVersion, SubAuditInProgress, SubNoAuditing,
-	SubNoApprovedVersion, SubReplayUnavailable,
+	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered,
 	SubTooManyRequests, SubSMSTooFrequent, SubSMSDailyQuotaExhausted, SubPasswordLocked,
 }

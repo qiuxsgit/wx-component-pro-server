@@ -28,7 +28,7 @@ import (
 type AccountStore interface {
 	GetByID(context.Context, int64) (*account.Account, error)
 	GetByPhone(context.Context, string) (*account.Account, error)
-	GetOrCreateByPhone(context.Context, string) (*account.Account, bool, error)
+	Create(context.Context, string, string, string) (*account.Account, error)
 	UpdatePassword(context.Context, int64, string) error
 	UpdateNickname(context.Context, int64, string) error
 	TouchLogin(context.Context, int64, string) error
@@ -91,6 +91,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 
 	a.reg(g, "GET", "/auth/captcha", PermCustom, "", a.challenge)
 	a.reg(g, "POST", "/auth/sms-code", PermCustom, skipAuthAudit, a.sendCode)
+	a.reg(g, "POST", "/auth/register", PermCustom, oplog.ActionAccountRegister, a.registerAccount)
 	a.reg(g, "POST", "/auth/login/sms", PermCustom, skipAuthAudit, a.loginSMS)
 	a.reg(g, "POST", "/auth/login/password", PermCustom, skipAuthAudit, a.loginPassword)
 	a.reg(g, "POST", "/auth/password", PermCustom, oplog.ActionAccountPassword, a.resetPassword)

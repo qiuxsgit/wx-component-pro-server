@@ -81,6 +81,9 @@ func (f fixture) request(t *testing.T, method, path, body string, cookie *http.C
 
 func (f fixture) loginSMS(t *testing.T) *http.Cookie {
 	t.Helper()
+	if f.accounts.row == nil {
+		f.accounts.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive}
+	}
 	res, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
 	if res.Code != 200 || len(cookies) != 1 || cookies[0].Name != usersession.CookieName {
 		t.Fatalf("SMS login = %+v, %v", res, cookies)
@@ -116,6 +119,47 @@ func TestCaptchaAndSMSRequests(t *testing.T) {
 	res, _ = f.request(t, http.MethodPost, "/auth/sms-code", `{"phone":"13800000000","scene":"login","captcha_value":"ABCD"}`, nil)
 	if res.SubCode != httpx.SubSMSDailyQuotaExhausted {
 		t.Fatalf("daily quota = %+v", res)
+	}
+}
+
+func TestRegisterWithSMSAndPassword(t *testing.T) {
+	f := newFixture(t)
+	for _, invalid := range []string{
+		`{"phone":"13800000000","code":"123456","password":""}`,
+		`{"phone":"13800000000","code":"123456","password":"abc"}`,
+		`{"phone":"13800000000","code":"123456","password":"sample123","nickname":"` + strings.Repeat("长", 41) + `"}`,
+	} {
+		got, cookies := f.request(t, http.MethodPost, "/auth/register", invalid, nil)
+		if got.Code != 400 || len(cookies) != 0 || f.accounts.row != nil || f.codes.verified != "" {
+			t.Fatalf("invalid registration = %+v, cookies=%d", got, len(cookies))
+		}
+	}
+	got, cookies := f.request(t, http.MethodPost, "/auth/register", `{"phone":"13800000000","code":"invalid","password":"sample123"}`, nil)
+	if got.SubCode != httpx.SubSMSCodeInvalid || len(cookies) != 0 || f.accounts.row != nil {
+		t.Fatalf("unverified registration = %+v, cookies=%d", got, len(cookies))
+	}
+	got, cookies = f.request(t, http.MethodPost, "/auth/register",
+		`{"phone":"13800000000","code":"123456","nickname":" 李小满 ","password":"sample123"}`, nil)
+	if got.Code != 200 || len(cookies) != 1 || cookies[0].Name != usersession.CookieName ||
+		f.codes.verified != "register" || string(got.Data) != `{"account_id":"9007199254740993","phone":"13800000000","has_password":true,"nickname":"李小满"}` {
+		t.Fatalf("registration = %+v, cookies=%d, scene=%q", got, len(cookies), f.codes.verified)
+	}
+	got, cookies = f.request(t, http.MethodPost, "/auth/register",
+		`{"phone":"13800000000","code":"123456","nickname":"另一个昵称","password":"different123"}`, nil)
+	if got.SubCode != httpx.SubPhoneAlreadyRegistered || len(cookies) != 0 || f.accounts.row.Nickname != "李小满" {
+		t.Fatalf("duplicate registration = %+v, cookies=%d", got, len(cookies))
+	}
+	got, _ = f.request(t, http.MethodPost, "/auth/login/password", `{"phone":"13800000000","password":"sample123"}`, nil)
+	if got.Code != 200 {
+		t.Fatalf("login with original password = %+v", got)
+	}
+}
+
+func TestSMSLoginRequiresExistingAccount(t *testing.T) {
+	f := newFixture(t)
+	got, cookies := f.request(t, http.MethodPost, "/auth/login/sms", `{"phone":"13800000000","code":"123456"}`, nil)
+	if got.Code != 404 || len(cookies) != 0 || f.accounts.row != nil {
+		t.Fatalf("unknown SMS login = %+v, cookies=%d", got, len(cookies))
 	}
 }
 
@@ -379,14 +423,12 @@ func (f *fakeAccounts) GetByPhone(ctx context.Context, phone string) (*account.A
 	}
 	return f.GetByID(ctx, f.row.ID)
 }
-func (f *fakeAccounts) GetOrCreateByPhone(ctx context.Context, phone string) (*account.Account, bool, error) {
+func (f *fakeAccounts) Create(ctx context.Context, phone, hash, nickname string) (*account.Account, error) {
 	if f.row != nil {
-		a, err := f.GetByPhone(ctx, phone)
-		return a, false, err
+		return nil, account.ErrPhoneExists
 	}
-	f.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive}
-	a, err := f.GetByID(ctx, f.row.ID)
-	return a, true, err
+	f.row = &account.Account{ID: 9007199254740993, Phone: phone, Status: account.StatusActive, PasswordHash: hash, Nickname: nickname}
+	return f.GetByID(ctx, f.row.ID)
 }
 func (f *fakeAccounts) UpdatePassword(_ context.Context, _ int64, hash string) error {
 	f.row.PasswordHash = hash

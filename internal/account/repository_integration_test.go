@@ -28,19 +28,19 @@ func TestCreateAndGet(t *testing.T) {
 	repo := newRepo(t)
 	ctx := context.Background()
 
-	a, err := repo.Create(ctx, phonePrefix+"0001", "")
+	a, err := repo.Create(ctx, phonePrefix+"0001", "", "李小满")
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if a.ID == 0 || a.Status != account.StatusActive || a.HasPassword() {
 		t.Fatalf("Create() = %+v", a)
 	}
-	if _, err := repo.Create(ctx, phonePrefix+"0001", ""); !errors.Is(err, account.ErrPhoneExists) {
+	if _, err := repo.Create(ctx, phonePrefix+"0001", "", ""); !errors.Is(err, account.ErrPhoneExists) {
 		t.Fatalf("重复 Create err = %v, want ErrPhoneExists", err)
 	}
 
 	byPhone, err := repo.GetByPhone(ctx, phonePrefix+"0001")
-	if err != nil || byPhone.ID != a.ID {
+	if err != nil || byPhone.ID != a.ID || byPhone.Nickname != "李小满" {
 		t.Fatalf("GetByPhone() = %+v, %v", byPhone, err)
 	}
 	if _, err := repo.GetByID(ctx, -999); !errors.Is(err, account.ErrNotFound) {
@@ -86,7 +86,7 @@ func TestGetOrCreateByPhoneConcurrent(t *testing.T) {
 func TestUpdates(t *testing.T) {
 	repo := newRepo(t)
 	ctx := context.Background()
-	a, err := repo.Create(ctx, phonePrefix+"0003", "")
+	a, err := repo.Create(ctx, phonePrefix+"0003", "", "")
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
@@ -130,7 +130,7 @@ func TestList(t *testing.T) {
 	repo := newRepo(t)
 	ctx := context.Background()
 	for _, suffix := range []string{"0011", "0012", "0013"} {
-		if _, err := repo.Create(ctx, phonePrefix+suffix, ""); err != nil {
+		if _, err := repo.Create(ctx, phonePrefix+suffix, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}

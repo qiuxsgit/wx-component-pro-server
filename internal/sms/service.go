@@ -17,6 +17,7 @@ import (
 
 const (
 	SceneLogin         = "login"
+	SceneRegister      = "register"
 	SceneResetPassword = "reset_password"
 
 	cooldown        = time.Minute
@@ -61,7 +62,7 @@ func NewService(mc cache.Cache, sender Sender, settings settingsReader, logger *
 }
 
 func ValidScene(scene string) bool {
-	return scene == SceneLogin || scene == SceneResetPassword
+	return scene == SceneLogin || scene == SceneRegister || scene == SceneResetPassword
 }
 
 // Send 预留发送额度，供应商确认后保存验证码。

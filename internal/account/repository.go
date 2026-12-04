@@ -64,15 +64,15 @@ func (r *Repository) GetByPhone(ctx context.Context, phone string) (*Account, er
 }
 
 // Create 插入账号。passwordHash 为空串表示没设密码。手机号已注册返回 ErrPhoneExists。
-func (r *Repository) Create(ctx context.Context, phone, passwordHash string) (*Account, error) {
+func (r *Repository) Create(ctx context.Context, phone, passwordHash, nickname string) (*Account, error) {
 	const q = `INSERT INTO account
-		(id, phone, password_hash, tenant_quota, status, last_login_ip, created_at, updated_at)
-		VALUES (?, ?, ?, NULL, ?, '', ?, ?)`
+		(id, phone, password_hash, nickname, tenant_quota, status, last_login_ip, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULL, ?, '', ?, ?)`
 
 	now := time.Now()
-	a := &Account{Phone: phone, PasswordHash: passwordHash, Status: StatusActive, CreatedAt: now, UpdatedAt: now}
+	a := &Account{Phone: phone, PasswordHash: passwordHash, Nickname: nickname, Status: StatusActive, CreatedAt: now, UpdatedAt: now}
 	err := r.ids.Insert(ctx, "account", func(id int64) error {
-		if _, err := r.db.ExecContext(ctx, q, id, phone, passwordHash, StatusActive, now, now); err != nil {
+		if _, err := r.db.ExecContext(ctx, q, id, phone, passwordHash, nickname, StatusActive, now, now); err != nil {
 			return err
 		}
 		a.ID = id
@@ -88,7 +88,7 @@ func (r *Repository) Create(ctx context.Context, phone, passwordHash string) (*A
 	}
 }
 
-// GetOrCreateByPhone 给验证码登录与平台代建用：有就取，没有就建一个没有密码的账号。
+// GetOrCreateByPhone 给平台代建用：有就取，没有就建一个没有密码的账号。
 // 并发下两边都判定「不存在」时，后到者撞 uk_account_phone，回查拿到先到者建的那个。
 // 第二个返回值表示本次是否新建。
 func (r *Repository) GetOrCreateByPhone(ctx context.Context, phone string) (*Account, bool, error) {
@@ -99,7 +99,7 @@ func (r *Repository) GetOrCreateByPhone(ctx context.Context, phone string) (*Acc
 	case !errors.Is(err, ErrNotFound):
 		return nil, false, err
 	}
-	a, err = r.Create(ctx, phone, "")
+	a, err = r.Create(ctx, phone, "", "")
 	switch {
 	case err == nil:
 		return a, true, nil

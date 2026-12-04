@@ -102,16 +102,19 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		t.Fatalf("未保存图形挑战: %v", err)
 	}
 	request(http.MethodPost, "/auth/sms-code", map[string]string{
-		"phone": phone, "scene": sms.SceneLogin, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
+		"phone": phone, "scene": sms.SceneRegister, "captcha_id": challenge.CaptchaID, "captcha_value": answer,
 	}, http.StatusOK, nil)
 	if codes.phone != phone || len(codes.code) != 6 {
 		t.Fatalf("短信发送参数不正确")
 	}
-	login := request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": phone, "code": codes.code}, http.StatusOK, nil)
+	request(http.MethodPost, "/auth/login/sms", map[string]string{"phone": phone, "code": codes.code}, http.StatusBadRequest, nil)
+	payload := map[string]string{"phone": phone, "code": codes.code, "nickname": "测试账号", "password": "test-registration-123"}
+	login := request(http.MethodPost, "/auth/register", payload, http.StatusOK, nil)
 	if len(login) != 1 || login[0].Name != usersession.CookieName {
 		t.Fatalf("登录 Cookie 未签发")
 	}
 	cookie = login[0]
+	request(http.MethodPost, "/auth/register", payload, http.StatusBadRequest, nil)
 	request(http.MethodPost, "/tenants", map[string]string{"name": "itest-p2-tenant"}, http.StatusCreated, nil)
 	var memberships []struct {
 		ID   string `json:"tenant_id"`
