@@ -12,3 +12,7 @@ ALTER TABLE platform_setting
 
 ALTER TABLE platform_setting
     ADD COLUMN console_url VARCHAR(255) NOT NULL DEFAULT '' COMMENT '官网展示的工作台站点地址';
+
+ALTER TABLE account
+    ADD COLUMN nickname VARCHAR(40) NOT NULL DEFAULT '' COMMENT '账号昵称',
+    ALGORITHM=INSTANT;

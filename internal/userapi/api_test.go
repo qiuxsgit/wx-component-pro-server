@@ -150,6 +150,18 @@ func TestPublicSiteSession(t *testing.T) {
 	if body.Code != 200 || string(body.Data) != `{"phone_masked":"138****0000"}` || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("active session = %+v, headers=%v", body, w.Header())
 	}
+	updated, _ := f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":" 李小满 "}`, nil)
+	if updated.SubCode != httpx.SubNotLoggedIn {
+		t.Fatalf("anonymous nickname update = %+v", updated)
+	}
+	updated, _ = f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":" 李小满 "}`, session)
+	if updated.Code != 200 || string(updated.Data) != `{"nickname":"李小满"}` {
+		t.Fatalf("nickname update = %+v", updated)
+	}
+	_, body = check(path, origin, session)
+	if body.Code != 200 || string(body.Data) != `{"nickname":"李小满","phone_masked":"138****0000"}` {
+		t.Fatalf("site session with nickname = %+v", body)
+	}
 	for _, other := range []string{"", "null", "https://other.example.com", origin + ".invalid"} {
 		w, body = check(path, other, session)
 		if body.Code != http.StatusForbidden || w.Header().Get("Access-Control-Allow-Origin") != "" || len(body.Data) != 0 {
@@ -159,6 +171,14 @@ func TestPublicSiteSession(t *testing.T) {
 	w, body = check("/auth/me", origin, session)
 	if body.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("CORS must be scoped to the site session endpoint, got headers=%v", w.Header())
+	}
+	if !strings.Contains(string(body.Data), `"nickname":"李小满"`) {
+		t.Fatalf("current account nickname = %+v", body)
+	}
+	f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":""}`, session)
+	_, body = check(path, origin, session)
+	if body.Code != 200 || string(body.Data) != `{"phone_masked":"138****0000"}` {
+		t.Fatalf("site session after clearing nickname = %+v", body)
 	}
 	f.request(t, http.MethodPost, "/auth/logout", "", session)
 	_, body = check(path, origin, session)
@@ -370,6 +390,10 @@ func (f *fakeAccounts) GetOrCreateByPhone(ctx context.Context, phone string) (*a
 }
 func (f *fakeAccounts) UpdatePassword(_ context.Context, _ int64, hash string) error {
 	f.row.PasswordHash = hash
+	return nil
+}
+func (f *fakeAccounts) UpdateNickname(_ context.Context, _ int64, nickname string) error {
+	f.row.Nickname = nickname
 	return nil
 }
 func (*fakeAccounts) TouchLogin(context.Context, int64, string) error { return nil }

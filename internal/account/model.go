@@ -27,6 +27,7 @@ var (
 type Account struct {
 	ID           int64
 	Phone        string
+	Nickname     string
 	PasswordHash string
 	// TenantQuota 为 nil 时用 platform_setting 的全局值。
 	TenantQuota    *int

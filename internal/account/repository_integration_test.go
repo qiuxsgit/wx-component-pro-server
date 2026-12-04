@@ -95,6 +95,9 @@ func TestUpdates(t *testing.T) {
 	if err := repo.UpdatePassword(ctx, a.ID, "$2a$12$hash"); err != nil {
 		t.Fatal(err)
 	}
+	if err := repo.UpdateNickname(ctx, a.ID, "李小满"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := repo.SetStatus(ctx, a.ID, account.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +112,7 @@ func TestUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.HasPassword() || got.Status != account.StatusDisabled || got.TenantQuota == nil ||
+	if !got.HasPassword() || got.Nickname != "李小满" || got.Status != account.StatusDisabled || got.TenantQuota == nil ||
 		*got.TenantQuota != 5 || got.LastLoginIP != "203.0.113.1" || got.LastLoginAt == nil {
 		t.Fatalf("更新后 = %+v", got)
 	}

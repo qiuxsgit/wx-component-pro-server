@@ -22,14 +22,14 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 	return &Repository{db: db, ids: ids}
 }
 
-const accountColumns = `id, phone, password_hash, tenant_quota, status, session_version, last_login_at, last_login_ip, created_at, updated_at`
+const accountColumns = `id, phone, nickname, password_hash, tenant_quota, status, session_version, last_login_at, last_login_ip, created_at, updated_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanAccount(row rowScanner) (*Account, error) {
 	var a Account
 	var quota sql.NullInt64
-	err := row.Scan(&a.ID, &a.Phone, &a.PasswordHash, &quota, &a.Status, &a.SessionVersion,
+	err := row.Scan(&a.ID, &a.Phone, &a.Nickname, &a.PasswordHash, &quota, &a.Status, &a.SessionVersion,
 		&a.LastLoginAt, &a.LastLoginIP, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -121,6 +121,12 @@ func (r *Repository) GetOrCreateByPhone(ctx context.Context, phone string) (*Acc
 func (r *Repository) UpdatePassword(ctx context.Context, id int64, passwordHash string) error {
 	return r.exec(ctx, "UpdatePassword",
 		`UPDATE account SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, time.Now(), id)
+}
+
+// UpdateNickname 保存账号昵称，空字符串清除昵称。
+func (r *Repository) UpdateNickname(ctx context.Context, id int64, nickname string) error {
+	return r.exec(ctx, "UpdateNickname",
+		`UPDATE account SET nickname = ?, updated_at = ? WHERE id = ?`, nickname, time.Now(), id)
 }
 
 // SetStatus 在状态变化时推进会话版本，并返回变更前的版本供调用方清理。

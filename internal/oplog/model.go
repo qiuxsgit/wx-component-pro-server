@@ -29,6 +29,7 @@ const (
 	ActionPlatformAdminCreate           = "platform.admin.create"
 	ActionPlatformAdminUpdate           = "platform.admin.update"
 	ActionAccountPassword               = "account.password"
+	ActionAccountNickname               = "account.nickname"
 	ActionTenantCreate                  = "tenant.create"
 	ActionTenantTransfer                = "tenant.transfer"
 	ActionTenantDelete                  = "tenant.delete"

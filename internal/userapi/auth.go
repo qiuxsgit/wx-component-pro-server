@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -334,6 +336,26 @@ func (a *API) me(c *gin.Context) {
 	httpx.OK(c, accountResponse(currentUser(c)))
 }
 
+func (a *API) updateNickname(c *gin.Context) {
+	var req struct {
+		Nickname *string `json:"nickname"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.Nickname == nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请填写昵称")
+		return
+	}
+	nickname := strings.TrimSpace(*req.Nickname)
+	if utf8.RuneCountInString(nickname) > 40 {
+		httpx.ErrorL(c, http.StatusBadRequest, "昵称最多 40 个字符")
+		return
+	}
+	if err := a.deps.Accounts.UpdateNickname(c.Request.Context(), currentUser(c).ID, nickname); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"nickname": nickname})
+}
+
 func (a *API) requirePublicOrigin(c *gin.Context) {
 	c.Writer.Header().Add("Vary", "Origin")
 	origin := c.GetHeader("Origin")
@@ -348,7 +370,12 @@ func (a *API) requirePublicOrigin(c *gin.Context) {
 }
 
 func (a *API) siteSession(c *gin.Context) {
-	httpx.OK(c, gin.H{"phone_masked": account.MaskPhone(currentUser(c).Phone)})
+	user := currentUser(c)
+	data := gin.H{"phone_masked": account.MaskPhone(user.Phone)}
+	if user.Nickname != "" {
+		data["nickname"] = user.Nickname
+	}
+	httpx.OK(c, data)
 }
 
 func currentUser(c *gin.Context) *account.Account {
@@ -359,10 +386,11 @@ type accountItem struct {
 	ID          string `json:"account_id"`
 	Phone       string `json:"phone"`
 	HasPassword bool   `json:"has_password"`
+	Nickname    string `json:"nickname,omitempty"`
 }
 
 func accountResponse(row *account.Account) accountItem {
-	return accountItem{ID: strconv.FormatInt(row.ID, 10), Phone: row.Phone, HasPassword: row.HasPassword()}
+	return accountItem{ID: strconv.FormatInt(row.ID, 10), Phone: row.Phone, HasPassword: row.HasPassword(), Nickname: row.Nickname}
 }
 
 func validPhone(c *gin.Context, phone string) bool {
