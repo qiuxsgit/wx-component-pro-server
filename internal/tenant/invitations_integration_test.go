@@ -76,6 +76,26 @@ func TestInvitationLifecycle(t *testing.T) {
 	requireError(t, err, tenant.ErrForbidden)
 }
 
+func TestDisabledWorkspaceInvitationCannotBeAccepted(t *testing.T) {
+	e := newEnv(t)
+	r, ctx := e.tenants, t.Context()
+	owner, target := e.newAccount(t, "0152"), e.newAccount(t, "0153")
+	tid := e.createTenant(t, owner)
+	inv, err := r.Invite(ctx, tid, owner.ID, target.Phone, tenantperm.RoleUser)
+	requireError(t, err, nil)
+	requireError(t, r.SetStatus(ctx, tid, tenant.StatusDisabled), nil)
+
+	list, err := r.ListPendingInvitations(ctx, target.Phone)
+	if err != nil || len(list) != 0 {
+		t.Errorf("disabled workspace inbox = %+v, %v", list, err)
+	}
+	if _, err := r.RespondInvitation(ctx, inv.ID, target.ID, target.Phone, true); err == nil {
+		t.Error("accepted an invitation to a disabled workspace")
+	}
+	_, err = r.GetMember(ctx, tid, target.ID)
+	requireError(t, err, tenant.ErrNotMember)
+}
+
 func TestConcurrentAcceptJoinsOnce(t *testing.T) {
 	e := newEnv(t)
 	r, ctx := e.tenants, t.Context()

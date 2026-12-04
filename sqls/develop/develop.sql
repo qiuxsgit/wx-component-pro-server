@@ -31,3 +31,20 @@ JOIN (SELECT MIN(id) AS id FROM admin_user HAVING COUNT(*) = 1) AS sole ON sole.
 SET u.role = 'owner'
 WHERE u.status = 1 AND u.role = 'admin'
   AND EXISTS (SELECT 1 FROM system_config WHERE singleton = 'X' AND initialized_at IS NOT NULL);
+
+-- 分开添加列和设置表达式默认值，兼容 MySQL 8 存量表与滚动发布时的旧创建路径。
+ALTER TABLE tenant
+    ADD COLUMN identifier VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '创建后不可更改的工作空间标识';
+
+ALTER TABLE tenant
+    ADD COLUMN remark VARCHAR(500) NOT NULL DEFAULT '' COMMENT '工作空间备注';
+
+ALTER TABLE tenant
+    ADD UNIQUE KEY uk_tenant_identifier (identifier);
+
+ALTER TABLE tenant
+    ALTER COLUMN identifier SET DEFAULT (CONCAT('ws-', LOWER(HEX(RANDOM_BYTES(16)))));
+
+UPDATE tenant
+SET identifier = CONCAT('ws-', LOWER(HEX(RANDOM_BYTES(16))))
+WHERE identifier IS NULL;

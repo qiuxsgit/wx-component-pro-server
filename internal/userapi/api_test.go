@@ -324,13 +324,44 @@ func TestTenantQuotaAndList(t *testing.T) {
 		t.Fatalf("create = %+v, data=%s", res, res.Data)
 	}
 	res, _ = f.request(t, http.MethodGet, "/tenants", "", login)
-	if res.Code != 200 || string(res.Data) != `[{"tenant_id":"9007199254740994","name":"华翠","status":1,"role":"owner"}]` {
+	if res.Code != 200 || string(res.Data) != `[{"tenant_id":"9007199254740994","name":"华翠","status":1,"role":"owner","identifier":"","remark":""}]` {
 		t.Fatalf("list = %+v, data=%s", res, res.Data)
 	}
 	f.accounts.row.Status = account.StatusDisabled
 	res, _ = f.request(t, http.MethodGet, "/tenants", "", login)
 	if res.SubCode != httpx.SubNotLoggedIn {
 		t.Fatalf("disabled session = %+v", res)
+	}
+}
+
+func TestTenantCreationReturnsIdentifierAndRemark(t *testing.T) {
+	f := newFixture(t)
+	login := f.loginSMS(t)
+	got, _ := f.request(t, http.MethodPost, "/tenants",
+		`{"name":"运营团队","identifier":"Team_1-ops","remark":"小程序运营"}`, login)
+	if got.Code != 201 || !strings.Contains(string(got.Data), `"identifier":"Team_1-ops"`) ||
+		!strings.Contains(string(got.Data), `"remark":"小程序运营"`) {
+		t.Fatalf("create = %+v, data=%s", got, got.Data)
+	}
+}
+
+func TestTenantCreationFieldErrors(t *testing.T) {
+	f := newFixture(t)
+	login := f.loginSMS(t)
+	tests := []struct {
+		err     error
+		subCode int
+	}{
+		{tenant.ErrInvalidIdentifier, httpx.SubTenantIdentifierInvalid},
+		{tenant.ErrInvalidRemark, httpx.SubTenantRemarkInvalid},
+		{tenant.ErrIdentifierTaken, httpx.SubTenantIdentifierTaken},
+	}
+	for _, test := range tests {
+		f.tenants.createErr = test.err
+		got, _ := f.request(t, http.MethodPost, "/tenants", `{"name":"运营团队"}`, login)
+		if got.SubCode != test.subCode {
+			t.Errorf("%v: subCode = %d, want %d", test.err, got.SubCode, test.subCode)
+		}
 	}
 }
 
@@ -510,13 +541,19 @@ func (c *failingIndexCache) DelIndex(ctx context.Context, index string) error {
 
 func (f fakeSettings) Get(context.Context) (*platformsetting.Settings, error) { return f.row, nil }
 
-type fakeTenants struct{ list []tenant.Membership }
+type fakeTenants struct {
+	list      []tenant.Membership
+	createErr error
+}
 
 func (f *fakeTenants) Create(_ context.Context, p tenant.CreateParams) (*tenant.Tenant, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	if *p.SelfServiceQuota <= len(f.list) {
 		return nil, tenant.ErrQuotaExceeded
 	}
-	tn := tenant.Tenant{ID: 9007199254740994, Name: p.Name, Status: tenant.StatusActive}
+	tn := tenant.Tenant{ID: 9007199254740994, Name: p.Name, Identifier: p.Identifier, Remark: p.Remark, Status: tenant.StatusActive}
 	f.list = append(f.list, tenant.Membership{Tenant: tn, Role: tenantperm.RoleOwner})
 	return &tn, nil
 }

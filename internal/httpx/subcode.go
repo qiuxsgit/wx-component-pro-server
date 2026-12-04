@@ -7,12 +7,14 @@ package httpx
 // 并且是全仓唯一定义处 —— 两个包各自起一个 40907 的事不能发生。
 // 设计见 docs/superpowers/specs/2026-12-03-multi-tenant-design.md §3。
 const (
-	SubCaptchaInvalid         = 40001 // 图形验证码错误或已过期
-	SubSMSCodeInvalid         = 40002 // 短信验证码错误或已过期
-	SubAuthStateInvalid       = 40003 // 授权链接已失效（state 无效、过期或不属于本租户）
-	SubPermissionNotGrantable = 40004 // 权限点超出该角色的授予上限
-	SubWechatAPIError         = 40005 // 微信接口返回错误，message 带 errcode 与 errmsg
-	SubNotMiniProgram         = 40006 // 该授权方不是小程序
+	SubCaptchaInvalid          = 40001 // 图形验证码错误或已过期
+	SubSMSCodeInvalid          = 40002 // 短信验证码错误或已过期
+	SubAuthStateInvalid        = 40003 // 授权链接已失效（state 无效、过期或不属于本租户）
+	SubPermissionNotGrantable  = 40004 // 权限点超出该角色的授予上限
+	SubWechatAPIError          = 40005 // 微信接口返回错误，message 带 errcode 与 errmsg
+	SubNotMiniProgram          = 40006 // 该授权方不是小程序
+	SubTenantIdentifierInvalid = 40007 // 工作空间标识无效
+	SubTenantRemarkInvalid     = 40008 // 工作空间备注过长
 
 	SubNotLoggedIn    = 40101 // 未登录或会话已过期
 	SubBadCredentials = 40102 // 用户名、手机号或密码错误
@@ -40,6 +42,7 @@ const (
 	SubNoApprovedVersion      = 40914 // 没有审核通过待发布的版本
 	SubReplayUnavailable      = 40915 // 该流水无法重放
 	SubPhoneAlreadyRegistered = 40916 // 手机号已注册
+	SubTenantIdentifierTaken  = 40917 // 工作空间标识已占用
 
 	SubTooManyRequests        = 42901 // 请求过于频繁
 	SubSMSTooFrequent         = 42902 // 短信发送过于频繁
@@ -50,13 +53,13 @@ const (
 // allSubCodes 供 subcode_test.go 校验自洽性。新增常量必须同时加到这里。
 var allSubCodes = []int{
 	SubCaptchaInvalid, SubSMSCodeInvalid, SubAuthStateInvalid, SubPermissionNotGrantable,
-	SubWechatAPIError, SubNotMiniProgram,
+	SubWechatAPIError, SubNotMiniProgram, SubTenantIdentifierInvalid, SubTenantRemarkInvalid,
 	SubNotLoggedIn, SubBadCredentials,
 	SubForbidden, SubTenantDisabled, SubAccountDisabled, SubNotInitialized,
 	SubNotFound,
 	SubTenantQuotaExceeded, SubTenantHasAuthorizers, SubOwnerCannotLeave, SubInvitationClosed,
 	SubAlreadyMember, SubInvitationPending, SubAuthorizerOwnedByOther, SubCannotDisableAdminUser,
 	SubTicketNotReady, SubNeedReauth, SubNoTrialVersion, SubAuditInProgress, SubNoAuditing,
-	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered,
+	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered, SubTenantIdentifierTaken,
 	SubTooManyRequests, SubSMSTooFrequent, SubSMSDailyQuotaExhausted, SubPasswordLocked,
 }

@@ -41,7 +41,7 @@ func (r *Repository) ListInvitations(ctx context.Context, tenantID int64) ([]Inv
 }
 
 func (r *Repository) ListPendingInvitations(ctx context.Context, phone string) ([]Invitation, error) {
-	return r.listInvitations(ctx, "i.phone = ? AND i.status = ? AND i.expires_at > ? AND t.status <> ?", phone, InvitationPending, time.Now(), StatusDeleted)
+	return r.listInvitations(ctx, "i.phone = ? AND i.status = ? AND i.expires_at > ? AND t.status = ?", phone, InvitationPending, time.Now(), StatusActive)
 }
 
 func (r *Repository) Invite(ctx context.Context, tenantID, inviterID int64, phone string, role tenantperm.Role) (*Invitation, error) {
@@ -139,7 +139,7 @@ func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accoun
 		}
 	}
 	var inv *Invitation
-	err = r.withLockedTenant(ctx, tenantID, func(tx *sql.Tx, _ *Tenant) error {
+	err = r.withLockedTenant(ctx, tenantID, func(tx *sql.Tx, tn *Tenant) error {
 		var err error
 		inv, err = pendingInvitation(ctx, tx, tenantID, invitationID)
 		if err != nil {
@@ -148,6 +148,9 @@ func (r *Repository) RespondInvitation(ctx context.Context, invitationID, accoun
 		now := time.Now().Truncate(time.Microsecond)
 		if !accept {
 			return setInvitationStatus(ctx, tx, inv, InvitationDeclined, now)
+		}
+		if tn.Status != StatusActive {
+			return ErrDisabled
 		}
 		if _, err := memberRole(ctx, tx, tenantID, accountID); err == nil {
 			return ErrAlreadyMember

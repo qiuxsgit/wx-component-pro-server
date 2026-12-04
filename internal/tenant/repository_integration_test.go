@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func newEnv(t *testing.T) env {
 
 func (e env) newAccount(t *testing.T, suffix string) *account.Account {
 	t.Helper()
-	a, err := e.accounts.Create(context.Background(), phonePrefix+suffix, "")
+	a, err := e.accounts.Create(context.Background(), phonePrefix+suffix, "", "")
 	if err != nil {
 		t.Fatalf("造账号失败: %v", err)
 	}
@@ -86,6 +87,59 @@ func TestCreateSelfServiceWritesOwnerAndDefaults(t *testing.T) {
 		if want := tenantperm.Defaults(role); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s 权限 = %v, want 默认值 %v", role, got, want)
 		}
+	}
+}
+
+func TestWorkspaceIdentifierAndRemark(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := e.newAccount(t, "0301")
+	p := tenant.CreateParams{Name: namePrefix + "identifier", Identifier: " Team_1-ops ", Remark: "  账号运营  ", OwnerAccountID: owner.ID}
+	row, err := e.tenants.Create(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Identifier != "Team_1-ops" || row.Remark != "账号运营" {
+		t.Fatalf("created: %+v", row)
+	}
+	if err := e.tenants.UpdateName(ctx, row.ID, namePrefix+"renamed"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := e.tenants.Get(ctx, row.ID)
+	if err != nil || saved.Identifier != row.Identifier || saved.Remark != row.Remark {
+		t.Fatalf("after rename: %+v, %v", saved, err)
+	}
+	p.Identifier = "无效标识"
+	if _, err := e.tenants.Create(ctx, p); !errors.Is(err, tenant.ErrInvalidIdentifier) {
+		t.Fatalf("invalid identifier: %v", err)
+	}
+	p.Identifier, p.Remark = "", strings.Repeat("长", 501)
+	if _, err := e.tenants.Create(ctx, p); !errors.Is(err, tenant.ErrInvalidRemark) {
+		t.Fatalf("invalid remark: %v", err)
+	}
+	p.Remark = ""
+	generated, err := e.tenants.Create(ctx, p)
+	if err != nil || !strings.HasPrefix(generated.Identifier, "ws-") {
+		t.Fatalf("generated identifier: %+v, %v", generated, err)
+	}
+}
+
+func TestConcurrentWorkspaceIdentifierConflict(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	accounts := []*account.Account{e.newAccount(t, "0302"), e.newAccount(t, "0303")}
+	results := make(chan error, len(accounts))
+	for _, owner := range accounts {
+		go func() {
+			_, err := e.tenants.Create(ctx, tenant.CreateParams{
+				Name: namePrefix + "conflict", Identifier: "integration-unique", OwnerAccountID: owner.ID, SelfServiceQuota: intPtr(1),
+			})
+			results <- err
+		}()
+	}
+	one, two := <-results, <-results
+	if !(one == nil && errors.Is(two, tenant.ErrIdentifierTaken) || two == nil && errors.Is(one, tenant.ErrIdentifierTaken)) {
+		t.Fatalf("concurrent creates: %v, %v", one, two)
 	}
 }
 

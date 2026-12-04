@@ -12,14 +12,16 @@ import (
 )
 
 type tenantItem struct {
-	ID     string        `json:"tenant_id"`
-	Name   string        `json:"name"`
-	Status tenant.Status `json:"status"`
-	Role   string        `json:"role"`
+	ID         string        `json:"tenant_id"`
+	Name       string        `json:"name"`
+	Status     tenant.Status `json:"status"`
+	Role       string        `json:"role"`
+	Identifier string        `json:"identifier"`
+	Remark     string        `json:"remark"`
 }
 
 func tenantResponse(t tenant.Tenant, role tenantperm.Role) tenantItem {
-	return tenantItem{ID: strconv.FormatInt(t.ID, 10), Name: t.Name, Status: t.Status, Role: role.String()}
+	return tenantItem{ID: strconv.FormatInt(t.ID, 10), Name: t.Name, Status: t.Status, Role: role.String(), Identifier: t.Identifier, Remark: t.Remark}
 }
 
 func (a *API) listTenants(c *gin.Context) {
@@ -37,7 +39,9 @@ func (a *API) listTenants(c *gin.Context) {
 
 func (a *API) createTenant(c *gin.Context) {
 	var req struct {
-		Name string `json:"name" binding:"required"`
+		Name       string `json:"name" binding:"required"`
+		Identifier string `json:"identifier"`
+		Remark     string `json:"remark"`
 	}
 	if !bind(c, &req) {
 		return
@@ -57,7 +61,9 @@ func (a *API) createTenant(c *gin.Context) {
 		}
 		quota = &settings.TenantQuotaDefault
 	}
-	t, err := a.deps.Tenants.Create(ctx, tenant.CreateParams{Name: name, OwnerAccountID: user.ID, SelfServiceQuota: quota})
+	t, err := a.deps.Tenants.Create(ctx, tenant.CreateParams{
+		Name: name, Identifier: req.Identifier, Remark: req.Remark, OwnerAccountID: user.ID, SelfServiceQuota: quota,
+	})
 	if err != nil {
 		fail(c, err)
 		return

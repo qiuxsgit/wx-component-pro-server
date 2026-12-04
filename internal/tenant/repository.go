@@ -2,11 +2,14 @@ package tenant
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
@@ -28,6 +31,10 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 // 把「数一数已建几个 + 插入新的」串行化，并发请求不会一起越过额度。
 func (r *Repository) Create(ctx context.Context, p CreateParams) (*Tenant, error) {
 	name, err := NormalizeName(p.Name)
+	if err != nil {
+		return nil, err
+	}
+	requestedIdentifier, remark, err := normalizeMetadata(p.Identifier, p.Remark)
 	if err != nil {
 		return nil, err
 	}
@@ -65,11 +72,25 @@ func (r *Repository) Create(ctx context.Context, p CreateParams) (*Tenant, error
 	}
 
 	now := time.Now()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tenant
-		(id, name, owner_account_id, creator_account_id, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		tenantID, name, p.OwnerAccountID, creator, StatusActive, now, now); err != nil {
-		return nil, fmt.Errorf("tenant.Repository.Create 写 tenant: %w", err)
+	var identifier string
+	for attempt := 0; ; attempt++ {
+		identifier = requestedIdentifier
+		if identifier == "" {
+			identifier = "ws-" + strings.ToLower(rand.Text())
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO tenant
+			(id, name, identifier, remark, owner_account_id, creator_account_id, status, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			tenantID, name, identifier, remark, p.OwnerAccountID, creator, StatusActive, now, now)
+		if err == nil {
+			break
+		}
+		if !database.IsDuplicateKey(err, "uk_tenant_identifier") || attempt == 3 {
+			return nil, fmt.Errorf("tenant.Repository.Create 写 tenant: %w", err)
+		}
+		if requestedIdentifier != "" {
+			return nil, ErrIdentifierTaken
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tenant_member
 		(id, tenant_id, account_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -87,7 +108,7 @@ func (r *Repository) Create(ctx context.Context, p CreateParams) (*Tenant, error
 	}
 
 	return &Tenant{
-		ID: tenantID, Name: name, OwnerAccountID: p.OwnerAccountID, CreatorAccountID: creator,
+		ID: tenantID, Name: name, Identifier: identifier, Remark: remark, OwnerAccountID: p.OwnerAccountID, CreatorAccountID: creator,
 		Status: StatusActive, CreatedAt: now, UpdatedAt: now,
 	}, nil
 }
@@ -139,14 +160,14 @@ func (r *Repository) nextIDs(ctx context.Context, table string, n int) ([]int64,
 	return out, nil
 }
 
-const tenantColumns = `t.id, t.name, t.owner_account_id, t.creator_account_id, t.status, t.created_at, t.updated_at`
+const tenantColumns = `t.id, t.name, t.owner_account_id, t.creator_account_id, t.status, t.created_at, t.updated_at, COALESCE(t.identifier, ''), t.remark`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanTenant(row rowScanner, extra ...any) (*Tenant, error) {
 	var tn Tenant
 	var creator sql.NullInt64
-	dest := append([]any{&tn.ID, &tn.Name, &tn.OwnerAccountID, &creator, &tn.Status, &tn.CreatedAt, &tn.UpdatedAt}, extra...)
+	dest := append([]any{&tn.ID, &tn.Name, &tn.OwnerAccountID, &creator, &tn.Status, &tn.CreatedAt, &tn.UpdatedAt, &tn.Identifier, &tn.Remark}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}

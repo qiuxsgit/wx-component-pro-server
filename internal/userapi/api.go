@@ -142,6 +142,8 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")
 	case errors.Is(err, tenant.ErrForbidden):
 		httpx.ErrorS(c, httpx.SubForbidden, "没有权限")
+	case errors.Is(err, tenant.ErrDisabled):
+		httpx.ErrorS(c, httpx.SubTenantDisabled, err.Error())
 	case errors.Is(err, errTenantDisabled), errors.Is(err, authorizer.ErrTenantDisabled):
 		httpx.ErrorS(c, httpx.SubTenantDisabled, "租户已停用")
 	case errors.Is(err, tenant.ErrTenantHasAuthorizers):
@@ -160,6 +162,12 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, tenant.ErrQuotaExceeded):
 		httpx.ErrorS(c, httpx.SubTenantQuotaExceeded, "已达到可创建租户数上限")
+	case errors.Is(err, tenant.ErrInvalidIdentifier):
+		httpx.ErrorS(c, httpx.SubTenantIdentifierInvalid, err.Error())
+	case errors.Is(err, tenant.ErrInvalidRemark):
+		httpx.ErrorS(c, httpx.SubTenantRemarkInvalid, err.Error())
+	case errors.Is(err, tenant.ErrIdentifierTaken):
+		httpx.ErrorS(c, httpx.SubTenantIdentifierTaken, err.Error())
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "操作失败，请稍后再试", err)
 	}
