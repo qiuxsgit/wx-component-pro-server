@@ -180,7 +180,7 @@ func TestSetupRecoveryRequiresOwner(t *testing.T) {
 		"component_appid":"wx1234567890abcdef","app_secret":"s","token":"t",
 		"encoding_aes_key":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"}`
 	e := decode(t, doWithCookie(r, http.MethodPost, "/api/admin/v1/setup/complete", body, cookie))
-	if e.Code != 400 || e.Message != adminuser.ErrOwnerRequired.Error() {
+	if e.Code != 400 || e.Message != "请使用现任所有者账号恢复服务商配置" {
 		t.Fatalf("recovery response code=%d message=%q", e.Code, e.Message)
 	}
 }

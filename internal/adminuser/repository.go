@@ -73,7 +73,7 @@ const insertUser = `INSERT INTO admin_user
 	(id, username, password_hash, role, last_login_ip, created_at, updated_at)
 	VALUES (?, ?, ?, ?, '', ?, ?)`
 
-// Create 插入子管理员。用户名已存在返回 ErrUserExists。
+// Create 插入管理员。用户名已存在返回 ErrUserExists。
 func (r *Repository) Create(ctx context.Context, username, passwordHash string) (*User, error) {
 	now := time.Now()
 
@@ -106,7 +106,7 @@ func (r *Repository) TouchLogin(ctx context.Context, id int64, ip string) error 
 	return nil
 }
 
-// InitializeOwner 在初始化事务中创建总管理员，或在恢复配置时重置其密码。
+// InitializeOwner 在初始化事务中创建所有者，或在恢复配置时重置其密码。
 func (r *Repository) InitializeOwner(ctx context.Context, tx *sql.Tx, username, hash string) error {
 	var id int64
 	var matches bool

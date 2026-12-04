@@ -1,7 +1,7 @@
 // Package adminuser 管理管理端运维账号。
 //
 // [重要] 这不是业务用户体系。本服务的定位是微信服务商通道，业务用户与会话签发
-// 归下游服务。平台账号只有总管理员和子管理员两个固定角色。
+// 归下游服务。平台账号有所有者和管理员两个固定角色。
 package adminuser
 
 import (
@@ -35,10 +35,10 @@ const bcryptCost = 12
 
 // 哨兵错误。
 var (
-	ErrCannotDisable    = errors.New("不能停用总管理员")
+	ErrCannotDisable    = errors.New("不能停用所有者")
 	ErrNotFound         = errors.New("adminuser: 账号不存在")
 	ErrUserExists       = errors.New("adminuser: 账号已存在")
-	ErrOwnerRequired    = errors.New("请使用现任总管理员账号恢复服务商配置")
+	ErrOwnerRequired    = errors.New("请使用现任所有者账号恢复服务商配置")
 	ErrPasswordTooShort = fmt.Errorf("adminuser: 密码至少 %d 字节（一个汉字算 3 字节）", MinPasswordLen)
 	ErrPasswordTooLong  = fmt.Errorf("adminuser: 密码最多 %d 字节（一个汉字算 3 字节，即最多 %d 个汉字）",
 		MaxPasswordLen, MaxPasswordLen/3)

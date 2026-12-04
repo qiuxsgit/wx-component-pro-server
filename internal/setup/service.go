@@ -135,7 +135,7 @@ func (s *Service) Unlock(ctx context.Context, token string) error {
 	return nil
 }
 
-// Complete 在验证凭据后原子写入服务商配置与总管理员，提交后装配运行时组件。
+// Complete 在验证凭据后原子写入服务商配置与所有者账号，提交后装配运行时组件。
 func (s *Service) Complete(ctx context.Context, in CompleteInput) error {
 	if s.Initialized(ctx) {
 		return ErrAlreadyInitialized

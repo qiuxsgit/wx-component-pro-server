@@ -9,7 +9,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 )
 
-// Repository 把服务商配置与总管理员账号写入同一个初始化事务。
+// Repository 把服务商配置与所有者账号写入同一个初始化事务。
 type Repository struct {
 	db     *sql.DB
 	users  *adminuser.Repository
@@ -32,7 +32,7 @@ func (r *Repository) Initialize(ctx context.Context, username, hash string, row 
 		return fmt.Errorf("初始化配置: %w", err)
 	}
 	if err := r.users.InitializeOwner(ctx, tx, username, hash); err != nil {
-		return fmt.Errorf("初始化总管理员: %w", err)
+		return fmt.Errorf("初始化所有者: %w", err)
 	}
 	return tx.Commit()
 }
