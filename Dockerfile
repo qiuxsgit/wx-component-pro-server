@@ -3,6 +3,7 @@
 FROM golang:1.25.7-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+ARG GOPROXY
 RUN go mod download
 COPY . .
 ARG VERSION=docker
