@@ -296,8 +296,8 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 		return
 	}
 	draftID, err := strconv.ParseInt(req.DraftID, 10, 64)
-	if err != nil || draftID <= 0 {
-		httpx.ErrorL(c, http.StatusBadRequest, "draft_id 必填且须为正整数")
+	if err != nil || draftID < 0 {
+		httpx.ErrorL(c, http.StatusBadRequest, "draft_id 必填且须为非负整数")
 		return
 	}
 	if req.TemplateType < 0 || req.TemplateType > 1 {

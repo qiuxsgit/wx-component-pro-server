@@ -268,16 +268,30 @@ func TestPlatformDeleteTemplateValidatesID(t *testing.T) {
 }
 
 func TestPlatformAddTemplateParsesStringDraftID(t *testing.T) {
-	fake := &fakeMPDev{}
-	r := mpRouterWith(t, fake)
-
-	e := decode(t, doAuthed(r, http.MethodPost, "/api/admin/v1/platform/templates",
-		`{"draft_id":"123","template_type":0}`))
-	if e.Code != http.StatusOK {
-		t.Fatalf("code = %d msg = %s", e.Code, e.Message)
-	}
-	if fake.lastAddDraft != 123 {
-		t.Errorf("draftID = %d", fake.lastAddDraft)
+	const uncalled = -2
+	for _, tc := range []struct {
+		name      string
+		body      string
+		code      int
+		wantDraft int64
+	}{
+		{"zero", `{"draft_id":"0","template_type":0}`, http.StatusOK, 0},
+		{"positive", `{"draft_id":"123","template_type":0}`, http.StatusOK, 123},
+		{"missing", `{"template_type":0}`, http.StatusBadRequest, uncalled},
+		{"negative", `{"draft_id":"-1","template_type":0}`, http.StatusBadRequest, uncalled},
+		{"non-integer", `{"draft_id":"1.5","template_type":0}`, http.StatusBadRequest, uncalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeMPDev{lastAddDraft: uncalled}
+			r := mpRouterWith(t, fake)
+			e := decode(t, doAuthed(r, http.MethodPost, "/api/admin/v1/platform/templates", tc.body))
+			if e.Code != tc.code {
+				t.Fatalf("code = %d, want %d, msg = %s", e.Code, tc.code, e.Message)
+			}
+			if fake.lastAddDraft != tc.wantDraft {
+				t.Errorf("lastAddDraft = %d, want %d", fake.lastAddDraft, tc.wantDraft)
+			}
+		})
 	}
 }
 
