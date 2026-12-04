@@ -18,9 +18,16 @@ import (
 )
 
 func (a *API) registerAdminUsers(g *gin.RouterGroup) {
-	g.GET("/admin-users", a.listAdminUsers)
-	a.write(g, http.MethodPost, "/admin-users", oplog.ActionPlatformAdminCreate, a.createAdminUser)
-	a.write(g, http.MethodPatch, "/admin-users/:id", oplog.ActionPlatformAdminUpdate, a.updateAdminUser)
+	g.GET("/admin-users", requireOwner, a.listAdminUsers)
+	a.write(g, http.MethodPost, "/admin-users", oplog.ActionPlatformAdminCreate, requireOwner, a.createAdminUser)
+	a.write(g, http.MethodPatch, "/admin-users/:id", oplog.ActionPlatformAdminUpdate, requireOwner, a.updateAdminUser)
+}
+
+func requireOwner(c *gin.Context) {
+	if adminsession.Role(c) != adminuser.RoleOwner {
+		httpx.ErrorS(c, httpx.SubForbidden, "没有权限管理平台管理员")
+		c.Abort()
+	}
 }
 
 func adminSummary(user *adminuser.User) gin.H {
@@ -28,6 +35,7 @@ func adminSummary(user *adminuser.User) gin.H {
 		"id":            strconv.FormatInt(user.ID, 10),
 		"username":      user.Username,
 		"status":        user.Status,
+		"role":          user.Role,
 		"last_login_at": user.LastLoginAt,
 		"last_login_ip": user.LastLoginIP,
 		"created_at":    user.CreatedAt,
@@ -123,7 +131,7 @@ func (a *API) updateAdminUser(c *gin.Context) {
 	}
 	oplog.SetDetail(c, detail)
 	ctx := c.Request.Context()
-	version, err := a.d.Users.Update(ctx, adminsession.UserID(c), id, req.Status, hash)
+	version, err := a.d.Users.Update(ctx, id, req.Status, hash)
 	switch {
 	case errors.Is(err, adminuser.ErrNotFound):
 		httpx.ErrorS(c, httpx.SubNotFound, "管理员账号不存在")

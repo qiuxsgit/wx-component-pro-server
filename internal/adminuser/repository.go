@@ -11,7 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-// Repository 持久化管理员账号，并在事务内保护可用账号数量。
+// Repository 持久化管理员账号。
 type Repository struct {
 	db  *sql.DB
 	ids *idgen.Generator
@@ -22,11 +22,11 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 	return &Repository{db: db, ids: ids}
 }
 
-const userColumns = `id, username, password_hash, status, session_version, last_login_at, last_login_ip, created_at, updated_at`
+const userColumns = `id, username, password_hash, status, role, session_version, last_login_at, last_login_ip, created_at, updated_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Status, &u.SessionVersion,
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Status, &u.Role, &u.SessionVersion,
 		&u.LastLoginAt, &u.LastLoginIP, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -69,16 +69,17 @@ func (r *Repository) List(ctx context.Context) ([]User, error) {
 	return users, rows.Err()
 }
 
-// Create 插入账号。用户名已存在返回 ErrUserExists。
+const insertUser = `INSERT INTO admin_user
+	(id, username, password_hash, role, last_login_ip, created_at, updated_at)
+	VALUES (?, ?, ?, ?, '', ?, ?)`
+
+// Create 插入子管理员。用户名已存在返回 ErrUserExists。
 func (r *Repository) Create(ctx context.Context, username, passwordHash string) (*User, error) {
 	now := time.Now()
-	const q = `INSERT INTO admin_user
-		(id, username, password_hash, last_login_ip, created_at, updated_at)
-		VALUES (?, ?, ?, '', ?, ?)`
 
-	u := &User{Status: 1, Username: username, PasswordHash: passwordHash, CreatedAt: now, UpdatedAt: now}
+	u := &User{Status: 1, Role: RoleAdmin, Username: username, PasswordHash: passwordHash, CreatedAt: now, UpdatedAt: now}
 	err := r.ids.Insert(ctx, "admin_user", func(id int64) error {
-		if _, err := r.db.ExecContext(ctx, q, id, username, passwordHash, now, now); err != nil {
+		if _, err := r.db.ExecContext(ctx, insertUser, id, username, passwordHash, RoleAdmin, now, now); err != nil {
 			return err
 		}
 		u.ID = id
@@ -105,50 +106,57 @@ func (r *Repository) TouchLogin(ctx context.Context, id int64, ip string) error 
 	return nil
 }
 
-// UpdatePassword 改写密码哈希。
-//
-// 只在初始化流程里用：初始化未完成时重跑 setup（比如上一次填错了服务商密钥），
-// 管理员账号已经建出来了，此时按用户名覆盖密码而不是报「账号已存在」把人卡死。
-// 能走到这里的前提是持有初始 token，所以覆盖是安全的。
-func (r *Repository) UpdatePassword(ctx context.Context, id int64, passwordHash string) error {
-	const q = `UPDATE admin_user SET password_hash = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?`
-
-	if _, err := r.db.ExecContext(ctx, q, passwordHash, time.Now(), id); err != nil {
-		return fmt.Errorf("adminuser.Repository.UpdatePassword(%d): %w", id, err)
+// InitializeOwner 在初始化事务中创建总管理员，或在恢复配置时重置其密码。
+func (r *Repository) InitializeOwner(ctx context.Context, tx *sql.Tx, username, hash string) error {
+	var id int64
+	var matches bool
+	err := tx.QueryRowContext(ctx,
+		"SELECT id, username = ? FROM admin_user WHERE owner_marker = 1 FOR UPDATE", username).Scan(&id, &matches)
+	switch {
+	case err == nil:
+		if !matches {
+			return ErrOwnerRequired
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE admin_user SET password_hash = ?,
+			session_version = session_version + 1, updated_at = NOW(6) WHERE id = ?`, hash, id)
+		return err
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
 	}
-	return nil
+
+	err = tx.QueryRowContext(ctx, "SELECT id FROM admin_user WHERE username = ? FOR UPDATE", username).Scan(&id)
+	switch {
+	case err == nil:
+		_, err = tx.ExecContext(ctx, `UPDATE admin_user SET password_hash = ?, role = ?, status = 1,
+			session_version = session_version + 1, updated_at = NOW(6) WHERE id = ?`, hash, RoleOwner, id)
+	case errors.Is(err, sql.ErrNoRows):
+		now := time.Now()
+		err = r.ids.Insert(ctx, "admin_user", func(newID int64) error {
+			id = newID
+			_, insertErr := tx.ExecContext(ctx, insertUser, id, username, hash, RoleOwner, now, now)
+			return insertErr
+		})
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE admin_user SET status = 0, session_version = session_version + 1,
+		updated_at = NOW(6) WHERE status = 1 AND id <> ?`, id)
+	return err
 }
 
 // Update 修改状态或密码。返回提交前的会话版本供清理，状态未变时返回 nil。
-func (r *Repository) Update(ctx context.Context, actorID, id int64, status *int, hash string) (*int64, error) {
+func (r *Repository) Update(ctx context.Context, id int64, status *int, hash string) (*int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // Commit 后事务已关闭
 
-	var activeCount int
-	if status != nil && *status == 0 {
-		if actorID == id {
-			return nil, ErrCannotDisable
-		}
-		// 所有停用操作按主键顺序锁住当前可用账号，直到更新提交。
-		rows, err := tx.QueryContext(ctx, "SELECT id FROM admin_user WHERE status = 1 ORDER BY id FOR UPDATE")
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			activeCount++
-		}
-		// Next 读到末尾时会关闭游标并保留错误。
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
-
 	var currentStatus int
 	var oldVersion int64
-	err = tx.QueryRowContext(ctx, "SELECT status, session_version FROM admin_user WHERE id = ? FOR UPDATE", id).Scan(&currentStatus, &oldVersion)
+	var role Role
+	err = tx.QueryRowContext(ctx, "SELECT status, session_version, role FROM admin_user WHERE id = ? FOR UPDATE", id).Scan(&currentStatus, &oldVersion, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -156,11 +164,11 @@ func (r *Repository) Update(ctx context.Context, actorID, id int64, status *int,
 		return nil, err
 	}
 	if status != nil {
+		if *status == 0 && role == RoleOwner {
+			return nil, ErrCannotDisable
+		}
 		if *status == currentStatus {
 			return nil, nil
-		}
-		if *status == 0 && activeCount <= 1 {
-			return nil, ErrCannotDisable
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE admin_user SET status = ?, session_version = session_version + 1, updated_at = NOW(6) WHERE id = ?", *status, id)
 	} else {

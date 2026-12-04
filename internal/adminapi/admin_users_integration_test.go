@@ -67,6 +67,7 @@ func TestPlatformAdminUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", owner.ID) })
+	testdb.Exec(t, db, "UPDATE admin_user SET role='owner' WHERE id=?", owner.ID)
 	r := gin.New()
 	audit := oplog.NewRepository(db, testdb.IDGen(t, db, "operation_log"))
 	t.Cleanup(func() {
@@ -78,8 +79,14 @@ func TestPlatformAdminUsers(t *testing.T) {
 	login := func(name, password string) *http.Cookie {
 		t.Helper()
 		w := do(r, "POST", base+"/auth/login", fmt.Sprintf(`{"username":%q,"password":%q}`, name, password))
-		if e := decode(t, w); e.Code != 200 {
-			t.Fatalf("login %s: %s", name, w.Body)
+		e := decode(t, w)
+		var identity struct{ Role string }
+		want := "admin"
+		if name == ownerName {
+			want = "owner"
+		}
+		if err := json.Unmarshal(e.Data, &identity); e.Code != 200 || err != nil || identity.Role != want {
+			t.Fatalf("login %s role = %q, want %q, code=%d err=%v", name, identity.Role, want, e.Code, err)
 		}
 		return findCookie(t, w, adminsession.CookieAdmin)
 	}
@@ -98,9 +105,9 @@ func TestPlatformAdminUsers(t *testing.T) {
 	}
 	// 登录页会 trim。输入先去除首尾空白，再按数据库列宽验证。
 	padded := strings.Repeat(" ", 64) + otherName + "  "
-	newUser := request(ownerCookie, "POST", "/admin-users", fmt.Sprintf(`{"username":%q,"password":"initialpassword"}`, padded), 201)
-	var created struct{ ID string }
-	if err := json.Unmarshal(newUser.Data, &created); err != nil || created.ID == "" {
+	newUser := request(ownerCookie, "POST", "/admin-users", fmt.Sprintf(`{"username":%q,"password":"initialpassword","role":"owner"}`, padded), 201)
+	var created struct{ ID, Role string }
+	if err := json.Unmarshal(newUser.Data, &created); err != nil || created.ID == "" || created.Role != "admin" {
 		t.Fatalf("create: %s (%v)", newUser.Data, err)
 	}
 	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", created.ID) })
@@ -111,13 +118,16 @@ func TestPlatformAdminUsers(t *testing.T) {
 	}
 	request(ownerCookie, "PATCH", "/admin-users/"+strconv.FormatInt(owner.ID, 10), `{"status":0}`, 40908)
 	old := login(otherName, "initialpassword")
+	request(old, "GET", "/admin-users", "", 40301)
+	request(old, "POST", "/admin-users", `{"username":"denied","password":"valid-password"}`, 40301)
+	request(old, "PATCH", "/admin-users/"+strconv.FormatInt(owner.ID, 10), `{"password":"must-not-change"}`, 40301)
 	legacyID, err := store.Create(ctx, otherName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	legacy := &http.Cookie{Name: adminsession.CookieAdmin, Value: legacyID}
 	for _, c := range []*http.Cookie{old, legacy} {
-		if e := request(c, "GET", "/auth/me", "", 200); string(e.Data) != `{"username":"1:0"}` {
+		if e := request(c, "GET", "/auth/me", "", 200); !strings.Contains(string(e.Data), `"role":"admin"`) || !strings.Contains(string(e.Data), `"username":"1:0"`) {
 			t.Fatalf("me: %s", e.Data)
 		}
 	}
@@ -158,9 +168,13 @@ func TestPlatformAdminUsers(t *testing.T) {
 	}
 	mc.afterIssue = nil
 	request(login(otherName, "changed-in-flight"), "GET", "/auth/me", "", 200)
+	ownerPath := "/admin-users/" + strconv.FormatInt(owner.ID, 10)
+	request(ownerCookie, "PATCH", ownerPath, `{"password":"new-owner-password"}`, 200)
+	request(ownerCookie, "GET", "/auth/me", "", 40101)
+	request(login(ownerName, "new-owner-password"), "GET", "/auth/me", "", 200)
 	var successes, failures int
 	err = db.QueryRow("SELECT SUM(result=1), SUM(result=0 AND error_code=40908) FROM operation_log WHERE actor_type=1 AND actor_id=? AND actor_name=?", owner.ID, ownerName).Scan(&successes, &failures)
-	if err != nil || successes != 5 || failures != 1 {
+	if err != nil || successes != 6 || failures != 1 {
 		t.Fatalf("audit successes=%d failures=%d err=%v", successes, failures, err)
 	}
 }

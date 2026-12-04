@@ -72,7 +72,7 @@ func (s *Service) Load(ctx context.Context) (config.ComponentConfig, time.Time, 
 // 初始化时「谁先谁后」必须由数据库唯一键裁决，撞键直接返回 ErrAlreadyInitialized，
 // 绝不转成 UPDATE 覆盖别人刚写进去的配置。setup.Complete 只该调这一个。
 func (s *Service) Init(ctx context.Context, cred config.ComponentConfig) error {
-	row, err := s.encrypt(cred)
+	row, err := s.PrepareInit(cred)
 	if err != nil {
 		return err
 	}
@@ -82,6 +82,11 @@ func (s *Service) Init(ctx context.Context, cred config.ComponentConfig) error {
 		return fmt.Errorf("systemconfig.Init: %w", err)
 	}
 	return nil
+}
+
+// PrepareInit 加密初始化配置，供初始化事务持久化。
+func (s *Service) PrepareInit(cred config.ComponentConfig) (*Row, error) {
+	return s.encrypt(cred)
 }
 
 // Save 加密并**覆盖**落库，同时刷新初始化时刻。

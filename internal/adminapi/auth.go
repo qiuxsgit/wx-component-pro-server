@@ -145,7 +145,7 @@ func (a *API) login(c *gin.Context) {
 	}
 	a.d.Logger.Info("adminapi: 登录成功", "username", user.Username, "ip", ip)
 
-	httpx.OK(c, gin.H{"username": user.Username})
+	httpx.OK(c, gin.H{"username": current.Username, "role": current.Role})
 }
 
 func (a *API) logout(c *gin.Context) {
@@ -159,5 +159,5 @@ func (a *API) logout(c *gin.Context) {
 }
 
 func (a *API) me(c *gin.Context) {
-	httpx.OK(c, gin.H{"username": adminsession.Subject(c)})
+	httpx.OK(c, gin.H{"username": adminsession.Subject(c), "role": adminsession.Role(c)})
 }

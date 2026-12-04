@@ -119,6 +119,9 @@ func (a *API) setupComplete(c *gin.Context) {
 	case errors.Is(err, setup.ErrAlreadyInitialized):
 		gone(c)
 		return
+	case errors.Is(err, adminuser.ErrOwnerRequired):
+		httpx.ErrorL(c, http.StatusBadRequest, adminuser.ErrOwnerRequired.Error())
+		return
 	case errors.Is(err, adminuser.ErrPasswordTooShort), errors.Is(err, adminuser.ErrPasswordTooLong):
 		// 两条都必须显式分流成 400 并把文案指向密码本身。落进下面的 default
 		// 会变成 500「请检查服务商凭据是否正确」，把人指到完全无关的地方。

@@ -29,22 +29,15 @@ var (
 	ErrBadSetupToken      = errors.New("setup: 初始 token 不正确")
 )
 
-// UserStore 是 Service 需要的账号能力，用接口而非具体类型以便单测注入 fake。
-//
-// [重要] 这一个字段决定了整个 service.go 能不能在无数据库条件下单测。
-// 另外三个依赖本来就可注入：systemconfig.Service 可用 fakeStore 构造、
-// bootstrap.Registry 有 NewForTest、cache.Cache 本就是接口。
-// *adminuser.Repository 结构性满足本接口，装配处一行不用改。
-type UserStore interface {
-	Create(ctx context.Context, username, passwordHash string) (*adminuser.User, error)
-	GetByUsername(ctx context.Context, username string) (*adminuser.User, error)
-	UpdatePassword(ctx context.Context, id int64, passwordHash string) error
+// Store persists the initial configuration and owner in a single transaction.
+type Store interface {
+	Initialize(ctx context.Context, username, hash string, row *systemconfig.Row) error
 }
 
 // Deps 是 Service 的依赖。
 type Deps struct {
 	SysConfig *systemconfig.Service
-	Users     UserStore
+	Store     Store
 	Registry  *bootstrap.Registry
 	MC        cache.Cache
 	Logger    *slog.Logger
@@ -142,27 +135,7 @@ func (s *Service) Unlock(ctx context.Context, token string) error {
 	return nil
 }
 
-// Complete 完成初始化：校验凭据 → 建管理员 → 写服务商配置 → 就地装配 → 作废初始 token。
-//
-// [重要] 这四步的顺序都不可调换，各有各的理由：
-//
-//  1. 校验（Validate）必须最先。非法凭据（如 EncodingAESKey 长度不对）要在留下
-//     **任何**痕迹之前失败——既不写库，也不建账号。Validate 只 build 不 Store，
-//     所以放在最前不会改动 Registry，重填即可。
-//  2. 建管理员在 Validate 之后。凭据填错时若账号已经建出来了，换个用户名重试
-//     就再留一个：admin_user 既没有"只允许一行"的约束，也没有删除端点，
-//     这些多出来的账号是清不掉的有效登录凭据。
-//  3. 但建管理员必须在写库之前。system_config 的 initialized_at 一旦盖上，
-//     /setup 就 404 了；若那时管理员还没建成，人会被锁在门外，只能手工改库才能救回来。
-//  4. 装配（Assemble）必须在写库之后。Validate 只 build 不 Store，Assemble 才会
-//     把组件装进 Registry。若把装配提到写库前，一次瞬时的写库失败就会让进程卡在
-//     「内存已初始化、库里空白」——Initialized() 返回 true 让 Complete 的守卫拒绝重试，
-//     /setup 变 404，而配置根本没存下来，只能重启进程才能恢复。
-//     两次 build 的开销无所谓：它是纯 CPU，且一辈子只发生一次。
-//
-// 开头那道 Initialized 守卫只是快速失败，**不是**并发裁判：它是非原子读。
-// 真正决定"谁先初始化"的是第 3 步 SysConfig.Init 的 insert-only 写入 ——
-// 撞 uk_system_config_singleton 即 ErrAlreadyInitialized。
+// Complete 在验证凭据后原子写入服务商配置与总管理员，提交后装配运行时组件。
 func (s *Service) Complete(ctx context.Context, in CompleteInput) error {
 	if s.Initialized(ctx) {
 		return ErrAlreadyInitialized
@@ -180,22 +153,17 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput) error {
 		return fmt.Errorf("setup.Complete 凭据无法装配: %w", err)
 	}
 
-	if err := s.upsertAdmin(ctx, in.Username, hash); err != nil {
+	row, err := s.d.SysConfig.PrepareInit(in.Cred)
+	if err != nil {
+		return err
+	}
+	if err := s.d.Store.Initialize(ctx, in.Username, hash, row); err != nil {
+		if errors.Is(err, systemconfig.ErrAlreadyInitialized) {
+			return ErrAlreadyInitialized
+		}
 		return err
 	}
 
-	// insert-only：并发的第二次 Complete 在这里撞唯一键而失败，不会覆盖先到者的配置。
-	if err := s.d.SysConfig.Init(ctx, in.Cred); err != nil {
-		if errors.Is(err, systemconfig.ErrAlreadyInitialized) {
-			// 别的实例（或本实例的另一个请求）抢先完成了初始化。
-			// 转成本包的哨兵，handler 据此回 404「系统已初始化」。
-			return ErrAlreadyInitialized
-		}
-		return fmt.Errorf("setup.Complete 保存服务商配置: %w", err)
-	}
-
-	// 落库成功之后才装配。顺序颠倒会让一次瞬时的写库失败把进程卡死在
-	// 「内存已初始化、库里空白」——见本函数 doc 注释第 3 条。
 	if _, err := s.d.Registry.Assemble(ctx, in.Cred); err != nil {
 		return fmt.Errorf("setup.Complete 装配运行时组件: %w", err)
 	}
@@ -208,25 +176,5 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput) error {
 	}
 
 	s.d.Logger.Info("setup: 初始化完成", "username", in.Username, "component_appid", in.Cred.AppID)
-	return nil
-}
-
-// upsertAdmin 建管理员；已存在则覆盖密码（重跑 setup 的场景，见 UpdatePassword 注释）。
-func (s *Service) upsertAdmin(ctx context.Context, username, hash string) error {
-	_, err := s.d.Users.Create(ctx, username, hash)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, adminuser.ErrUserExists) {
-		return fmt.Errorf("setup.Complete 建管理员账号: %w", err)
-	}
-
-	existing, err := s.d.Users.GetByUsername(ctx, username)
-	if err != nil {
-		return fmt.Errorf("setup.Complete 回查已存在的管理员账号: %w", err)
-	}
-	if err := s.d.Users.UpdatePassword(ctx, existing.ID, hash); err != nil {
-		return fmt.Errorf("setup.Complete 覆盖管理员密码: %w", err)
-	}
 	return nil
 }

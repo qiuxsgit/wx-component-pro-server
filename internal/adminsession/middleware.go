@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 )
 
@@ -31,6 +32,7 @@ func Require(store *Store, users UserReader) gin.HandlerFunc {
 		}
 		c.Set(ContextKey, user.Username)
 		c.Set("admin_user_id", user.ID)
+		c.Set("admin_role", string(user.Role))
 		c.Next()
 	}
 }
@@ -46,3 +48,5 @@ func Subject(c *gin.Context) string {
 }
 
 func UserID(c *gin.Context) int64 { return c.GetInt64("admin_user_id") }
+
+func Role(c *gin.Context) adminuser.Role { return adminuser.Role(c.GetString("admin_role")) }

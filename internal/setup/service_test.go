@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
@@ -201,82 +200,8 @@ func (f *fakeSysConfigStore) Save(_ context.Context, r *systemconfig.Row) error 
 	return nil
 }
 
-// fakeUserStore 实现 setup.UserStore，内存维护「按用户名」的账号表。
-type fakeUserStore struct {
-	mu     sync.Mutex
-	nextID int64
-	users  map[string]*adminuser.User
-
-	createErr error
-	getErr    error
-	updateErr error
-
-	log *callLog
-}
-
-// seedExisting 预置一个「已经建过」的管理员账号，绕开 Create——
-// 用于模拟重跑 setup 时账号已存在的场景。
-func (f *fakeUserStore) seedExisting(username, passwordHash string) *adminuser.User {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.nextID++
-	u := &adminuser.User{ID: f.nextID, Username: username, PasswordHash: passwordHash}
-	f.users[username] = u
-	return u
-}
-
-func (f *fakeUserStore) Create(_ context.Context, username, hash string) (*adminuser.User, error) {
-	if f.log != nil {
-		f.log.add("create")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.createErr != nil {
-		return nil, f.createErr
-	}
-	if _, ok := f.users[username]; ok {
-		return nil, adminuser.ErrUserExists
-	}
-	f.nextID++
-	u := &adminuser.User{ID: f.nextID, Username: username, PasswordHash: hash}
-	f.users[username] = u
-	cp := *u
-	return &cp, nil
-}
-
-func (f *fakeUserStore) GetByUsername(_ context.Context, username string) (*adminuser.User, error) {
-	if f.log != nil {
-		f.log.add("get")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.getErr != nil {
-		return nil, f.getErr
-	}
-	u, ok := f.users[username]
-	if !ok {
-		return nil, adminuser.ErrNotFound
-	}
-	cp := *u
-	return &cp, nil
-}
-
-func (f *fakeUserStore) UpdatePassword(_ context.Context, id int64, hash string) error {
-	if f.log != nil {
-		f.log.add("updatePassword")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.updateErr != nil {
-		return f.updateErr
-	}
-	for _, u := range f.users {
-		if u.ID == id {
-			u.PasswordHash = hash
-			return nil
-		}
-	}
-	return adminuser.ErrNotFound
+func (f *fakeSysConfigStore) Initialize(ctx context.Context, _, _ string, row *systemconfig.Row) error {
+	return f.Create(ctx, row)
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +264,6 @@ type testService struct {
 	t *testing.T
 
 	sysStore  *fakeSysConfigStore
-	users     *fakeUserStore
 	loader    *fakeCredLoader
 	registry  *bootstrap.Registry
 	mc        cache.Cache
@@ -356,13 +280,11 @@ func newTestService(t *testing.T) *testService {
 	log := &callLog{}
 	loader := &fakeCredLoader{err: bootstrap.ErrNotInitialized}
 	sysStore := &fakeSysConfigStore{log: log}
-	users := &fakeUserStore{users: make(map[string]*adminuser.User), log: log}
 	logger, buf := newLoggerBuf()
 
 	return &testService{
 		t:         t,
 		sysStore:  sysStore,
-		users:     users,
 		loader:    loader,
 		registry:  bootstrap.NewForTest(loader),
 		mc:        cache.NewLocal(),
@@ -376,7 +298,7 @@ func newTestService(t *testing.T) *testService {
 func (ts *testService) service() *setup.Service {
 	return setup.NewService(setup.Deps{
 		SysConfig: systemconfig.NewService(ts.sysStore, newBox(ts.t)),
-		Users:     ts.users,
+		Store:     ts.sysStore,
 		Registry:  ts.registry,
 		MC:        ts.mc,
 		Logger:    ts.logger,
@@ -409,18 +331,8 @@ func TestCompleteSaveFailureLeavesRegistryUninitialized(t *testing.T) {
 	}
 }
 
-// TestCompleteOrdersValidateSaveAssemble 验证 Complete 的顺序契约：
-// Validate → 建管理员 → 写库 → Assemble。
-//
-// 两条断言都不是"断言 mock 的期望调用"：
-//   - Validate 失败那条抓的是「谁真的被调用了」（调用序列本身）
-//   - 写库先于 Assemble 那条是在写库执行期间抓 Registry 的真实状态
+// TestCompleteOrdersValidateSaveAssemble 验证先校验，后写库，再装配。
 func TestCompleteOrdersValidateSaveAssemble(t *testing.T) {
-	// [重要] Validate 失败时**连管理员都不该建**。
-	//
-	// 旧实现是「建管理员 → Validate」，凭据填错时账号已经落库了；换个用户名重试
-	// 就再留一个。admin_user 既没有"只允许一行"的约束，也没有删除端点 ——
-	// 这些多出来的账号是清不掉的有效登录凭据。
 	t.Run("Validate失败时管理员与写库都不发生", func(t *testing.T) {
 		ts := newTestService(t)
 		svc := ts.service()
@@ -434,10 +346,6 @@ func TestCompleteOrdersValidateSaveAssemble(t *testing.T) {
 			t.Fatal("Complete() error = nil, want non-nil（凭据非法应当上抛）")
 		}
 		calls := ts.log.snapshot()
-		if idx := indexOf(calls, "create"); idx >= 0 {
-			t.Fatalf("Validate 失败后仍建了管理员账号，调用序列 = %v —— "+
-				"账号没有删除端点，留下的就是清不掉的有效登录凭据", calls)
-		}
 		if idx := indexOf(calls, "sysCreate"); idx >= 0 {
 			t.Fatalf("Validate 失败后仍写了 system_config，调用序列 = %v", calls)
 		}
@@ -470,11 +378,6 @@ func TestCompleteOrdersValidateSaveAssemble(t *testing.T) {
 			t.Error("Complete 成功后 Registry.Initialized() = false, want true")
 		}
 
-		calls := ts.log.snapshot()
-		createIdx, writeIdx := indexOf(calls, "create"), indexOf(calls, "sysCreate")
-		if createIdx < 0 || writeIdx < 0 || createIdx > writeIdx {
-			t.Errorf("调用序列 = %v, want create 先于 sysCreate", calls)
-		}
 	})
 }
 
@@ -486,7 +389,7 @@ func TestCompleteOrdersValidateSaveAssemble(t *testing.T) {
 //
 // 这里用共享同一个 store 的两个 Service 复现：B 自己的 Registry 仍认为未初始化
 // （它的 loader 还没读到 A 写的行），所以守卫必然放行 —— 真正拦住 B 的只能是
-// SysConfig.Init 的 insert-only 写入撞上 uk_system_config_singleton。
+// Store.Initialize 的 insert-only 写入撞上 uk_system_config_singleton。
 func TestCompleteLosesToConcurrentInitializer(t *testing.T) {
 	shared := &fakeSysConfigStore{}
 
@@ -682,39 +585,5 @@ func TestPublishedTokenFileMatchesLoggedToken(t *testing.T) {
 	}
 	if string(data) != fromLog {
 		t.Errorf("文件内容 = %q, 日志里的 token = %q，两者不一致", data, fromLog)
-	}
-}
-
-// TestUpsertAdminRetriesOnExistingUser 覆盖 upsertAdmin 的重跑路径：
-// Create 返回 adminuser.ErrUserExists 时，应转而 GetByUsername + UpdatePassword，
-// 而不是把「账号已存在」当错误上抛——这是「重跑 setup 覆盖密码」场景的核心行为。
-func TestUpsertAdminRetriesOnExistingUser(t *testing.T) {
-	ts := newTestService(t)
-	existing := ts.users.seedExisting("admin", "旧的哈希值占位")
-	svc := ts.service()
-
-	if err := svc.Complete(context.Background(), setup.CompleteInput{
-		Username: "admin",
-		Password: testPassword,
-		Cred:     validCred(),
-	}); err != nil {
-		t.Fatalf("Complete() error = %v", err)
-	}
-
-	calls := ts.log.snapshot()
-	createIdx, getIdx, updateIdx := indexOf(calls, "create"), indexOf(calls, "get"), indexOf(calls, "updatePassword")
-	if createIdx < 0 || getIdx < 0 || updateIdx < 0 || createIdx >= getIdx || getIdx >= updateIdx {
-		t.Fatalf("调用序列 = %v, want create → get → updatePassword", calls)
-	}
-
-	updated, err := ts.users.GetByUsername(context.Background(), "admin")
-	if err != nil {
-		t.Fatalf("GetByUsername() error = %v", err)
-	}
-	if updated.ID != existing.ID {
-		t.Errorf("UpdatePassword 修改了错误的账号：ID = %d, want %d", updated.ID, existing.ID)
-	}
-	if err := adminuser.VerifyPassword(updated.PasswordHash, testPassword); err != nil {
-		t.Error("重跑后的密码未能用新密码验证通过")
 	}
 }

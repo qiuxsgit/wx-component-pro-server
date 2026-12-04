@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
@@ -115,9 +116,18 @@ func TestAdminSubCodes(t *testing.T) {
 }
 
 func TestAdminWriteWithoutAuditWriter(t *testing.T) {
-	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true, adminRole: adminuser.RoleOwner})
 	e := decode(t, doAuthed(r, "PATCH", "/api/admin/v1/admin-users/invalid", `{"status":0}`))
 	if e.Code != 400 {
 		t.Fatalf("code = %d, want 400", e.Code)
 	}
+}
+
+func TestChildAdminRetainsPlatformAccess(t *testing.T) {
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	e := decode(t, doAuthed(r, http.MethodGet, "/api/admin/v1/authorizers", ""))
+	if e.Code != 200 {
+		t.Fatalf("platform route code = %d, want 200", e.Code)
+	}
+	assertSub(t, decode(t, doAuthed(r, http.MethodGet, "/api/admin/v1/admin-users", "")), httpx.SubForbidden)
 }

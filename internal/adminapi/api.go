@@ -43,7 +43,7 @@ type UserStore interface {
 	adminsession.UserReader
 	List(context.Context) ([]adminuser.User, error)
 	Create(ctx context.Context, username, hash string) (*adminuser.User, error)
-	Update(ctx context.Context, actorID, id int64, status *int, hash string) (*int64, error)
+	Update(ctx context.Context, id int64, status *int, hash string) (*int64, error)
 	TouchLogin(ctx context.Context, id int64, ip string) error
 }
 
@@ -160,15 +160,16 @@ func (a *API) Register(g *gin.RouterGroup) {
 }
 
 // write 注册已认证的平台写操作。操作人取自通过本次会话鉴权的数据库记录。
-func (a *API) write(g *gin.RouterGroup, method, path, action string, handler gin.HandlerFunc) {
+func (a *API) write(g *gin.RouterGroup, method, path, action string, handlers ...gin.HandlerFunc) {
 	if a.d.Oplog == nil {
-		g.Handle(method, path, handler)
+		g.Handle(method, path, handlers...)
 		return
 	}
-	g.Handle(method, path, oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
+	audit := oplog.Middleware(a.d.Oplog, action, func(c *gin.Context) (oplog.Actor, oplog.Target) {
 		actor := oplog.Actor{Type: oplog.ActorPlatform, ID: adminsession.UserID(c), Name: adminsession.Subject(c)}
 		return actor, a.authorizerAuditTarget(c.Request.Context(), c.Param("appid"))
-	}, a.d.Logger), handler)
+	}, a.d.Logger)
+	g.Handle(method, path, append([]gin.HandlerFunc{audit}, handlers...)...)
 }
 
 // Resolve the owner at the time of a platform operation. Audit lookup failures do not block the operation.

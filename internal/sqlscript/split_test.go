@@ -69,3 +69,18 @@ func TestSplitRejectsUnterminatedFileWithoutPartialStatements(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitClassifiesPlatformAdminRoleAlter(t *testing.T) {
+	src := `ALTER TABLE admin_user ADD COLUMN role VARCHAR(8) NOT NULL DEFAULT 'admin';
+ALTER TABLE admin_user ADD COLUMN owner_marker TINYINT GENERATED ALWAYS AS (CASE WHEN role = 'owner' THEN 1 ELSE NULL END) VIRTUAL;
+ALTER TABLE admin_user ADD UNIQUE KEY uk_admin_user_owner (owner_marker);`
+	statements, err := Split([]byte(src))
+	if err != nil || len(statements) != 3 {
+		t.Fatalf("split role migration: count=%d err=%v", len(statements), err)
+	}
+	for i, want := range []Operation{AddColumn, AddColumn, AddIndex} {
+		if statements[i].Operation != want {
+			t.Errorf("statement %d operation = %v, want %v", i, statements[i].Operation, want)
+		}
+	}
+}

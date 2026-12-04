@@ -56,10 +56,12 @@ type testEnv struct {
 	// initialized 决定 fakeSetup 表现为「已初始化」还是「等待初始化」。
 	initialized bool
 	// setupToken 是有效的初始 token 明文；非空时其 SHA-256 摘要会预置进缓存。
-	setupToken string
+	setupToken       string
+	setupCompleteErr error
 	// adminUser / adminPasswrd 是库里唯一那个管理员账号；adminUser 为空表示库里没有账号。
 	adminUser    string
 	adminPasswrd string
+	adminRole    adminuser.Role
 
 	// loggedIn 为真时预置一条管理员会话，doAuthed 发出的请求即可通过鉴权。
 	loggedIn bool
@@ -149,6 +151,7 @@ type fakeTokens struct {
 type fakeSetup struct {
 	mc          cache.Cache
 	initialized bool
+	completeErr error
 }
 
 func (f *fakeSetup) Initialized(context.Context) bool { return f.initialized }
@@ -171,6 +174,9 @@ func (f *fakeSetup) Complete(_ context.Context, in setup.CompleteInput) error {
 	if f.initialized {
 		return setup.ErrAlreadyInitialized
 	}
+	if f.completeErr != nil {
+		return f.completeErr
+	}
 	// 与真实实现一致：密码长度不合格是 400 分支，靠原样上抛的哨兵表达。
 	// 上下限都要有 —— 超上限是 bcrypt 的硬约束，漏掉它就会落进 default 分支变 500。
 	if len(in.Password) < adminuser.MinPasswordLen {
@@ -189,13 +195,14 @@ type fakeUsers struct {
 	adminapi.UserStore
 	username string
 	hash     string
+	role     adminuser.Role
 }
 
 func (f *fakeUsers) GetByUsername(_ context.Context, username string) (*adminuser.User, error) {
 	if f.username == "" || username != f.username {
 		return nil, adminuser.ErrNotFound
 	}
-	return &adminuser.User{ID: 1, Status: 1, Username: f.username, PasswordHash: f.hash}, nil
+	return &adminuser.User{ID: 1, Status: 1, Username: f.username, PasswordHash: f.hash, Role: f.role}, nil
 }
 
 func (f *fakeUsers) GetByID(ctx context.Context, id int64) (*adminuser.User, error) {
@@ -529,7 +536,11 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 		}
 	}
 
-	users := &fakeUsers{username: env.adminUser}
+	role := env.adminRole
+	if role == "" {
+		role = adminuser.RoleAdmin
+	}
+	users := &fakeUsers{username: env.adminUser, role: role}
 	if env.loggedIn && users.username == "" {
 		users.username = testAdminSubject
 	}
@@ -579,7 +590,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	}
 
 	api := adminapi.New(adminapi.Deps{
-		Setup:        &fakeSetup{mc: mc, initialized: env.initialized},
+		Setup:        &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
 		Users:        users,
 		Registry:     reg,
 		AdminSession: adminsession.NewStore(mc, testAdminSessionPrefix, adminsession.TTLAdmin),

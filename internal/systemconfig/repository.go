@@ -66,10 +66,19 @@ const insertQ = `INSERT INTO system_config
 //
 // 一句话：Create 问的是"我是不是第一个"，Save 问的是"把这行改成这样"。
 func (r *Repository) Create(ctx context.Context, row *Row) error {
+	return r.create(ctx, row, r.db.ExecContext)
+}
+
+// CreateInTx 在调用者的事务中插入唯一的服务商配置。
+func (r *Repository) CreateInTx(ctx context.Context, tx *sql.Tx, row *Row) error {
+	return r.create(ctx, row, tx.ExecContext)
+}
+
+func (r *Repository) create(ctx context.Context, row *Row, exec func(context.Context, string, ...any) (sql.Result, error)) error {
 	now := time.Now()
 
 	err := r.ids.Insert(ctx, "system_config", func(id int64) error {
-		if _, err := r.db.ExecContext(ctx, insertQ,
+		if _, err := exec(ctx, insertQ,
 			id, singletonValue, row.ComponentAppID, row.AppSecretEnc, row.TokenEnc,
 			row.EncodingAESKeyEnc, row.InitializedAt, now, now); err != nil {
 			return err

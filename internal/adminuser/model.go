@@ -1,7 +1,7 @@
 // Package adminuser 管理管理端运维账号。
 //
 // [重要] 这不是业务用户体系。本服务的定位是微信服务商通道，业务用户与会话签发
-// 归下游服务；这里只承载「管理这个服务的人」，形态上钉死为一张表、无角色、无权限位。
+// 归下游服务。平台账号只有总管理员和子管理员两个固定角色。
 package adminuser
 
 import (
@@ -35,9 +35,10 @@ const bcryptCost = 12
 
 // 哨兵错误。
 var (
-	ErrCannotDisable    = errors.New("不能停用自己或最后一个可用的平台账号")
+	ErrCannotDisable    = errors.New("不能停用总管理员")
 	ErrNotFound         = errors.New("adminuser: 账号不存在")
 	ErrUserExists       = errors.New("adminuser: 账号已存在")
+	ErrOwnerRequired    = errors.New("请使用现任总管理员账号恢复服务商配置")
 	ErrPasswordTooShort = fmt.Errorf("adminuser: 密码至少 %d 字节（一个汉字算 3 字节）", MinPasswordLen)
 	ErrPasswordTooLong  = fmt.Errorf("adminuser: 密码最多 %d 字节（一个汉字算 3 字节，即最多 %d 个汉字）",
 		MaxPasswordLen, MaxPasswordLen/3)
@@ -48,12 +49,21 @@ var (
 	ErrBadCredentials = errors.New("adminuser: 用户名或密码错误")
 )
 
-// User 是一个管理员账号。PasswordHash 只出现在本包与库里，绝不进响应体。
+// Role 是平台管理员的固定角色。
+type Role string
+
+const (
+	RoleOwner Role = "owner"
+	RoleAdmin Role = "admin"
+)
+
+// User 是一个管理员账号。
 type User struct {
 	ID             int64
 	Username       string
 	PasswordHash   string `json:"-"`
 	Status         int
+	Role           Role
 	SessionVersion int64 `json:"-"`
 	LastLoginAt    *time.Time
 	LastLoginIP    string

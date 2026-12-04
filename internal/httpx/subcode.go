@@ -31,7 +31,7 @@ const (
 	SubAlreadyMember          = 40905 // 该手机号已是本租户成员
 	SubInvitationPending      = 40906 // 该手机号已有待处理的邀请
 	SubAuthorizerOwnedByOther = 40907 // 授权方已被其他租户管理
-	SubCannotDisableAdminUser = 40908 // 不能停用自己或最后一个可用的平台账号
+	SubCannotDisableAdminUser = 40908 // 不能停用总管理员
 	SubTicketNotReady         = 40909 // 尚未收到 component_verify_ticket
 	SubNeedReauth             = 40910 // 本地缺少 refresh_token，需商户重新授权
 	SubNoTrialVersion         = 40911 // 没有可提审的体验版

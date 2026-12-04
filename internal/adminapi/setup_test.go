@@ -3,6 +3,7 @@ package adminapi_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -168,6 +169,19 @@ func TestSetupUnlockThenCompleteSucceeds(t *testing.T) {
 	if cleared.MaxAge >= 0 || cleared.Value != "" {
 		t.Errorf("complete 后 %s 未被清除: MaxAge=%d value=%q",
 			adminsession.CookieSetup, cleared.MaxAge, cleared.Value)
+	}
+}
+
+func TestSetupRecoveryRequiresOwner(t *testing.T) {
+	r := newTestRouter(t, testEnv{setupToken: "goodtoken", setupCompleteErr: fmt.Errorf("restore: %w", adminuser.ErrOwnerRequired)})
+	unlock := do(r, http.MethodPost, "/api/admin/v1/setup/unlock", `{"token":"goodtoken"}`)
+	cookie := findCookie(t, unlock, adminsession.CookieSetup)
+	body := `{"username":"sub-admin","password":"correct-horse-battery",
+		"component_appid":"wx1234567890abcdef","app_secret":"s","token":"t",
+		"encoding_aes_key":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"}`
+	e := decode(t, doWithCookie(r, http.MethodPost, "/api/admin/v1/setup/complete", body, cookie))
+	if e.Code != 400 || e.Message != adminuser.ErrOwnerRequired.Error() {
+		t.Fatalf("recovery response code=%d message=%q", e.Code, e.Message)
 	}
 }
 

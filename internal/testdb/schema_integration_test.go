@@ -29,7 +29,13 @@ func TestMultiTenantSchemaPresent(t *testing.T) {
 
 	columns := [][2]string{
 		{"authorizer", "tenant_id"}, {"authorizer", "tenant_bound_at"},
-		{"callback_event", "tenant_id"}, {"admin_user", "status"},
+		{"callback_event", "tenant_id"}, {"admin_user", "status"}, {"admin_user", "role"}, {"admin_user", "owner_marker"},
+	}
+	var ownerIndex int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics
+		WHERE table_schema = DATABASE() AND table_name = 'admin_user'
+		AND index_name = 'uk_admin_user_owner' AND non_unique = 0 AND column_name = 'owner_marker'`).Scan(&ownerIndex); err != nil || ownerIndex != 1 {
+		t.Fatalf("owner unique index count = %d, err = %v", ownerIndex, err)
 	}
 	for _, col := range columns {
 		var n int

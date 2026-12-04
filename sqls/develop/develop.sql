@@ -16,3 +16,18 @@ ALTER TABLE platform_setting
 ALTER TABLE account
     ADD COLUMN nickname VARCHAR(40) NOT NULL DEFAULT '' COMMENT '账号昵称',
     ALGORITHM=INSTANT;
+
+ALTER TABLE admin_user
+    ADD COLUMN role VARCHAR(8) NOT NULL DEFAULT 'admin' COMMENT 'owner 总管理员 / admin 子管理员';
+
+ALTER TABLE admin_user
+    ADD COLUMN owner_marker TINYINT GENERATED ALWAYS AS (CASE WHEN role = 'owner' THEN 1 ELSE NULL END) VIRTUAL;
+
+ALTER TABLE admin_user
+    ADD UNIQUE KEY uk_admin_user_owner (owner_marker);
+
+UPDATE admin_user AS u
+JOIN (SELECT MIN(id) AS id FROM admin_user HAVING COUNT(*) = 1) AS sole ON sole.id = u.id
+SET u.role = 'owner'
+WHERE u.status = 1 AND u.role = 'admin'
+  AND EXISTS (SELECT 1 FROM system_config WHERE singleton = 'X' AND initialized_at IS NOT NULL);

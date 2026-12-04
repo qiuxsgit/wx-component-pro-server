@@ -85,7 +85,9 @@ func run() error {
 		return err
 	}
 
-	sysCfgSvc := systemconfig.NewService(systemconfig.NewRepository(db, ids), box)
+	sysCfgRepo := systemconfig.NewRepository(db, ids)
+	sysCfgSvc := systemconfig.NewService(sysCfgRepo, box)
+	adminUsers := adminuser.NewRepository(db, ids)
 
 	// 令牌审计的写入侧。它在 main 里构造而不是藏进 bootstrap，是因为**生命周期归 main**：
 	// 关闭时必须 drain + flush，那件事只有拿着 srv 的这里做得了（见下方 shutdown 段）。
@@ -100,7 +102,7 @@ func run() error {
 
 	setupSvc := setup.NewService(setup.Deps{
 		SysConfig: sysCfgSvc,
-		Users:     adminuser.NewRepository(db, ids),
+		Store:     setup.NewRepository(db, adminUsers, sysCfgRepo),
 		Registry:  registry,
 		MC:        mc,
 		Logger:    logger,
@@ -136,7 +138,7 @@ func run() error {
 		Profiles:         registry.AuthorizerRepo(),
 		UserSessions:     usersession.NewStore(mc),
 		Setup:            setupSvc,
-		Users:            adminuser.NewRepository(db, ids),
+		Users:            adminUsers,
 		Registry:         adminapi.FromRegistry(registry),
 		Oplog:            oplog.NewRepository(db, ids),
 		AdminSession:     adminsession.NewStore(mc, "wxcp:adminsess:", adminsession.TTLAdmin),
