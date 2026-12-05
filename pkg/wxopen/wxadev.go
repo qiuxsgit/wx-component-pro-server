@@ -214,7 +214,7 @@ type PrivacyOwnerSetting struct {
 	ContactWeixin        string `json:"contact_weixin"`
 	ExtFileMediaID       string `json:"ext_file_media_id"`
 	NoticeMethod         string `json:"notice_method"`
-	StoreExpireTimestamp string `json:"store_expire_timestamp"`
+	StoreExpireTimestamp string `json:"store_expire_timestamp,omitempty"`
 }
 
 // PrivacySettingItem 是一条隐私类型的说明。

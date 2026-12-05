@@ -225,6 +225,33 @@ func TestPrivacySettingRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSetPrivacySettingSendsRetentionOnlyWhenProvided(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		retention string
+	}{
+		{name: "留空"},
+		{name: "填写天数", retention: "30天"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got capture
+			c := serve(t, `{"errcode":0}`, &got)
+			owner := wxopen.PrivacyOwnerSetting{StoreExpireTimestamp: tc.retention}
+			if err := c.SetPrivacySetting(context.Background(), "auth-token", owner, nil); err != nil {
+				t.Fatalf("SetPrivacySetting() error = %v", err)
+			}
+			settings := got.body["owner_setting"].(map[string]any)
+			value, present := settings["store_expire_timestamp"]
+			if tc.retention == "" && present {
+				t.Errorf("空保存期限应省略，发送了 %q", value)
+			}
+			if tc.retention != "" && value != tc.retention {
+				t.Errorf("保存期限 = %v，期望 %q", value, tc.retention)
+			}
+		})
+	}
+}
+
 func TestGetUserPhoneNumberUnwrapsPhoneInfo(t *testing.T) {
 	var got capture
 	c := serve(t, `{"errcode":0,"phone_info":{"phoneNumber":"+8613800000000","purePhoneNumber":"13800000000"}}`, &got)
