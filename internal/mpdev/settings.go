@@ -3,6 +3,7 @@ package mpdev
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -28,8 +29,7 @@ func ValidDomainAction(a string) bool {
 
 // Domains 取「已配置」与「已生效」两份服务器域名。
 //
-// 两者不一致是正常状态：改了域名但还没发布新版时就会不同。只显示一份会
-// 让人以为改动没生效，进而重复提交。
+// 微信根据提交和发布情况更新生效列表，结果也可能包含其他配置来源。
 func (s *Service) Domains(ctx context.Context, appID string) (*DomainSettings, error) {
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
@@ -49,7 +49,7 @@ func (s *Service) Domains(ctx context.Context, appID string) (*DomainSettings, e
 	case err == nil:
 		out.Effective = effective
 	case isAPIError(err):
-		s.d.Logger.Info("mpdev: 无生效域名（多半是还没发布过代码）", "appid", appID, "err", err)
+		s.d.Logger.Info("mpdev: 微信生效域名查询未成功", "appid", appID, "err", err)
 	default:
 		return nil, fmt.Errorf("mpdev.Domains 取生效域名: %w", err)
 	}
@@ -68,6 +68,14 @@ func (s *Service) SetDomains(
 		return nil, err
 	}
 
+	if action == DomainActionSet {
+		current, err := s.d.Wx.ModifyDomain(ctx, token, DomainActionGet, wxopen.Domains{})
+		if err != nil {
+			return nil, fmt.Errorf("mpdev.SetDomains 读当前域名: %w", err)
+		}
+		d.UDPDomain = current.UDPDomain
+		d.TCPDomain = current.TCPDomain
+	}
 	out, err := s.d.Wx.ModifyDomain(ctx, token, action, d)
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.SetDomains 调微信: %w", err)
@@ -89,6 +97,14 @@ func (s *Service) Privacy(ctx context.Context, appID string) (*wxopen.PrivacySet
 	return ps, nil
 }
 
+func (s *Service) UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader) (string, error) {
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return "", err
+	}
+	return s.d.Wx.UploadPrivacyFile(ctx, token, filename, file)
+}
+
 // SetPrivacy 写隐私协议配置。
 //
 // [重要] 微信的 setprivacysetting 是**全量覆盖**：setting_list 漏传等于删除。
@@ -102,15 +118,15 @@ func (s *Service) SetPrivacy(
 		return nil, err
 	}
 
+	cur, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("mpdev.SetPrivacy 读当前配置: %w", err)
+	}
 	if items == nil {
-		cur, err := s.d.Wx.GetPrivacySetting(ctx, token)
-		if err != nil {
-			return nil, fmt.Errorf("mpdev.SetPrivacy 读当前配置: %w", err)
-		}
-		items = cur.SettingList
+		items = append([]wxopen.PrivacySettingItem{}, cur.SettingList...)
 	}
 
-	if err := s.d.Wx.SetPrivacySetting(ctx, token, owner, items); err != nil {
+	if err := s.d.Wx.SetPrivacySetting(ctx, token, owner, items, cur.SDKPrivacy); err != nil {
 		return nil, fmt.Errorf("mpdev.SetPrivacy 调微信: %w", err)
 	}
 	s.d.Logger.Info("mpdev: 已更新隐私协议配置", "appid", appID)

@@ -334,9 +334,9 @@ func TestReplaceRolePermissionsConcurrent(t *testing.T) {
 	start := make(chan struct{})
 	requests := [][]tenantperm.Key{
 		{tenantperm.MPCodeCommit, tenantperm.MPAudit},
-		{tenantperm.MPRelease, tenantperm.MPDomain},
+		{tenantperm.MPCodeCommit, tenantperm.MPRelease},
 		{tenantperm.DispatchManage, tenantperm.TokenRefresh},
-		{tenantperm.MPPrivacy, tenantperm.TokenRefresh},
+		{tenantperm.MPAudit, tenantperm.TokenRefresh},
 	}
 	results := make([]error, len(requests))
 	for i, keys := range requests {
@@ -363,6 +363,34 @@ func TestReplaceRolePermissionsConcurrent(t *testing.T) {
 		}
 	}
 	t.Errorf("最终权限 %v 与所有提交的完整清单均不一致", got)
+}
+
+func TestRetiredMPPermissionsAreIgnored(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := e.newAccount(t, "0023")
+	tn, err := e.tenants.Create(ctx, tenant.CreateParams{Name: namePrefix + "retired", OwnerAccountID: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := testdb.IDGen(t, e.db, "tenant_role_permission")
+	for _, key := range []tenantperm.Key{tenantperm.MPDomain, tenantperm.MPPrivacy} {
+		id, err := ids.Next(ctx, "tenant_role_permission")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testdb.Exec(t, e.db, `INSERT INTO tenant_role_permission
+			(id, tenant_id, role, permission_key, created_at, updated_at) VALUES (?, ?, ?, ?, NOW(6), NOW(6))`,
+			id, tn.ID, tenantperm.RoleUser, key)
+		has, err := e.tenants.HasPermission(ctx, tn.ID, tenantperm.RoleUser, key)
+		if err != nil || has {
+			t.Fatalf("retired %s granted: %v, %v", key, has, err)
+		}
+	}
+	got, err := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleUser)
+	if err != nil || !reflect.DeepEqual(got, tenantperm.Defaults(tenantperm.RoleUser)) {
+		t.Fatalf("role permissions = %v, %v", got, err)
+	}
 }
 
 func TestDeletedTenantIsInvisible(t *testing.T) {

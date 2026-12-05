@@ -2,7 +2,9 @@ package adminapi
 
 import (
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,6 +36,7 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	a.write(mp, http.MethodPost, "/domain", string(tenantperm.MPDomain), a.mpSetDomain)
 	mp.GET("/privacy", a.mpGetPrivacy)
 	a.write(mp, http.MethodPost, "/privacy", string(tenantperm.MPPrivacy), a.mpSetPrivacy)
+	a.write(mp, http.MethodPost, "/privacy/file", "mp.privacy.file.upload", a.mpUploadPrivacyFile)
 	a.write(mp, http.MethodPost, "/sync", string(tenantperm.MPAudit), a.mpSync)
 }
 
@@ -438,9 +441,14 @@ func privacyJSON(p *wxopen.PrivacySetting) gin.H {
 	if list == nil {
 		list = []string{}
 	}
+	descriptions := p.Descriptions.Items
+	if descriptions == nil {
+		descriptions = []wxopen.PrivacyDescription{}
+	}
 	return gin.H{
 		"code_exist":   p.CodeExist,
 		"privacy_list": list,
+		"privacy_desc": descriptions,
 		"setting_list": items,
 		"update_time":  p.UpdateTime,
 		"owner_setting": gin.H{
@@ -466,6 +474,32 @@ func (a *API) mpGetPrivacy(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, privacyJSON(p))
+}
+
+func (a *API) mpUploadPrivacyFile(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok || !a.allowAuthorizerWrite(c) {
+		return
+	}
+	const maxFileBytes = 100 * 1024
+	// 为 multipart 边界和头部留空间，同时限制整个请求体。
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxFileBytes+8*1024)
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请选择不超过 100 KB 的 TXT 文件")
+		return
+	}
+	defer file.Close() //nolint:errcheck // 只读文件
+	if !strings.EqualFold(path.Ext(header.Filename), ".txt") || header.Size == 0 || header.Size > maxFileBytes {
+		httpx.ErrorL(c, http.StatusBadRequest, "请选择非空且不超过 100 KB 的 TXT 文件")
+		return
+	}
+	id, err := svc.UploadPrivacyFile(c.Request.Context(), appID, header.Filename, file)
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"ext_file_media_id": id})
 }
 
 func (a *API) mpSetPrivacy(c *gin.Context) {

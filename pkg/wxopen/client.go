@@ -61,12 +61,12 @@ func (c *Client) PostJSON(ctx context.Context, path string, query url.Values, re
 		}
 		body = bytes.NewReader(b)
 	}
-	return c.do(ctx, http.MethodPost, path, query, body, out)
+	return c.do(ctx, http.MethodPost, path, query, body, "application/json", out)
 }
 
 // GetJSON 以 GET 请求并把响应解进 out。
 func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, out any) error {
-	return c.do(ctx, http.MethodGet, path, query, nil, out)
+	return c.do(ctx, http.MethodGet, path, query, nil, "", out)
 }
 
 // GetRaw 以 GET 请求并返回**原始响应体**与 Content-Type。
@@ -121,7 +121,7 @@ func (c *Client) GetRaw(ctx context.Context, path string, query url.Values) ([]b
 	return raw, resp.Header.Get("Content-Type"), nil
 }
 
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body io.Reader, out any) error {
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string, out any) error {
 	u := c.baseURL + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -132,7 +132,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return fmt.Errorf("wxopen.do(%s %s) 构造请求: %w", method, path, err)
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 
 	resp, err := c.hc.Do(req)

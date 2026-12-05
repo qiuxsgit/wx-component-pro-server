@@ -1,8 +1,11 @@
 package adminapi_test
 
 import (
+	"bytes"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
@@ -18,6 +22,50 @@ import (
 )
 
 const mpAppID = "wxmini0001"
+
+func TestMPPrivacyFileUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		authed  bool
+		code    int
+	}{
+		{"policy.txt", "补充说明", true, http.StatusOK},
+		{"policy.pdf", "补充说明", true, http.StatusBadRequest},
+		{"policy.txt", "", true, http.StatusBadRequest},
+		{"large.txt", strings.Repeat("a", 100*1024+1), true, http.StatusBadRequest},
+		{"policy.txt", "补充说明", false, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name+"/"+http.StatusText(tc.code), func(t *testing.T) {
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			part, err := form.CreateFormFile("file", tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write([]byte(tc.content)); err != nil {
+				t.Fatal(err)
+			}
+			if err := form.Close(); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/admin/v1/authorizers/"+mpAppID+"/privacy/file", &body)
+			req.Header.Set("Content-Type", form.FormDataContentType())
+			if tc.authed {
+				req.AddCookie(&http.Cookie{Name: adminsession.CookieAdmin, Value: testAdminSessionID})
+			}
+			w := httptest.NewRecorder()
+			mpRouterWith(t, &fakeMPDev{}).ServeHTTP(w, req)
+			e := decode(t, w)
+			if e.Code != tc.code {
+				t.Fatalf("code = %d, want %d", e.Code, tc.code)
+			}
+			if tc.code == http.StatusOK && !strings.Contains(string(e.Data), `"ext_file_media_id":"file-1"`) {
+				t.Errorf("data = %s", e.Data)
+			}
+		})
+	}
+}
 
 func mpRouterWith(t *testing.T, fake *fakeMPDev) *gin.Engine {
 	t.Helper()
@@ -151,6 +199,24 @@ func TestMPSetDomainRejectsUnknownAction(t *testing.T) {
 		`{"action":"wipe"}`))
 	if e.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", e.Code)
+	}
+}
+
+func TestMPSetPrivacyDistinguishesPreserveAndClear(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		keep bool
+	}{
+		{`{"setting_list":null}`, true},
+		{`{}`, true},
+		{`{"setting_list":[]}`, false},
+	} {
+		fake := &fakeMPDev{}
+		r := mpRouterWith(t, fake)
+		e := decode(t, doAuthed(r, http.MethodPost, "/api/admin/v1/authorizers/"+mpAppID+"/privacy", tc.body))
+		if e.Code != http.StatusOK || (fake.lastPrivacy == nil) != tc.keep {
+			t.Errorf("body %s: code = %d, setting_list = %#v", tc.body, e.Code, fake.lastPrivacy)
+		}
 	}
 }
 

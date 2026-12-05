@@ -634,6 +634,7 @@ type fakeMPDev struct {
 	lastAddDraft int64
 	lastDeleteID int64
 	lastDomainAc string
+	lastPrivacy  []wxopen.PrivacySettingItem
 }
 
 func (f *fakeMPDev) Slots(context.Context, string) (*mpdev.Slots, error) {
@@ -716,9 +717,14 @@ func (f *fakeMPDev) Privacy(context.Context, string) (*wxopen.PrivacySetting, er
 	return &wxopen.PrivacySetting{}, nil
 }
 
+func (f *fakeMPDev) UploadPrivacyFile(context.Context, string, string, io.Reader) (string, error) {
+	return "file-1", nil
+}
+
 func (f *fakeMPDev) SetPrivacy(
-	context.Context, string, wxopen.PrivacyOwnerSetting, []wxopen.PrivacySettingItem,
+	_ context.Context, _ string, _ wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem,
 ) (*wxopen.PrivacySetting, error) {
+	f.lastPrivacy = items
 	return &wxopen.PrivacySetting{}, nil
 }
 

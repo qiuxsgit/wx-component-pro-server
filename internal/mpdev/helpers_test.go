@@ -2,6 +2,7 @@ package mpdev_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -129,26 +130,28 @@ func (f fakeAuthToken) Token(context.Context, string) (string, error) { return f
 
 // fakeWx 记录调用并返回预置结果。零值表示"调用成功、返回零值"。
 type fakeWx struct {
-	commitErr    error
-	commitCalls  int
-	auditID      int64
-	auditErr     error
-	undoErr      error
-	undoCalls    int
-	releaseErr   error
-	releaseCalls int
-	revertCalls  int
-	revertArg    string
-	latestAudit  *wxopen.AuditStatus
-	latestErr    error
-	history      []wxopen.HistoryVersion
-	historyErr   error
-	privacy      *wxopen.PrivacySetting
-	setPrivacyIn []wxopen.PrivacySettingItem
-	qrcode       []byte
-	domains      *wxopen.Domains
-	domainErr    error
-	effectiveErr error
+	commitErr     error
+	commitCalls   int
+	auditID       int64
+	auditErr      error
+	undoErr       error
+	undoCalls     int
+	releaseErr    error
+	releaseCalls  int
+	revertCalls   int
+	revertArg     string
+	latestAudit   *wxopen.AuditStatus
+	latestErr     error
+	history       []wxopen.HistoryVersion
+	historyErr    error
+	privacy       *wxopen.PrivacySetting
+	setPrivacyIn  []wxopen.PrivacySettingItem
+	setPrivacySDK json.RawMessage
+	qrcode        []byte
+	domains       *wxopen.Domains
+	domainWrite   wxopen.Domains
+	domainErr     error
+	effectiveErr  error
 }
 
 func (f *fakeWx) GetTemplateDraftList(context.Context, string) ([]wxopen.TemplateDraft, error) {
@@ -203,7 +206,10 @@ func (f *fakeWx) RevertCodeRelease(_ context.Context, _, appVersion string) erro
 	return nil
 }
 
-func (f *fakeWx) ModifyDomain(_ context.Context, _, _ string, _ wxopen.Domains) (*wxopen.Domains, error) {
+func (f *fakeWx) ModifyDomain(_ context.Context, _, action string, domains wxopen.Domains) (*wxopen.Domains, error) {
+	if action != "get" {
+		f.domainWrite = domains
+	}
 	if f.domainErr != nil {
 		return nil, f.domainErr
 	}
@@ -227,10 +233,15 @@ func (f *fakeWx) GetPrivacySetting(context.Context, string) (*wxopen.PrivacySett
 	return &wxopen.PrivacySetting{}, nil
 }
 
+func (f *fakeWx) UploadPrivacyFile(context.Context, string, string, io.Reader) (string, error) {
+	return "file-1", nil
+}
+
 func (f *fakeWx) SetPrivacySetting(
-	_ context.Context, _ string, _ wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem,
+	_ context.Context, _ string, _ wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem, sdkPrivacy json.RawMessage,
 ) error {
 	f.setPrivacyIn = items
+	f.setPrivacySDK = sdkPrivacy
 	return nil
 }
 

@@ -314,6 +314,9 @@ func (r *Repository) RolePermissions(ctx context.Context, tenantID int64, role t
 
 // HasPermission 报告角色是否拥有某个权限点。owner 恒拥有全部，不查库。
 func (r *Repository) HasPermission(ctx context.Context, tenantID int64, role tenantperm.Role, key tenantperm.Key) (bool, error) {
+	if _, ok := tenantperm.Lookup(key); !ok {
+		return false, nil
+	}
 	if role == tenantperm.RoleOwner {
 		return true, nil
 	}

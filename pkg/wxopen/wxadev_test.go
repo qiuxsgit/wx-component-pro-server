@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
@@ -165,6 +166,92 @@ func TestModifyDomainKeepsEmptyLists(t *testing.T) {
 	}
 }
 
+func TestModifyDomainSendsArraysForUnspecifiedTypes(t *testing.T) {
+	for _, action := range []string{"add", "delete"} {
+		var got capture
+		c := serve(t, `{"errcode":0}`, &got)
+		if _, err := c.ModifyDomain(context.Background(), "auth-token", action, wxopen.Domains{
+			RequestDomain: []string{"https://example.com"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"wsrequestdomain", "uploaddomain", "downloaddomain", "udpdomain", "tcpdomain"} {
+			if values, ok := got.body[key].([]any); !ok || len(values) != 0 {
+				t.Errorf("%s %s = %#v, want []", action, key, got.body[key])
+			}
+		}
+	}
+}
+
+func TestGetEffectiveDomainDecodesPublishedGroup(t *testing.T) {
+	var got capture
+	c := serve(t, `{"third_domain":{"requestdomain":["https://configured.example"]},"effective_domain":{"requestdomain":["https://live.example"]}}`, &got)
+	domains, err := c.GetEffectiveDomain(context.Background(), "auth-token")
+	if err != nil || domains == nil || len(domains.RequestDomain) != 1 || domains.RequestDomain[0] != "https://live.example" {
+		t.Fatalf("GetEffectiveDomain = %+v, %v", domains, err)
+	}
+	if got.path != "/wxa/get_effective_domain" {
+		t.Fatalf("path = %s", got.path)
+	}
+}
+
+func TestGetEffectiveDomainDistinguishesMissingGroup(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		missing  bool
+	}{
+		{`{"third_domain":{}}`, true},
+		{`{"effective_domain":{}}`, false},
+	} {
+		c := serve(t, tc.response, &capture{})
+		domains, err := c.GetEffectiveDomain(context.Background(), "auth-token")
+		if err != nil || (domains == nil) != tc.missing {
+			t.Errorf("GetEffectiveDomain(%s) = %+v, %v", tc.response, domains, err)
+		}
+	}
+}
+
+func TestPrivacyMetadataAndSDKRoundTrip(t *testing.T) {
+	var got capture
+	sdk := `[{"sdk_name":"地图","sdk_biz_name":"测试主体","sdk_list":[{"privacy_key":"Location","privacy_text":"显示地图"}]}]`
+	c := serve(t, `{"privacy_desc":{"privacy_desc_list":[{"privacy_key":"PhoneNumber","privacy_desc":"手机号"}]},"sdk_privacy_info_list":`+sdk+`}`, &got)
+	setting, err := c.GetPrivacySetting(context.Background(), "auth-token")
+	if err != nil || len(setting.Descriptions.Items) != 1 || setting.Descriptions.Items[0] != (wxopen.PrivacyDescription{Key: "PhoneNumber", Label: "手机号"}) {
+		t.Fatalf("GetPrivacySetting = %+v, %v", setting, err)
+	}
+	if err := c.SetPrivacySetting(context.Background(), "auth-token", setting.OwnerSetting, []wxopen.PrivacySettingItem{}, setting.SDKPrivacy); err != nil {
+		t.Fatal(err)
+	}
+	if got.body["sdk_privacy_info_list"] == nil || got.body["setting_list"] == nil {
+		t.Fatalf("missing SDK or explicit empty setting_list: %+v", got.body)
+	}
+}
+
+func TestUploadPrivacyFileUsesWeChatMultipartContract(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/cgi-bin/component/uploadprivacyextfile" || r.URL.Query().Get("access_token") != "auth-token" {
+			t.Errorf("unexpected upload endpoint: %s %s", r.Method, r.URL.Path)
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer file.Close() //nolint:errcheck // 只读文件
+		content, err := io.ReadAll(file)
+		if err != nil || header.Filename != "policy.txt" || string(content) != "补充说明" {
+			t.Errorf("file = %s, %q, %v", header.Filename, content, err)
+		}
+		_, _ = io.WriteString(w, `{"errcode":0,"ext_file_media_id":"2112311471891169280"}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := wxopen.NewClient(wxopen.WithBaseURL(srv.URL))
+	id, err := c.UploadPrivacyFile(context.Background(), "auth-token", "policy.txt", strings.NewReader("补充说明"))
+	if err != nil || id != "2112311471891169280" {
+		t.Fatalf("UploadPrivacyFile = %q, %v", id, err)
+	}
+}
+
 func TestGetQRCodeReturnsBinary(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 0x0d}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +324,7 @@ func TestSetPrivacySettingSendsRetentionOnlyWhenProvided(t *testing.T) {
 			var got capture
 			c := serve(t, `{"errcode":0}`, &got)
 			owner := wxopen.PrivacyOwnerSetting{StoreExpireTimestamp: tc.retention}
-			if err := c.SetPrivacySetting(context.Background(), "auth-token", owner, nil); err != nil {
+			if err := c.SetPrivacySetting(context.Background(), "auth-token", owner, nil, nil); err != nil {
 				t.Fatalf("SetPrivacySetting() error = %v", err)
 			}
 			settings := got.body["owner_setting"].(map[string]any)

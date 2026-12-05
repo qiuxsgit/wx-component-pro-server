@@ -37,11 +37,10 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 		"POST /commit":      tenantperm.MPCodeCommit,
 		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
-		"GET /qrcode": PermMember, "GET /domain": PermMember, "GET /privacy": PermMember,
+		"GET /qrcode":   PermMember,
 		"GET /endpoint": tenantperm.DispatchManage, "POST /audit": tenantperm.MPAudit,
 		"DELETE /audit": tenantperm.MPAudit, "POST /sync": tenantperm.MPAudit,
 		"POST /release": tenantperm.MPRelease, "POST /revert": tenantperm.MPRelease,
-		"POST /domain": tenantperm.MPDomain, "POST /privacy": tenantperm.MPPrivacy,
 		"PUT /endpoint": tenantperm.DispatchManage, "DELETE /endpoint": tenantperm.DispatchManage,
 		"POST /endpoint/secret": tenantperm.DispatchManage, "POST /token/refresh": tenantperm.TokenRefresh,
 	}
@@ -50,6 +49,9 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 			continue
 		}
 		key := r.Method + " " + strings.TrimPrefix(r.Path, prefix)
+		if strings.HasSuffix(r.Path, "/domain") || strings.HasSuffix(r.Path, "/privacy") {
+			t.Errorf("provider settings exposed to tenant: %s", key)
+		}
 		if perm, ok := required[key]; ok {
 			if perm != r.Perm {
 				t.Errorf("%s permission = %s, want %s", key, r.Perm, perm)

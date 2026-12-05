@@ -1,7 +1,13 @@
 package wxopen
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
 	"net/url"
 	"strconv"
 )
@@ -23,6 +29,7 @@ const (
 	pathGetEffectiveDomain  = "/wxa/get_effective_domain"
 	pathGetPrivacySetting   = "/cgi-bin/component/getprivacysetting"
 	pathSetPrivacySetting   = "/cgi-bin/component/setprivacysetting"
+	pathUploadPrivacyFile   = "/cgi-bin/component/uploadprivacyextfile"
 	pathGetUserPhoneNumber  = "/wxa/business/getuserphonenumber"
 	pathGetUserEncryptKeyed = "/wxa/business/getuserencryptkey"
 )
@@ -168,7 +175,7 @@ func (c *Client) RevertCodeRelease(ctx context.Context, token, appVersion string
 	return c.GetJSON(ctx, pathRevertCodeRelease, q, nil)
 }
 
-// Domains 是四类服务器域名。四个字段都用非 omitempty 的切片：
+// Domains 是微信的服务器域名。字段使用非 omitempty 的切片：
 // modify_domain 的 set 动作要能把某一类**清空**，omitempty 会让空列表消失，
 // 微信就会把"清空"读成"不改这一类"。
 type Domains struct {
@@ -176,16 +183,29 @@ type Domains struct {
 	WsRequestDomain []string `json:"wsrequestdomain"`
 	UploadDomain    []string `json:"uploaddomain"`
 	DownloadDomain  []string `json:"downloaddomain"`
+	UDPDomain       []string `json:"udpdomain"`
+	TCPDomain       []string `json:"tcpdomain"`
 }
 
 // ModifyDomain 修改服务器域名。action 取 add / delete / set / get。
 // 返回修改后的域名集合（微信在响应里回全量）。
 func (c *Client) ModifyDomain(ctx context.Context, token, action string, d Domains) (*Domains, error) {
 	q := url.Values{"access_token": {token}}
+	var domains *Domains
+	if action != "get" {
+		for _, list := range []*[]string{
+			&d.RequestDomain, &d.WsRequestDomain, &d.UploadDomain, &d.DownloadDomain, &d.UDPDomain, &d.TCPDomain,
+		} {
+			if *list == nil {
+				*list = []string{}
+			}
+		}
+		domains = &d
+	}
 	body := struct {
 		Action string `json:"action"`
-		Domains
-	}{Action: action, Domains: d}
+		*Domains
+	}{Action: action, Domains: domains}
 	var resp Domains
 	if err := c.PostJSON(ctx, pathModifyDomain, q, body, &resp); err != nil {
 		return nil, err
@@ -193,17 +213,17 @@ func (c *Client) ModifyDomain(ctx context.Context, token, action string, d Domai
 	return &resp, nil
 }
 
-// GetEffectiveDomain 取**已发布生效**的服务器域名。
-//
-// 它与 ModifyDomain("get") 的区别是真实存在的：后者返回的是已设置的配置，
-// 前者返回的是线上版本实际生效的那份。代码没发布时两者会不一致。
+// GetEffectiveDomain 取微信在最近提交或发布后计算的生效域名。
+// 响应没有 effective_domain 时返回 nil，和已知的空列表区分。
 func (c *Client) GetEffectiveDomain(ctx context.Context, token string) (*Domains, error) {
 	q := url.Values{"access_token": {token}}
-	var resp Domains
-	if err := c.PostJSON(ctx, pathGetEffectiveDomain, q, struct{}{}, &resp); err != nil {
+	var resp struct {
+		Effective *Domains `json:"effective_domain"`
+	}
+	if err := c.PostJSON(ctx, pathGetEffectiveDomain, q, nil, &resp); err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	return resp.Effective, nil
 }
 
 // PrivacyOwnerSetting 是隐私协议里开发者自己的联系方式与设置。
@@ -224,6 +244,11 @@ type PrivacySettingItem struct {
 	PrivacyLabel string `json:"privacy_label"`
 }
 
+type PrivacyDescription struct {
+	Key   string `json:"privacy_key"`
+	Label string `json:"privacy_desc"`
+}
+
 // PrivacySetting 是 getprivacysetting 的结果。
 type PrivacySetting struct {
 	// CodeExist 表示小程序是否已上传过代码；为 0 时 privacy_list 必然为空。
@@ -232,10 +257,41 @@ type PrivacySetting struct {
 	SettingList  []PrivacySettingItem `json:"setting_list"`
 	UpdateTime   int64                `json:"update_time"`
 	OwnerSetting PrivacyOwnerSetting  `json:"owner_setting"`
+	Descriptions struct {
+		Items []PrivacyDescription `json:"privacy_desc_list"`
+	} `json:"privacy_desc"`
+	SDKPrivacy json.RawMessage `json:"sdk_privacy_info_list"`
 }
 
-// privacyVer 固定用 2：1 是旧版协议，微信已不建议使用。
+// privacyVer 固定用 2，管理随代码提审的开发版指引。
 const privacyVer = 2
+
+// UploadPrivacyFile 上传隐私指引的 TXT 补充文件，返回微信文件 ID。
+func (c *Client) UploadPrivacyFile(ctx context.Context, token, filename string, file io.Reader) (string, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("file", filename)
+	if err != nil {
+		return "", fmt.Errorf("wxopen.UploadPrivacyFile 创建表单: %w", err)
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		return "", fmt.Errorf("wxopen.UploadPrivacyFile 读取文件: %w", err)
+	}
+	if err := form.Close(); err != nil {
+		return "", fmt.Errorf("wxopen.UploadPrivacyFile 完成表单: %w", err)
+	}
+	var resp struct {
+		MediaID string `json:"ext_file_media_id"`
+	}
+	q := url.Values{"access_token": {token}}
+	if err := c.do(ctx, http.MethodPost, pathUploadPrivacyFile, q, &body, form.FormDataContentType(), &resp); err != nil {
+		return "", err
+	}
+	if resp.MediaID == "" {
+		return "", fmt.Errorf("wxopen.UploadPrivacyFile 微信未返回文件 ID")
+	}
+	return resp.MediaID, nil
+}
 
 // GetPrivacySetting 查小程序的隐私协议配置。用授权方令牌。
 func (c *Client) GetPrivacySetting(ctx context.Context, token string) (*PrivacySetting, error) {
@@ -255,14 +311,15 @@ func (c *Client) GetPrivacySetting(ctx context.Context, token string) (*PrivacyS
 // [重要] 这是**全量覆盖**：setting_list 传什么就是什么，漏传等于删除。
 // 调用方必须先 Get 再改再 Set，不能只带自己关心的那几项。
 func (c *Client) SetPrivacySetting(
-	ctx context.Context, token string, owner PrivacyOwnerSetting, items []PrivacySettingItem,
+	ctx context.Context, token string, owner PrivacyOwnerSetting, items []PrivacySettingItem, sdkPrivacy json.RawMessage,
 ) error {
 	q := url.Values{"access_token": {token}}
 	body := struct {
 		PrivacyVer   int                  `json:"privacy_ver"`
 		OwnerSetting PrivacyOwnerSetting  `json:"owner_setting"`
 		SettingList  []PrivacySettingItem `json:"setting_list"`
-	}{PrivacyVer: privacyVer, OwnerSetting: owner, SettingList: items}
+		SDKPrivacy   json.RawMessage      `json:"sdk_privacy_info_list,omitempty"`
+	}{PrivacyVer: privacyVer, OwnerSetting: owner, SettingList: items, SDKPrivacy: sdkPrivacy}
 	return c.PostJSON(ctx, pathSetPrivacySetting, q, body, nil)
 }
 

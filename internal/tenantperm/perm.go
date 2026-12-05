@@ -67,10 +67,14 @@ const (
 	MPCodeCommit        Key = "mp.code.commit"
 	MPAudit             Key = "mp.audit"
 	MPRelease           Key = "mp.release"
-	MPDomain            Key = "mp.domain"
-	MPPrivacy           Key = "mp.privacy"
 	DispatchManage      Key = "dispatch.manage"
 	TokenRefresh        Key = "token.refresh"
+)
+
+// 沿用平台操作日志的历史动作名，租户不能授予这些权限。
+const (
+	MPDomain  Key = "mp.domain"
+	MPPrivacy Key = "mp.privacy"
 )
 
 // 哨兵错误。Normalize 返回的错误用 %w 包装它们，并带上出问题的 key。
@@ -102,8 +106,6 @@ var catalog = []Permission{
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},
 	{MPAudit, "提审、撤回审核、与微信校准", RoleUser, true, true},
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
-	{MPDomain, "修改服务器域名", RoleUser, true, false},
-	{MPPrivacy, "修改隐私设置", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
 	{TokenRefresh, "手动刷新授权方令牌", RoleUser, true, false},
 }
@@ -153,7 +155,7 @@ func Defaults(r Role) []Key {
 }
 
 // Normalize 校验一组要配置给角色 r 的权限点：去重、按清单顺序排列。
-// 已下线的两项回调权限可随老表单回传，其余未知或超出上限的权限会整组拒绝。
+// 已下线的权限可随老表单回传，其余未知或超出上限的权限会整组拒绝。
 // 空输入合法，表示收回该角色全部可配置权限。
 func Normalize(r Role, keys []Key) ([]Key, error) {
 	if !r.Configurable() {
@@ -161,7 +163,7 @@ func Normalize(r Role, keys []Key) ([]Key, error) {
 	}
 	want := make(map[Key]bool, len(keys))
 	for _, k := range keys {
-		if k == "callback.view" || k == "callback.replay" {
+		if k == "callback.view" || k == "callback.replay" || k == MPDomain || k == MPPrivacy {
 			continue
 		}
 		if _, ok := byKey[k]; !ok {

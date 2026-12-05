@@ -9,6 +9,11 @@ import (
 )
 
 func TestCatalogInvariants(t *testing.T) {
+	for _, key := range []tenantperm.Key{"mp.domain", "mp.privacy"} {
+		if _, ok := tenantperm.Lookup(key); ok {
+			t.Errorf("tenant catalog still exposes %s", key)
+		}
+	}
 	seen := map[tenantperm.Key]bool{}
 	for _, p := range tenantperm.Catalog() {
 		if seen[p.Key] {
@@ -26,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 13 {
-		t.Errorf("清单有 %d 项，want 13", len(seen))
+	if len(seen) != 11 {
+		t.Errorf("清单有 %d 项，want 11", len(seen))
 	}
 }
 
@@ -55,8 +60,8 @@ func TestGrantable(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 13 {
-		t.Errorf("admin 默认 %d 项，want 13", len(got))
+	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 11 {
+		t.Errorf("admin 默认 %d 项，want 11", len(got))
 	}
 	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPAudit}
 	if got := tenantperm.Defaults(tenantperm.RoleUser); !reflect.DeepEqual(got, want) {
@@ -100,10 +105,10 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-func TestNormalizeIgnoresRetiredCallbackPermissions(t *testing.T) {
+func TestNormalizeIgnoresRetiredPermissions(t *testing.T) {
 	for _, role := range []tenantperm.Role{tenantperm.RoleAdmin, tenantperm.RoleUser} {
 		got, err := tenantperm.Normalize(role, []tenantperm.Key{
-			"callback.view", tenantperm.MPAudit, "callback.replay",
+			"callback.view", tenantperm.MPAudit, "callback.replay", tenantperm.MPDomain, tenantperm.MPPrivacy,
 		})
 		if err != nil || !reflect.DeepEqual(got, []tenantperm.Key{tenantperm.MPAudit}) {
 			t.Errorf("Normalize(%v) = %v, %v, want [mp.audit]", role, got, err)

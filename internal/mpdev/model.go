@@ -7,7 +7,9 @@ package mpdev
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
@@ -60,8 +62,9 @@ type WxClient interface {
 	ModifyDomain(ctx context.Context, token, action string, d wxopen.Domains) (*wxopen.Domains, error)
 	GetEffectiveDomain(ctx context.Context, token string) (*wxopen.Domains, error)
 	GetPrivacySetting(ctx context.Context, token string) (*wxopen.PrivacySetting, error)
+	UploadPrivacyFile(ctx context.Context, token, filename string, file io.Reader) (string, error)
 	SetPrivacySetting(ctx context.Context, token string, owner wxopen.PrivacyOwnerSetting,
-		items []wxopen.PrivacySettingItem) error
+		items []wxopen.PrivacySettingItem, sdkPrivacy json.RawMessage) error
 }
 
 // VersionStore 是本域要的版本流水能力。

@@ -382,11 +382,23 @@ func TestSetDomainsRejectsUnknownAction(t *testing.T) {
 	}
 }
 
+func TestSetDomainsRetainsTransportDomains(t *testing.T) {
+	wx := &fakeWx{domains: &wxopen.Domains{
+		UDPDomain: []string{"udp://udp.example.com"}, TCPDomain: []string{"tcp://tcp.example.com"},
+	}}
+	svc := newService(t, wx, &fakeVersions{})
+	_, err := svc.SetDomains(context.Background(), testAppID, "set", wxopen.Domains{RequestDomain: []string{}})
+	if err != nil || len(wx.domainWrite.UDPDomain) != 1 || len(wx.domainWrite.TCPDomain) != 1 || wx.domainWrite.RequestDomain == nil {
+		t.Fatalf("domain write = %+v, %v", wx.domainWrite, err)
+	}
+}
+
 // setprivacysetting 是全量覆盖：调用方没传 setting_list 时必须用现有的补上，
 // 否则"只改个联系邮箱"会把整份隐私类型说明清空。
 func TestSetPrivacyKeepsExistingSettingList(t *testing.T) {
 	existing := []wxopen.PrivacySettingItem{{PrivacyKey: "UserInfo", PrivacyText: "用于展示昵称"}}
-	wx := &fakeWx{privacy: &wxopen.PrivacySetting{SettingList: existing}}
+	sdk := `[{"sdk_name":"地图"}]`
+	wx := &fakeWx{privacy: &wxopen.PrivacySetting{SettingList: existing, SDKPrivacy: []byte(sdk)}}
 	svc := newService(t, wx, &fakeVersions{})
 
 	_, err := svc.SetPrivacy(context.Background(), testAppID,
@@ -396,6 +408,9 @@ func TestSetPrivacyKeepsExistingSettingList(t *testing.T) {
 	}
 	if len(wx.setPrivacyIn) != 1 || wx.setPrivacyIn[0].PrivacyKey != "UserInfo" {
 		t.Fatalf("setting_list = %+v，未传时应沿用现有配置", wx.setPrivacyIn)
+	}
+	if string(wx.setPrivacySDK) != sdk {
+		t.Fatalf("SDK configuration was lost: %s", wx.setPrivacySDK)
 	}
 }
 
