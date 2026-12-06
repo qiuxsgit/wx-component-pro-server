@@ -89,6 +89,77 @@ func TestAuditHandlerInsertsPlaceholderWhenNoLocalAudit(t *testing.T) {
 	}
 }
 
+// 下推失败会让微信重推、管理员回放，同一条结果会再来一次：
+// 不能把已记过的结果再套到别的行上，也不能补出假的占位行。
+func TestAuditResultHandlerIsIdempotent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		h     func(*mpdev.Service) callback.Handler
+		msg   callback.Message
+		stage string
+	}{
+		{"通过", func(s *mpdev.Service) callback.Handler { return mpdev.NewAuditSuccessHandler(s, discardLogger()) },
+			callback.Message{Event: callback.EventWeappAuditSuccess, SuccTime: 1700000010}, mpversion.StageAuditOK},
+		{"驳回", func(s *mpdev.Service) callback.Handler { return mpdev.NewAuditFailHandler(s, discardLogger()) },
+			callback.Message{Event: callback.EventWeappAuditFail, FailTime: 1700000011, Reason: "r"}, mpversion.StageAuditFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			vs := &fakeVersions{}
+			_ = vs.Insert(ctx, &mpversion.Version{
+				AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 21,
+			})
+			h := tc.h(newService(t, &fakeWx{}, vs))
+			m := tc.msg
+			m.MsgType, m.AuthorizerAppid = "event", testAppID
+
+			for i := 0; i < 2; i++ {
+				if err := h.Handle(ctx, &m); err != nil {
+					t.Fatalf("第 %d 次 Handle() error = %v", i+1, err)
+				}
+			}
+			if len(vs.rows) != 1 || vs.rows[0].Stage != tc.stage {
+				t.Fatalf("rows = %d, stage = %s", len(vs.rows), vs.rows[0].Stage)
+			}
+
+			// 已发布之后再来一次同一条结果，也不能改动后来的审核。
+			vs.rows[0].Stage = mpversion.StageReleased
+			_ = vs.Insert(ctx, &mpversion.Version{
+				AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 22,
+			})
+			if err := h.Handle(ctx, &m); err != nil {
+				t.Fatalf("Handle() error = %v", err)
+			}
+			if vs.rows[1].Stage != mpversion.StageAuditing {
+				t.Fatalf("旧结果被套到了新审核上: %+v", vs.rows[1])
+			}
+		})
+	}
+}
+
+func TestAuditDelayHandlerIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	vs := &fakeVersions{}
+	_ = vs.Insert(ctx, &mpversion.Version{
+		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 14,
+	})
+	h := mpdev.NewAuditDelayHandler(newService(t, &fakeWx{}, vs), discardLogger())
+	m := &callback.Message{
+		MsgType: "event", Event: callback.EventWeappAuditDelay,
+		AuthorizerAppid: testAppID, DelayTime: 1700000004,
+	}
+	if err := h.Handle(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	first := vs.rows[0].Note
+	if err := h.Handle(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if vs.rows[0].Note != first {
+		t.Fatalf("备注重复追加: %q", vs.rows[0].Note)
+	}
+}
+
 // 延后不是终态，只留备注，stage 不动。
 func TestAuditDelayHandlerOnlyAppendsNote(t *testing.T) {
 	ctx := context.Background()

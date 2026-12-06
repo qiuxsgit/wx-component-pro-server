@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -19,7 +20,9 @@ type Deps struct {
 	AuthToken      AuthorizerTokenProvider
 	Versions       VersionStore
 	Profiles       ProfileStore
-	Logger         *slog.Logger
+	// Events 接收提审、撤回成功后的自定义事件。为 nil 时不发。
+	Events EventSink
+	Logger *slog.Logger
 }
 
 // Service 是代小程序开发的业务层。
@@ -177,6 +180,8 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.SubmitAudit 调微信: %w", err)
 	}
+	// 微信侧已经提审成功，先通知下游，本地记账失败也不影响这件事已经发生。
+	s.emitAuditAction(ctx, appID, callback.EventWxcAuditSubmit, auditID, time.Now())
 
 	trial.Stage = mpversion.StageAuditing
 	trial.AuditID = auditID
@@ -211,6 +216,7 @@ func (s *Service) WithdrawAudit(ctx context.Context, appID string) (*mpversion.V
 	if err := s.d.Wx.UndoCodeAudit(ctx, token); err != nil {
 		return nil, fmt.Errorf("mpdev.WithdrawAudit 调微信: %w", err)
 	}
+	s.emitAuditAction(ctx, appID, callback.EventWxcAuditWithdraw, auditing.AuditID, time.Now())
 
 	auditing.Stage = mpversion.StageCommitted
 	auditing.Note = appendNote(auditing.Note, "审核已由管理员撤回")

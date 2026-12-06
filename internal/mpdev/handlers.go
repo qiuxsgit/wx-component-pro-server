@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
@@ -45,12 +46,23 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 		return ErrMissingAppID
 	}
 
+	at := auditEventTime(m)
+	applied, err := h.alreadyApplied(ctx, appID, at)
+	if err != nil {
+		return err
+	}
+	if applied {
+		// 审核结果在本地处理后还要下推，下推失败时微信重推、管理员回放都会让这里再跑一次。
+		// 不挡住的话，进行中的审核已经没了，rowForAudit 会补出一条假的占位行。
+		h.logger.Info("mpdev: 审核结果已记过，跳过本地更新", "appid", appID, "stage", h.stage)
+		return nil
+	}
+
 	row, err := h.svc.rowForAudit(ctx, appID, 0, "")
 	if err != nil {
 		return err
 	}
 
-	at := auditEventTime(m)
 	row.Stage = h.stage
 	row.AuditReason = m.Reason
 	row.AuditScreenshot = m.ScreenShot
@@ -63,6 +75,27 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 	h.logger.Info("mpdev: 收到代码审核结果",
 		"appid", appID, "stage", h.stage, "audit_id", row.AuditID, "reason", m.Reason)
 	return nil
+}
+
+// recentAuditScan 是判断「这条结果是否已记过」时回看的版本行数。
+// 重推窗口只有 20 秒，最近几行足够；回放更久以前的事件时多看一些行也不贵。
+const recentAuditScan = 20
+
+// alreadyApplied 判断同一条审核结果是否已经落在某个版本行上：
+// 该行已离开审核中（通过、驳回或之后已发布），且审核时间与事件时间相同。
+//
+// 报文里没有 audit_id，事件时间（SuccTime / FailTime）是唯一能对上号的值。
+func (h *auditResultHandler) alreadyApplied(ctx context.Context, appID string, at time.Time) (bool, error) {
+	rows, err := h.svc.d.Versions.List(ctx, appID, false, recentAuditScan, 0)
+	if err != nil {
+		return false, fmt.Errorf("mpdev.auditResultHandler 查已记结果: %w", err)
+	}
+	for _, r := range rows {
+		if r.Stage != mpversion.StageAuditing && r.AuditedAt != nil && r.AuditedAt.Unix() == at.Unix() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // NewAuditDelayHandler 处理 weapp_audit_delay。
@@ -94,7 +127,12 @@ func (h *auditDelayHandler) Handle(ctx context.Context, m *callback.Message) err
 		return nil
 	}
 
-	row.Note = appendNote(row.Note, "微信通知审核延后于 "+auditEventTime(m).Format(time.RFC3339))
+	note := "微信通知审核延后于 " + auditEventTime(m).Format(time.RFC3339)
+	if strings.Contains(row.Note, note) {
+		// 重推或回放：同一条延后通知已经记过。
+		return nil
+	}
+	row.Note = appendNote(row.Note, note)
 	if err := h.svc.d.Versions.Update(ctx, row); err != nil {
 		return fmt.Errorf("mpdev.auditDelayHandler 落库: %w", err)
 	}

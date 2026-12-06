@@ -42,7 +42,9 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 		AuthToken:      authorizerTokenSvc,
 		Versions:       r.mpVersionRepo,
 		Profiles:       r.authorizerRepo,
-		Logger:         r.logger,
+		// 提审、撤回成功后的自定义事件经管线落流水并下推。
+		Events: pipeline,
+		Logger: r.logger,
 	})
 
 	// [重要] 全部 Register 必须在这里完成。管线一旦被 /wx 拿到就开始收事件，
@@ -56,9 +58,11 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	pipeline.Register(callback.InfoTypeUnauthorized, authflow.NewUnauthorizedHandler(r.authorizerRepo, r.logger))
 	// 代码审核结果走**授权方**回调（MsgType=event + Event），与上面四个按 InfoType
 	// 分类的服务商全局事件是两个命名空间，故用 RegisterEvent。
-	pipeline.RegisterEvent(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mpdevSvc, r.logger))
-	pipeline.RegisterEvent(callback.EventWeappAuditFail, mpdev.NewAuditFailHandler(mpdevSvc, r.logger))
-	pipeline.RegisterEvent(callback.EventWeappAuditDelay, mpdev.NewAuditDelayHandler(mpdevSvc, r.logger))
+	// 本地更新 mp_version 之后还要按该授权方的事件下推配置转发给下游，
+	// 下游据此开关业务入口（下推直连已关闭，审核结果只到服务商）。
+	pipeline.RegisterEventAndForward(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mpdevSvc, r.logger))
+	pipeline.RegisterEventAndForward(callback.EventWeappAuditFail, mpdev.NewAuditFailHandler(mpdevSvc, r.logger))
+	pipeline.RegisterEventAndForward(callback.EventWeappAuditDelay, mpdev.NewAuditDelayHandler(mpdevSvc, r.logger))
 
 	// 兜底槽位：授权方回调里没有注册处理器的报文（公众号私信、关注/取关、菜单点击……）
 	// 转发给该授权方自己的下游。**必须在 build 返回之前挂上** —— 管线一旦被 /wx 拿到

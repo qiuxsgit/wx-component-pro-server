@@ -30,6 +30,16 @@ const (
 	EventWeappAuditDelay   = "weapp_audit_delay"
 )
 
+// 本服务自己生成的授权方事件（不是微信推送），经 Emit 落流水并下推。
+//
+// 微信在提交审核、撤回审核时都不发事件，下游又需要知道「审核开始了 / 撤回了」，
+// 所以由 mpdev 在调微信成功后补发。前缀 wxc_ 与微信的事件名空间隔开。
+// 改名是对下游的破坏性契约变更。
+const (
+	EventWxcAuditSubmit   = "wxc_audit_submit"
+	EventWxcAuditWithdraw = "wxc_audit_withdraw"
+)
+
 // idempotencyTTL 是 Redis 幂等键的存活时间。
 // 微信重推窗口远小于此，DB 唯一键则是永久兜底。
 const idempotencyTTL = 5 * time.Minute
@@ -131,6 +141,10 @@ type Pipeline struct {
 	logger   *slog.Logger
 	handlers map[string]Handler
 
+	// forwardAfter 标记哪些已注册的路由在本地处理之后**还要**交给兜底转发器下推。
+	// 见 RegisterEventAndForward。
+	forwardAfter map[string]bool
+
 	// authorizerFallback 接住**授权方**回调里没有注册处理器的报文。
 	// 单独一个字段、单独一个类型，见 SetAuthorizerFallback。
 	authorizerFallback ReplyingHandler
@@ -139,12 +153,13 @@ type Pipeline struct {
 // NewPipeline 构造管线。
 func NewPipeline(d PipelineDeps) *Pipeline {
 	return &Pipeline{
-		tenantOf: d.TenantOf,
-		crypto:   d.Crypto,
-		repo:     d.Repo,
-		mc:       d.MC,
-		logger:   d.Logger,
-		handlers: make(map[string]Handler),
+		tenantOf:     d.TenantOf,
+		crypto:       d.Crypto,
+		repo:         d.Repo,
+		mc:           d.MC,
+		logger:       d.Logger,
+		handlers:     make(map[string]Handler),
+		forwardAfter: make(map[string]bool),
 	}
 }
 
@@ -158,6 +173,18 @@ func (p *Pipeline) Register(infoType string, h Handler) {
 // 与 Register 共用同一张表，键加了 event: 前缀，两个命名空间不会撞车。
 func (p *Pipeline) RegisterEvent(event string, h Handler) {
 	p.handlers[eventKeyPrefix+event] = h
+}
+
+// RegisterEventAndForward 注册某个 Event 的本地处理器，并要求本地处理之后
+// 再把同一条报文交给兜底转发器，按该授权方的事件下推配置投给下游。
+//
+// 用于代码审核结果：本服务要更新 mp_version，下游也要据此开关业务入口。
+// 两步**都执行**，任一步失败就标 failed 并让微信重推（见 handleAndForward），
+// 所以 h 必须对同一条报文幂等 —— 重推和回放都会让它再跑一遍。
+// 只对授权方回调生效；没有装兜底转发器时等同 RegisterEvent。
+func (p *Pipeline) RegisterEventAndForward(event string, h Handler) {
+	p.RegisterEvent(event, h)
+	p.forwardAfter[eventKeyPrefix+event] = true
 }
 
 // SetAuthorizerFallback 装上兜底处理器：授权方回调里没有注册处理器的报文交给它。
@@ -314,6 +341,19 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		return p.fallback(ctx, in, m, d, route)
 	}
 
+	if p.forwardAfter[route] && authorizerMessage && p.authorizerFallback != nil {
+		skipReason, err := p.handleAndForward(ctx, m, d, h)
+		if err != nil {
+			return p.markFailure(ctx, d, route, err)
+		}
+		if skipReason != "" {
+			p.markSkipped(ctx, d.EventID, skipReason)
+			return Result{}, nil
+		}
+		p.markSucceeded(ctx, d.EventID)
+		return Result{}, nil
+	}
+
 	if err := h.Handle(ctx, m); err != nil {
 		return p.markFailure(ctx, d, route, err)
 	}
@@ -327,6 +367,51 @@ func attemptOf(mode InsertMode) Attempt {
 		return AttemptRetry
 	}
 	return AttemptInitial
+}
+
+// handleAndForward 先交本地处理器，再交兜底转发器下推。h 为 nil 时只下推。
+//
+// [重要] 本地失败也照样下推：本地失败多半是本服务自己的库抖动，下游与它无关，
+// 没必要陪着晚收。两步的结论合并成一个：
+//
+//	任一步返回普通错误 → 返回错误（调用方标 failed、让微信重推、可回放）
+//	本地成功、下推被跳过（未配地址 / 已停用）→ 返回 skipReason（调用方标 skipped）
+//	两步都成功 → 两个返回值都为零
+//
+// 重推与回放会让两步都再跑一遍：本地处理器必须幂等，下游按 X-Wxc-Idempotency-Key
+// 或报文摘要去重。下游的被动回复被丢弃：这类事件微信不读回包。
+func (p *Pipeline) handleAndForward(
+	ctx context.Context, m *Message, d Delivery, h Handler,
+) (skipReason string, err error) {
+	var localErr error
+	if h != nil {
+		localErr = h.Handle(ctx, m)
+	}
+	_, fwdErr := p.authorizerFallback.HandleWithReply(ctx, m, d)
+
+	// 只有 localErr 用 %w 包进去：SkipError 若被包进失败错误，markFailure 的
+	// errors.As 会把整条判成 skipped。
+	var skip *SkipError
+	fwdSkipped := errors.As(fwdErr, &skip)
+	switch {
+	case localErr != nil && fwdErr == nil:
+		return "", fmt.Errorf("本地处理失败（已下推）: %w", localErr)
+	case localErr != nil && fwdSkipped:
+		return "", fmt.Errorf("本地处理失败（未下推：%s）: %w", skip.Reason, localErr)
+	case localErr != nil:
+		return "", fmt.Errorf("本地处理失败: %w；下推失败: %s", localErr, fwdErr.Error())
+	case fwdSkipped:
+		if h == nil {
+			return skip.Reason, nil
+		}
+		return "本地已处理；" + skip.Reason, nil
+	case fwdErr != nil:
+		if h == nil {
+			return "", fwdErr
+		}
+		return "", fmt.Errorf("本地已处理；下推失败: %w", fwdErr)
+	}
+	return "", nil
 }
 
 // fallback 处理「没有注册处理器」的报文。
@@ -532,6 +617,22 @@ func (p *Pipeline) ReplayEvent(ctx context.Context, e *Event, tenantID *int64) e
 		// 转发头带 X-Wxc-Delivery: replay，下游可据此决定是否改走客服消息接口补发。
 		if _, err := p.authorizerFallback.HandleWithReply(ctx, m, d); err != nil {
 			return fmt.Errorf("callback.Replay 转发 %s: %w", route, err)
+		}
+		return nil
+	}
+	if p.forwardAfter[route] && e.Source == SourceAuthorizer && p.authorizerFallback != nil {
+		// 租户回放不能改本地状态（理由同下方 ErrTenantLocalReplay），只补投下游。
+		local := h
+		if tenantID != nil {
+			local = nil
+		}
+		skipReason, err := p.handleAndForward(ctx, m, d, local)
+		if err != nil {
+			return fmt.Errorf("callback.Replay %s: %w", route, err)
+		}
+		if skipReason != "" {
+			// 与上面兜底分支一致：回放的目的就是补投，没投出去要让操作者看见。
+			return fmt.Errorf("callback.Replay %s: %w", route, &SkipError{Reason: skipReason})
 		}
 		return nil
 	}

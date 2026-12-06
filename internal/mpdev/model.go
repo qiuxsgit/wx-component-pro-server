@@ -77,9 +77,14 @@ type VersionStore interface {
 	Update(ctx context.Context, v *mpversion.Version) error
 }
 
-// ProfileStore 只用来判断账号类型，故意收得极窄。
+// ProfileStore 读账号信息：判断账号类型，以及给自定义事件取原始 ID。
 type ProfileStore interface {
 	GetProfile(ctx context.Context, appID string) (*authorizer.Profile, error)
+}
+
+// EventSink 把本服务生成的授权方事件落流水并下推给下游（*callback.Pipeline 天然满足）。
+type EventSink interface {
+	Emit(ctx context.Context, authorizerAppID string, plainXML []byte) error
 }
 
 // CommitInput 是上传体验版的入参。

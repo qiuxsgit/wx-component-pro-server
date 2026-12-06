@@ -44,6 +44,10 @@ type Message struct {
 	Reason     string `xml:"Reason"`
 	ScreenShot string `xml:"ScreenShot"`
 
+	// AuditID 只出现在本服务自己生成的审核动作事件里（wxc_audit_submit /
+	// wxc_audit_withdraw，见 Pipeline.Emit）。微信的审核结果推送不带它。
+	AuditID int64 `xml:"AuditId"`
+
 	Raw []byte `xml:"-"`
 }
 
@@ -118,6 +122,11 @@ func (m *Message) idempotencyKey() string {
 		// uk_callback_idem 是永久唯一索引，改格式等于让历史键全部失效。
 		key = "wevt:" + m.Event + ":" + m.ToUserName + ":" + m.FromUserName + ":" +
 			strconv.FormatInt(m.CreateTime, 10)
+		// 自生成的审核动作事件没有 FromUserName，同一秒内两次提审只能靠 AuditId 区分。
+		// 微信报文不带 AuditId，所以已有的键逐字节不变。
+		if m.AuditID != 0 {
+			key += ":" + strconv.FormatInt(m.AuditID, 10)
+		}
 	default:
 		key = "evt:" + m.InfoType + ":" + m.AppID + ":" + m.AuthorizerAppid + ":" +
 			m.FromUserName + ":" + strconv.FormatInt(m.CreateTime, 10)
