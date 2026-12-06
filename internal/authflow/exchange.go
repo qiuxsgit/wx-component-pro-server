@@ -30,10 +30,29 @@ func ReserveClaim(ctx context.Context, mc cache.Cache, code string) error {
 
 // Exchange serializes WeChat's single-use code across callbacks and browser claims.
 func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
-	return s.exchange(ctx, code, false)
+	return s.exchange(ctx, code, false, "")
 }
 
-func (s *Service) exchange(ctx context.Context, code string, allowEventFallback bool) (string, error) {
+var errUnexpectedAppID = errors.New("authflow: 授权方与注册结果不一致")
+
+// ExchangeExpected verifies the registered app before persisting new credentials.
+func (s *Service) ExchangeExpected(ctx context.Context, code, expectedAppID string) (string, error) {
+	if expectedAppID == "" {
+		return "", errUnexpectedAppID
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return s.exchange(ctx, code, false, expectedAppID)
+}
+
+func checkExchangedApp(app, expectedAppID string) (string, error) {
+	if expectedAppID != "" && app != expectedAppID {
+		return "", errUnexpectedAppID
+	}
+	return app, nil
+}
+
+func (s *Service) exchange(ctx context.Context, code string, allowEventFallback bool, expectedAppID string) (string, error) {
 	key := authCodeKey(code)
 	lock := key + ":lock"
 	owner := randomToken()
@@ -42,13 +61,21 @@ func (s *Service) exchange(ctx context.Context, code string, allowEventFallback 
 	for {
 		app, hit, err := s.mc.Get(ctx, key)
 		if hit && err == nil {
-			return app, nil
+			return checkExchangedApp(app, expectedAppID)
 		}
 		deadline = time.Now().Add(20 * time.Second)
 		if err == nil {
 			locked, err = s.mc.SetNX(ctx, lock, owner, 30*time.Second)
 		}
 		if err != nil {
+			if expectedAppID != "" {
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+					continue
+				}
+			}
 			if !allowEventFallback {
 				return "", err
 			}
@@ -70,7 +97,11 @@ func (s *Service) exchange(ctx context.Context, code string, allowEventFallback 
 		}
 	}
 	// A disconnect must not interrupt refresh-token persistence once WeChat consumes the code.
-	exchange, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	parent := context.WithoutCancel(ctx)
+	if expectedAppID != "" {
+		parent = ctx
+	}
+	exchange, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	if locked {
 		defer func() {
@@ -81,12 +112,16 @@ func (s *Service) exchange(ctx context.Context, code string, allowEventFallback 
 			}
 		}()
 		// A previous holder may have finished between the first read and the lock acquisition.
-		if app, ok, err := s.mc.Get(exchange, key); err != nil || ok {
-			return app, err
+		app, ok, err := s.mc.Get(exchange, key)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return checkExchangedApp(app, expectedAppID)
 		}
 	}
 
-	app, err := s.CompleteAuthorization(exchange, code)
+	app, err := s.completeAuthorization(exchange, code, expectedAppID)
 	if err != nil {
 		// Callback failures enter the event log. WeChat may echo an invalid code in errmsg.
 		var apiErr *wxopen.APIError

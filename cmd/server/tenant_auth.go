@@ -7,10 +7,12 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -20,7 +22,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, flow userapi.AuthorizationFlow, templatePolicies *mpdev.VisibilityRepository) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.VisibilityRepository) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -30,20 +32,25 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 		TemplatePolicies: templatePolicies,
 		Ownership:        profiles,
 		Claims:           profiles,
-		AuthFlow:         flow,
-		RedirectHosts:    cfg.RedirectHosts,
-		PublicOrigins:    cfg.PublicOrigins,
-		Profiles:         profiles,
-		Authorizers:      handlers,
-		Accounts:         account.NewRepository(db, ids),
-		Tenants:          tenants,
-		Management:       tenants,
-		Oplog:            oplog.NewRepository(db, ids),
-		Settings:         settings,
-		Cache:            mc,
-		Captcha:          captcha.NewImage(mc),
-		SMS:              sms.NewService(mc, sender, settings, logger),
-		Sessions:         usersession.NewStore(mc),
-		Logger:           logger,
+		AuthFlow:         registry,
+		Registration: mpregistration.New(mpregistration.Deps{
+			Store: mpregistration.NewRepository(db, ids), WeChat: registry,
+			Tokens: registry.AuthorizerTokenProvider(), Flow: registry, Claims: profiles,
+			Hosts: cfg.RedirectHosts, Logger: logger,
+		}),
+		RedirectHosts: cfg.RedirectHosts,
+		PublicOrigins: cfg.PublicOrigins,
+		Profiles:      profiles,
+		Authorizers:   handlers,
+		Accounts:      account.NewRepository(db, ids),
+		Tenants:       tenants,
+		Management:    tenants,
+		Oplog:         oplog.NewRepository(db, ids),
+		Settings:      settings,
+		Cache:         mc,
+		Captcha:       captcha.NewImage(mc),
+		SMS:           sms.NewService(mc, sender, settings, logger),
+		Sessions:      usersession.NewStore(mc),
+		Logger:        logger,
 	}), nil
 }

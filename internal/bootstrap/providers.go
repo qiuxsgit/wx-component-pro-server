@@ -113,6 +113,18 @@ func (r *Registry) Exchange(ctx context.Context, code string) (string, error) {
 	return c.AuthFlow.Exchange(ctx, code)
 }
 
+func (r *Registry) FastRegisterMiniProgram(ctx context.Context, token, ticket string) (wxopen.FastRegistration, error) {
+	return r.wx.FastRegisterMiniProgram(ctx, token, ticket)
+}
+
+func (r *Registry) ExchangeExpected(ctx context.Context, code, appID string) (string, error) {
+	c, err := r.Components(ctx)
+	if err != nil {
+		return "", err
+	}
+	return c.AuthFlow.ExchangeExpected(ctx, code, appID)
+}
+
 // Reconcile 走完整条授权方对账，与 admin-cli sync-authorizers 用的是同一套逻辑。
 //
 // [重要] 「本地有没有」以 refresh_token 是否存在为判据，不是以账号信息行为判据 ——

@@ -49,6 +49,7 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
 	AuthFlow         AuthorizationFlow
@@ -104,6 +105,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.reg(protected, "POST", "/auth/phone/verify", PermMember, skipAuthAudit, a.verifyCurrentPhone)
 	a.reg(g.Group("", a.requireUser), "PUT", "/auth/phone", PermMember, oplog.ActionAccountPhone, a.changePhone)
 	a.registerScan(g, protected)
+	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
 	a.registerAuthorizers(protected)
 }

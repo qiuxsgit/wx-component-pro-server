@@ -377,3 +377,22 @@ func TestSignedEventDoesNotRepeatFailedExchange(t *testing.T) {
 		}
 	}
 }
+
+func TestExchangeExpectedRejectsMismatchedAppID(t *testing.T) {
+	ctx := context.Background()
+	wechat := &fakeWx{authResult: &wxopen.AuthResult{AuthorizerAppID: "wxother", RefreshToken: "fake"}, getInfoErr: errors.New("unavailable")}
+	store := &recordingStore{}
+	svc := newService(wechat, store)
+	if app, err := svc.ExchangeExpected(ctx, "incorrect-app", "wxregistered"); err == nil || app != "" {
+		t.Fatalf("mismatched exchange: %q, %v", app, err)
+	}
+	if len(wechat.getInfoTokens) != 0 {
+		t.Fatal("mismatched app made it past initial credential persistence")
+	}
+	if app, err := svc.Exchange(ctx, "cached-app"); err != nil || app != "wxother" {
+		t.Fatalf("existing exchange: %q, %v", app, err)
+	}
+	if app, err := svc.ExchangeExpected(ctx, "cached-app", "wxregistered"); err == nil || app != "" || len(wechat.queryTokens) != 2 {
+		t.Fatalf("mismatched cached exchange: %q, %v, queries=%d", app, err, len(wechat.queryTokens))
+	}
+}

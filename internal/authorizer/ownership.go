@@ -28,24 +28,24 @@ const (
 
 // ClaimOwnership accepts the appid from a completed exchange. A nil target only confirms authorization.
 func (r *Repository) ClaimOwnership(ctx context.Context, appID string, target *int64) (OwnershipChange, error) {
-	return r.changeOwnership(ctx, appID, target, claim)
+	return r.changeOwnership(ctx, appID, target, claim, nil)
 }
 
 // ClaimOwnershipForPlatform allows a disabled target but still checks for a valid previous owner.
 func (r *Repository) ClaimOwnershipForPlatform(ctx context.Context, appID string, target *int64) (OwnershipChange, error) {
-	return r.changeOwnership(ctx, appID, target, platformClaim)
+	return r.changeOwnership(ctx, appID, target, platformClaim, nil)
 }
 
 func (r *Repository) UnbindOwnership(ctx context.Context, appID string, current int64) (OwnershipChange, error) {
-	return r.changeOwnership(ctx, appID, &current, unbind)
+	return r.changeOwnership(ctx, appID, &current, unbind, nil)
 }
 
 // MoveOwnership is the platform's explicit override. Disabled tenants remain administrable.
 func (r *Repository) MoveOwnership(ctx context.Context, appID string, target *int64) (OwnershipChange, error) {
-	return r.changeOwnership(ctx, appID, target, move)
+	return r.changeOwnership(ctx, appID, target, move, nil)
 }
 
-func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int64, action ownershipAction) (OwnershipChange, error) {
+func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int64, action ownershipAction, registration *RegistrationScope) (OwnershipChange, error) {
 	var change OwnershipChange
 	// Read committed avoids gap locks when competing claims need to create a missing profile.
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -69,10 +69,16 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 			return change, ErrTenantDisabled
 		}
 	}
+	if registration != nil {
+		if err = LockRegistrationScope(ctx, tx, *registration); err != nil {
+			return change, err
+		}
+	}
 	var stale bool
+	var authStatus, accountType int8
 	readOwner := func() error {
-		return tx.QueryRowContext(ctx, `SELECT tenant_id, COALESCE(unauthorized_at > tenant_bound_at, FALSE)
-			FROM authorizer WHERE appid=? FOR UPDATE`, appID).Scan(&change.Previous, &stale)
+		return tx.QueryRowContext(ctx, `SELECT tenant_id, COALESCE(unauthorized_at > tenant_bound_at, FALSE),auth_status,account_type
+			FROM authorizer WHERE appid=? FOR UPDATE`, appID).Scan(&change.Previous, &stale, &authStatus, &accountType)
 	}
 	err = readOwner()
 	if errors.Is(err, sql.ErrNoRows) && (action == claim || action == platformClaim) {
@@ -94,6 +100,9 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	}
 	if err != nil {
 		return change, err
+	}
+	if registration != nil && (authStatus != AuthStatusAuthorized || (accountType != 0 && accountType != 2)) {
+		return change, ErrRegistrationScope
 	}
 	same := tid != nil && change.Previous != nil && *tid == *change.Previous
 	change.Current = tid
@@ -117,8 +126,12 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	if change.Current != nil {
 		boundAt = &now
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE authorizer SET tenant_id=?,tenant_bound_at=?,updated_at=? WHERE appid=?`,
-		change.Current, boundAt, now, appID)
+	if registration != nil && accountType == 0 {
+		// The registration response identifies this app as a mini program even if profile lookup failed.
+		accountType = 2
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE authorizer SET tenant_id=?,tenant_bound_at=?,updated_at=?,account_type=? WHERE appid=?`,
+		change.Current, boundAt, now, accountType, appID)
 	if err != nil {
 		return change, err
 	}

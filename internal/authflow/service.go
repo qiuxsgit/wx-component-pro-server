@@ -126,6 +126,10 @@ func (s *Service) PreAuthCodeExpiry(ctx context.Context) (string, int, error) {
 // （下次拉取可补），也不能丢它。因此 refresh_token 落库失败即整体失败，
 // 不继续写入制造「有账号无凭据」的半残记录。
 func (s *Service) CompleteAuthorization(ctx context.Context, authCode string) (string, error) {
+	return s.completeAuthorization(ctx, authCode, "")
+}
+
+func (s *Service) completeAuthorization(ctx context.Context, authCode, expectedAppID string) (string, error) {
 	if authCode == "" {
 		return "", fmt.Errorf("authflow.CompleteAuthorization: authCode 为空")
 	}
@@ -139,6 +143,9 @@ func (s *Service) CompleteAuthorization(ctx context.Context, authCode string) (s
 	}
 	if auth.AuthorizerAppID == "" {
 		return "", fmt.Errorf("authflow.CompleteAuthorization: 微信未返回 authorizer_appid")
+	}
+	if expectedAppID != "" && auth.AuthorizerAppID != expectedAppID {
+		return "", errUnexpectedAppID
 	}
 	if auth.RefreshToken == "" {
 		// 没有 refresh_token 这次授权就等于白做——必须报错让调用方看见。

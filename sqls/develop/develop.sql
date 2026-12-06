@@ -70,3 +70,28 @@ ALTER TABLE platform_setting
 
 ALTER TABLE platform_setting
     ADD COLUMN public_site_icon_origin VARCHAR(512) NOT NULL DEFAULT '' COMMENT '保存官网图标时的 GFS 地址和应用标识';
+
+CREATE TABLE IF NOT EXISTS mp_registration_attempt (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    account_id BIGINT NOT NULL,
+    source_appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    source_name VARCHAR(255) NOT NULL,
+    active_source_appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    state_hash BINARY(32) NOT NULL,
+    ticket_hash BINARY(32) NULL,
+    status VARCHAR(24) NOT NULL,
+    registration_appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    verification VARCHAR(12) NOT NULL DEFAULT 'unknown',
+    recovery VARCHAR(24) NOT NULL DEFAULT '',
+    message VARCHAR(255) NOT NULL DEFAULT '',
+    request_id VARCHAR(128) NOT NULL DEFAULT '',
+    expires_at DATETIME(6) NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_mp_registration_active_source (active_source_appid),
+    UNIQUE KEY uk_mp_registration_ticket (ticket_hash),
+    KEY idx_mp_registration_actor (tenant_id, account_id, id),
+    KEY idx_mp_registration_source_time (source_appid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
