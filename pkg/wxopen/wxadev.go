@@ -220,7 +220,8 @@ func (c *Client) GetEffectiveDomain(ctx context.Context, token string) (*Domains
 	var resp struct {
 		Effective *Domains `json:"effective_domain"`
 	}
-	if err := c.PostJSON(ctx, pathGetEffectiveDomain, q, nil, &resp); err != nil {
+	// 微信要求 POST 带上 {}，空请求体会触发 44002。
+	if err := c.PostJSON(ctx, pathGetEffectiveDomain, q, struct{}{}, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Effective, nil

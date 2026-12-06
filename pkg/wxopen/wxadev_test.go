@@ -193,6 +193,9 @@ func TestGetEffectiveDomainDecodesPublishedGroup(t *testing.T) {
 	if got.path != "/wxa/get_effective_domain" {
 		t.Fatalf("path = %s", got.path)
 	}
+	if got.body == nil || len(got.body) != 0 {
+		t.Errorf("request body = %#v, want {}", got.body)
+	}
 }
 
 func TestGetEffectiveDomainDistinguishesMissingGroup(t *testing.T) {
