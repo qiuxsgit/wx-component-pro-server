@@ -17,7 +17,7 @@ const sourceEligible = `a.account_type=1 AND a.auth_status=1
 	AND JSON_CONTAINS(a.func_ids,'27')`
 
 const attemptFields = `id,source_appid,source_name,status,registration_appid,verification,recovery,message,request_id,
-	expires_at,tenant_id,account_id,state_hash,expires_at <= CURRENT_TIMESTAMP(6)`
+	created_at,expires_at,tenant_id,account_id,state_hash,expires_at <= CURRENT_TIMESTAMP(6)`
 
 type Repository struct {
 	db  *sql.DB
@@ -51,7 +51,7 @@ type scanner interface{ Scan(...any) error }
 func scanAttempt(row scanner) (storedAttempt, error) {
 	var a storedAttempt
 	err := row.Scan(&a.ID, &a.SourceAppID, &a.SourceName, &a.Status, &a.AppID, &a.Verification, &a.Recovery,
-		&a.Message, &a.RequestID, &a.ExpiresAt, &a.tenantID, &a.accountID, &a.stateHash, &a.pastDue)
+		&a.Message, &a.RequestID, &a.CreatedAt, &a.ExpiresAt, &a.tenantID, &a.accountID, &a.stateHash, &a.pastDue)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -66,6 +66,29 @@ func (r *Repository) get(ctx context.Context, actor Actor, id int64) (storedAtte
 func (r *Repository) latest(ctx context.Context, actor Actor) (storedAttempt, error) {
 	return scanAttempt(r.db.QueryRowContext(ctx, `SELECT `+attemptFields+` FROM mp_registration_attempt
 		WHERE tenant_id=? AND account_id=? ORDER BY id DESC LIMIT 1`, actor.TenantID, actor.AccountID))
+}
+
+func (r *Repository) list(ctx context.Context, actor Actor, limit, offset int) ([]storedAttempt, int64, error) {
+	const scope = ` FROM mp_registration_attempt WHERE tenant_id=? AND account_id=?`
+	var total int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope, actor.TenantID, actor.AccountID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT `+attemptFields+scope+` ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,
+		actor.TenantID, actor.AccountID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	items := make([]storedAttempt, 0, limit)
+	for rows.Next() {
+		attempt, err := scanAttempt(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, attempt)
+	}
+	return items, total, rows.Err()
 }
 
 type queryRower interface {

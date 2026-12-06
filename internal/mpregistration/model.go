@@ -55,6 +55,7 @@ type Attempt struct {
 	Recovery     string    `json:"recovery,omitempty"`
 	Message      string    `json:"message,omitempty"`
 	RequestID    string    `json:"request_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 

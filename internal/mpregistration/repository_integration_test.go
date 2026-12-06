@@ -113,6 +113,41 @@ func TestRegistrationSources(t *testing.T) {
 	}
 }
 
+func TestRegistrationHistory(t *testing.T) {
+	svc, repo := registrationFixture(t, &testWeChat{})
+	const registered = "wxregistrationhistory"
+	testdb.Exec(t, repo.db, `INSERT INTO authorizer(id,appid,tenant_id,account_type,auth_status,created_at,updated_at)
+		VALUES (-9451,?,9101,2,1,NOW(6),NOW(6))`, registered)
+	t.Cleanup(func() {
+		testdb.Exec(t, repo.db, `DELETE FROM mp_registration_attempt WHERE id BETWEEN -9455 AND -9450`)
+		testdb.Exec(t, repo.db, `DELETE FROM authorizer WHERE appid=?`, registered)
+	})
+	testdb.Exec(t, repo.db, `INSERT INTO mp_registration_attempt
+		(id, tenant_id, account_id, source_appid, source_name, state_hash, status, registration_appid, recovery, expires_at, created_at, updated_at)
+		VALUES (-9451,9101,1201,?,'最新', UNHEX(REPEAT('00',32)),'processing',?,'authorize_existing',NOW(6)-INTERVAL 1 MINUTE,NOW(6),NOW(6)),
+		       (-9452,9101,1201,?,'同一时间',UNHEX(REPEAT('00',32)),'awaiting_confirmation','','',NOW(6)-INTERVAL 1 MINUTE,NOW(6),NOW(6)),
+		       (-9450,9101,1201,?,'最旧',UNHEX(REPEAT('00',32)),'cancelled','','',NOW(6),NOW(6)-INTERVAL 1 HOUR,NOW(6)),
+		       (-9454,9101,1202,?,'其他成员',UNHEX(REPEAT('00',32)),'cancelled','','',NOW(6),NOW(6),NOW(6)),
+		       (-9455,9102,1201,?,'其他空间',UNHEX(REPEAT('00',32)),'cancelled','','',NOW(6),NOW(6),NOW(6))`, source, registered, source, source, source, source)
+	items, total, err := svc.List(t.Context(), owner, 2, 0)
+	if err != nil || total != 3 || len(items) != 2 || items[0].ID != -9451 || items[0].Status != Succeeded ||
+		items[1].ID != -9452 || items[1].Status != Expired {
+		t.Fatalf("first page: %+v, %d, %v", items, total, err)
+	}
+	detail, err := svc.Get(t.Context(), owner, -9451)
+	if err != nil || detail.CreatedAt.IsZero() || !detail.CreatedAt.Equal(items[0].CreatedAt) || detail.Status != items[0].Status {
+		t.Fatalf("detail=%+v list=%+v err=%v", detail, items[0], err)
+	}
+	items, total, err = svc.List(t.Context(), owner, 2, 2)
+	if err != nil || total != 3 || len(items) != 1 || items[0].ID != -9450 {
+		t.Fatalf("second page: %+v, %d, %v", items, total, err)
+	}
+	items, total, err = svc.List(t.Context(), Actor{TenantID: owner.TenantID, AccountID: 9999}, 2, 0)
+	if err != nil || total != 0 || items == nil || len(items) != 0 {
+		t.Fatalf("empty page: %+v, %d, %v", items, total, err)
+	}
+}
+
 func TestRegistrationDurableConfirm(t *testing.T) {
 	entered, finish := make(chan struct{}), make(chan struct{})
 	w := &testWeChat{run: func() (wxopen.FastRegistration, error) {

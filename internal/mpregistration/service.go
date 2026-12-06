@@ -111,6 +111,22 @@ func (s *Service) Get(ctx context.Context, actor Actor, id int64) (Attempt, erro
 	return s.result(ctx, row)
 }
 
+func (s *Service) List(ctx context.Context, actor Actor, limit, offset int) ([]Attempt, int64, error) {
+	rows, total, err := s.deps.Store.list(ctx, actor, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]Attempt, 0, len(rows))
+	for _, row := range rows {
+		attempt, err := s.result(ctx, row)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, attempt)
+	}
+	return items, total, nil
+}
+
 func (s *Service) result(ctx context.Context, row storedAttempt) (Attempt, error) {
 	result := row.Attempt
 	result.Status = row.status()

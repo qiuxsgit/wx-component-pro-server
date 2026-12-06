@@ -19,6 +19,7 @@ import (
 type RegistrationService interface {
 	ListSources(context.Context, int64) ([]mpregistration.Source, error)
 	Start(context.Context, mpregistration.Actor, string, string, int64) (mpregistration.StartResult, error)
+	List(context.Context, mpregistration.Actor, int, int) ([]mpregistration.Attempt, int64, error)
 	Latest(context.Context, mpregistration.Actor) (*mpregistration.Attempt, error)
 	Get(context.Context, mpregistration.Actor, int64) (mpregistration.Attempt, error)
 	Confirm(context.Context, mpregistration.Actor, int64, string, string, string, func(context.Context) error) (mpregistration.Attempt, error)
@@ -30,6 +31,7 @@ func (a *API) registerMiniProgramRegistration(g *gin.RouterGroup) {
 	const perm = tenantperm.AuthorizerAuthorize
 	a.reg(g, "GET", "/tenants/:tid/mini-program-registration-sources", perm, "", a.registrationSources)
 	a.reg(g, "POST", prefix, perm, "mp.registration.start", a.registrationStart)
+	a.reg(g, "GET", prefix, perm, "", a.registrationList)
 	a.reg(g, "GET", prefix+"/latest", perm, "", a.registrationLatest)
 	a.reg(g, "GET", prefix+"/:attempt_id", perm, "", a.registrationGet)
 	a.reg(g, "POST", prefix+"/:attempt_id/confirm", perm, "mp.registration.confirm", a.registrationConfirm)
@@ -104,6 +106,23 @@ func (a *API) registrationLatest(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, result)
+}
+
+func (a *API) registrationList(c *gin.Context) {
+	var query struct {
+		Limit  int `form:"limit,default=10" binding:"min=1,max=100"`
+		Offset int `form:"offset" binding:"min=0"`
+	}
+	if err := c.ShouldBindQuery(&query); err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "分页参数无效")
+		return
+	}
+	items, total, err := a.deps.Registration.List(c.Request.Context(), registrationActor(c), query.Limit, query.Offset)
+	if err != nil {
+		registrationError(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"items": items, "total": total})
 }
 
 func (a *API) registrationGet(c *gin.Context) {
