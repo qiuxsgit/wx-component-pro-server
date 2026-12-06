@@ -36,6 +36,14 @@ func (a authorizerTokenAdapter) Token(ctx context.Context, appID string) (string
 	return c.AuthorizerToken.Token(ctx, appID)
 }
 
+func (a authorizerTokenAdapter) Invalidate(ctx context.Context, appID string) error {
+	c, err := a.reg.Components(ctx)
+	if err != nil {
+		return err
+	}
+	return c.AuthorizerToken.Invalidate(ctx, appID)
+}
+
 type authFlowAdapter struct{ reg *Registry }
 
 func (a authFlowAdapter) PreAuthCode(ctx context.Context) (string, error) {

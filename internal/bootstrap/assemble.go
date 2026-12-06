@@ -63,6 +63,9 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mpdevSvc, r.logger))
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditFail, mpdev.NewAuditFailHandler(mpdevSvc, r.logger))
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditDelay, mpdev.NewAuditDelayHandler(mpdevSvc, r.logger))
+	if r.officialContent != nil {
+		pipeline.RegisterEventAndForward(callback.EventPublishJobFinish, r.officialContent)
+	}
 
 	// 兜底槽位：授权方回调里没有注册处理器的报文（公众号私信、关注/取关、菜单点击……）
 	// 转发给该授权方自己的下游。**必须在 build 返回之前挂上** —— 管线一旦被 /wx 拿到

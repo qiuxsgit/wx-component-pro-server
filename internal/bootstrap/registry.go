@@ -28,6 +28,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
@@ -93,10 +94,11 @@ type Registry struct {
 	loader credLoader
 	wx     *wxopen.Client
 
-	componentRepo  *component.Repository
-	callbackRepo   *callback.Repository
-	authorizerRepo *authorizer.Repository
-	mpVersionRepo  *mpversion.Repository
+	componentRepo   *component.Repository
+	callbackRepo    *callback.Repository
+	authorizerRepo  *authorizer.Repository
+	mpVersionRepo   *mpversion.Repository
+	officialContent *officialcontent.Service
 
 	// 事件下推的两半都**不依赖服务商凭据**，所以在 New 里就建好，不进 build：
 	// 配置读写与转发都只需要 DB + 主密钥。build 只负责把转发器挂上管线的兜底槽位。
@@ -127,7 +129,7 @@ func New(d Deps) *Registry {
 	if audit == nil {
 		audit = tokenaudit.Nop{}
 	}
-	return &Registry{
+	r := &Registry{
 		mc:             d.MC,
 		logger:         d.Logger,
 		loader:         sysConfigLoader{svc: d.SysConfig},
@@ -145,7 +147,14 @@ func New(d Deps) *Registry {
 			Logger:    d.Logger,
 		}),
 	}
+	r.officialContent = officialcontent.New(officialcontent.Deps{
+		Wx: r.wx, Tokens: authorizerTokenAdapter{reg: r}, Profiles: r.authorizerRepo, Cache: r.mc,
+		Jobs: officialcontent.NewRepository(d.DB, d.IDs),
+	})
+	return r
 }
+
+func (r *Registry) OfficialContent() *officialcontent.Service { return r.officialContent }
 
 // DispatchService 返回事件下推配置服务。不依赖初始化状态 ——
 // 下推配置是本地配置，没有服务商凭据也读得写得（虽然那时不会有回调进来）。

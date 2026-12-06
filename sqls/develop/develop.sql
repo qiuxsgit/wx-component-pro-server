@@ -95,3 +95,21 @@ CREATE TABLE IF NOT EXISTS mp_registration_attempt (
     KEY idx_mp_registration_actor (tenant_id, account_id, id),
     KEY idx_mp_registration_source_time (source_appid, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_publish_job (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    draft_revision CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    active_draft_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+    publish_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    submitted_at DATETIME(6) NOT NULL,
+    version INT UNSIGNED NOT NULL DEFAULT 0,
+    payload JSON NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_publish_active (appid, active_draft_hash),
+    UNIQUE KEY uk_official_publish_upstream (appid, publish_id),
+    KEY idx_official_publish_list (tenant_id, appid, submitted_at, id),
+    KEY idx_official_publish_revision (tenant_id, appid, draft_revision)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

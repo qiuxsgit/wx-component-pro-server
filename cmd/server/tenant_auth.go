@@ -30,6 +30,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
 		TemplatePolicies: templatePolicies,
+		OfficialContent:  registry.OfficialContent(),
 		Ownership:        profiles,
 		Claims:           profiles,
 		AuthFlow:         registry,

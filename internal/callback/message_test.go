@@ -78,3 +78,19 @@ func TestIdempotencyKeyCapsOversizedInput(t *testing.T) {
 		t.Fatalf("超长键 = %q, want 带 evth: 前缀的摘要", k1)
 	}
 }
+
+func TestPublishCallbacksDistinguishSameSecondJobs(t *testing.T) {
+	before := `<xml><CreateTime>1700000000</CreateTime><ToUserName>gh_same</ToUserName><FromUserName>mphelper</FromUserName><Event>PUBLISHJOBFINISH</Event><PublishEventInfo><publish_id>123</publish_id><publish_status>0</publish_status></PublishEventInfo></xml>`
+	after := strings.Replace(before, "123", "124", 1)
+	first, err := parseMessage([]byte(before))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := parseMessage([]byte(after))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.idempotencyKey() == second.idempotencyKey() {
+		t.Fatal("same-second publications collide")
+	}
+}

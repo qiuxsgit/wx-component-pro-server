@@ -37,6 +37,9 @@ type Message struct {
 	// 走的是后者，InfoType 是空的。路由必须两者都看，见 routingKey()。
 	Event string `xml:"Event"`
 
+	PublishJobID  string `xml:"PublishEventInfo>publish_id"`
+	PublishStatus string `xml:"PublishEventInfo>publish_status"`
+
 	// 以下四个字段只出现在代码审核结果推送里。
 	SuccTime   int64  `xml:"SuccTime"`
 	FailTime   int64  `xml:"FailTime"`
@@ -53,6 +56,8 @@ type Message struct {
 
 // eventKeyPrefix 把 Event 名与 InfoType 名分开，避免两个命名空间撞车。
 const eventKeyPrefix = "event:"
+
+const EventPublishJobFinish = "PUBLISHJOBFINISH"
 
 // routingKey 返回该报文用于查处理器的键。
 //
@@ -113,6 +118,8 @@ func (m *Message) idempotencyKey() string {
 		key = "msg:" + m.MsgID
 	case m.InfoType == InfoTypeComponentVerifyTicket:
 		key = "ticket:" + strconv.FormatInt(m.CreateTime, 10)
+	case m.InfoType == "" && m.Event == EventPublishJobFinish && m.PublishJobID != "":
+		key = "publish:" + m.AuthorizerAppid + ":" + m.ToUserName + ":" + m.PublishJobID + ":" + m.PublishStatus
 	case m.InfoType == "" && m.Event != "":
 		// 授权方事件（代码审核结果）没有 MsgId、没有 InfoType、没有 AuthorizerAppid，
 		// 落到 default 分支会退化成 "evt::::<openid>:<秒级时间戳>"——

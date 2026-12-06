@@ -17,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -49,6 +50,7 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	OfficialContent  *officialcontent.Service
 	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
@@ -108,6 +110,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
 	a.registerAuthorizers(protected)
+	a.registerOfficialContent(protected)
 }
 
 var (

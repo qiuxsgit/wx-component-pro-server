@@ -58,17 +58,19 @@ type Key string
 
 // 可配置的权限点。owner 专属操作（转让、注销、改权限、管 admin、改角色）不在此列。
 const (
-	TenantUpdate        Key = "tenant.update"
-	MemberManage        Key = "member.manage"
-	MemberAssign        Key = "member.assign"
-	AuthorizerAuthorize Key = "authorizer.authorize"
-	AuthorizerUnbind    Key = "authorizer.unbind"
-	OplogView           Key = "oplog.view"
-	MPCodeCommit        Key = "mp.code.commit"
-	MPAudit             Key = "mp.audit"
-	MPRelease           Key = "mp.release"
-	DispatchManage      Key = "dispatch.manage"
-	TokenRefresh        Key = "token.refresh"
+	TenantUpdate          Key = "tenant.update"
+	MemberManage          Key = "member.manage"
+	MemberAssign          Key = "member.assign"
+	AuthorizerAuthorize   Key = "authorizer.authorize"
+	AuthorizerUnbind      Key = "authorizer.unbind"
+	OplogView             Key = "oplog.view"
+	MPCodeCommit          Key = "mp.code.commit"
+	MPAudit               Key = "mp.audit"
+	MPRelease             Key = "mp.release"
+	DispatchManage        Key = "dispatch.manage"
+	TokenRefresh          Key = "token.refresh"
+	OfficialContentManage Key = "oa.content.manage"
+	OfficialPublish       Key = "oa.publish"
 )
 
 // 沿用平台操作日志的历史动作名，租户不能授予这些权限。
@@ -108,6 +110,8 @@ var catalog = []Permission{
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
 	{TokenRefresh, "手动刷新授权方令牌", RoleUser, true, false},
+	{OfficialContentManage, "管理公众号素材和草稿", RoleUser, true, false},
+	{OfficialPublish, "发布公众号图文", RoleUser, true, false},
 }
 
 var byKey = func() map[Key]int {
