@@ -464,11 +464,22 @@ func privacyJSON(p *wxopen.PrivacySetting) gin.H {
 }
 
 func (a *API) mpGetPrivacy(c *gin.Context) {
+	version := wxopen.PrivacyDevelopment
+	if value, provided := c.GetQuery("privacy_ver"); provided {
+		switch value {
+		case "1":
+			version = wxopen.PrivacyOnline
+		case "2":
+		default:
+			httpx.ErrorL(c, http.StatusBadRequest, "privacy_ver 必须是 1 或 2")
+			return
+		}
+	}
 	svc, appID, ok := a.mpService(c)
 	if !ok {
 		return
 	}
-	p, err := svc.Privacy(c.Request.Context(), appID)
+	p, err := svc.Privacy(c.Request.Context(), appID, version)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return

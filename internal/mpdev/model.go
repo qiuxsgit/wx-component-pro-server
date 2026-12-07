@@ -61,7 +61,7 @@ type WxClient interface {
 	RevertCodeRelease(ctx context.Context, token, appVersion string) error
 	ModifyDomain(ctx context.Context, token, action string, d wxopen.Domains) (*wxopen.Domains, error)
 	GetEffectiveDomain(ctx context.Context, token string) (*wxopen.Domains, error)
-	GetPrivacySetting(ctx context.Context, token string) (*wxopen.PrivacySetting, error)
+	GetPrivacySettingForVersion(ctx context.Context, token string, version int) (*wxopen.PrivacySetting, error)
 	UploadPrivacyFile(ctx context.Context, token, filename string, file io.Reader) (string, error)
 	SetPrivacySetting(ctx context.Context, token string, owner wxopen.PrivacyOwnerSetting,
 		items []wxopen.PrivacySettingItem, sdkPrivacy json.RawMessage) error

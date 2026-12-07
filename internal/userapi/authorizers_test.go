@@ -38,6 +38,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
 		"GET /qrcode":   PermMember,
+		"GET /privacy":  PermMember,
 		"GET /endpoint": tenantperm.DispatchManage, "POST /audit": tenantperm.MPAudit,
 		"DELETE /audit": tenantperm.MPAudit, "POST /sync": tenantperm.MPAudit,
 		"POST /release": tenantperm.MPRelease, "POST /revert": tenantperm.MPRelease,
@@ -49,7 +50,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 			continue
 		}
 		key := r.Method + " " + strings.TrimPrefix(r.Path, prefix)
-		if strings.HasSuffix(r.Path, "/domain") || strings.HasSuffix(r.Path, "/privacy") {
+		if strings.Contains(r.Path, "/privacy") && key != "GET /privacy" || strings.HasSuffix(r.Path, "/domain") {
 			t.Errorf("provider settings exposed to tenant: %s", key)
 		}
 		if perm, ok := required[key]; ok {

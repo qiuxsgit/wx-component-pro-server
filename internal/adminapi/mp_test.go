@@ -23,6 +23,29 @@ import (
 
 const mpAppID = "wxmini0001"
 
+func TestMPPrivacyVersions(t *testing.T) {
+	for _, tt := range []struct {
+		query   string
+		code    int
+		version int
+	}{
+		{"", http.StatusOK, 2},
+		{"?privacy_ver=1", http.StatusOK, 1},
+		{"?privacy_ver=2", http.StatusOK, 2},
+		{"?privacy_ver=3", http.StatusBadRequest, 0},
+		{"?privacy_ver=", http.StatusBadRequest, 0},
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			fake := &fakeMPDev{}
+			router := mpRouterWith(t, fake)
+			e := decode(t, doAuthed(router, http.MethodGet, "/api/admin/v1/authorizers/"+mpAppID+"/privacy"+tt.query, ""))
+			if e.Code != tt.code || fake.lastPrivacyVersion != tt.version {
+				t.Fatalf("code = %d, privacy_ver = %d; want %d, %d", e.Code, fake.lastPrivacyVersion, tt.code, tt.version)
+			}
+		})
+	}
+}
+
 func TestMPPrivacyFileUpload(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

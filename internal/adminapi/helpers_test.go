@@ -628,13 +628,14 @@ type fakeMPDev struct {
 	afterDelete func()
 
 	// 记录调用参数，供断言。
-	lastCommit   mpdev.CommitInput
-	lastAudit    mpdev.AuditInput
-	lastRevert   string
-	lastAddDraft int64
-	lastDeleteID int64
-	lastDomainAc string
-	lastPrivacy  []wxopen.PrivacySettingItem
+	lastCommit         mpdev.CommitInput
+	lastAudit          mpdev.AuditInput
+	lastRevert         string
+	lastAddDraft       int64
+	lastDeleteID       int64
+	lastDomainAc       string
+	lastPrivacy        []wxopen.PrivacySettingItem
+	lastPrivacyVersion int
 }
 
 func (f *fakeMPDev) Slots(context.Context, string) (*mpdev.Slots, error) {
@@ -710,7 +711,8 @@ func (f *fakeMPDev) SetDomains(_ context.Context, _, action string, d wxopen.Dom
 	return &d, nil
 }
 
-func (f *fakeMPDev) Privacy(context.Context, string) (*wxopen.PrivacySetting, error) {
+func (f *fakeMPDev) Privacy(_ context.Context, _ string, version int) (*wxopen.PrivacySetting, error) {
+	f.lastPrivacyVersion = version
 	if f.privacy != nil {
 		return f.privacy, nil
 	}

@@ -226,7 +226,7 @@ func (f *fakeWx) GetEffectiveDomain(context.Context, string) (*wxopen.Domains, e
 	return &wxopen.Domains{RequestDomain: []string{"https://live.example.com"}}, nil
 }
 
-func (f *fakeWx) GetPrivacySetting(context.Context, string) (*wxopen.PrivacySetting, error) {
+func (f *fakeWx) GetPrivacySettingForVersion(context.Context, string, int) (*wxopen.PrivacySetting, error) {
 	if f.privacy != nil {
 		return f.privacy, nil
 	}

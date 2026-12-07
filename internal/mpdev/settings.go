@@ -84,13 +84,13 @@ func (s *Service) SetDomains(
 	return out, nil
 }
 
-// Privacy 取隐私协议配置。
-func (s *Service) Privacy(ctx context.Context, appID string) (*wxopen.PrivacySetting, error) {
+// Privacy 取指定版本的隐私协议配置。
+func (s *Service) Privacy(ctx context.Context, appID string, version int) (*wxopen.PrivacySetting, error) {
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
 	}
-	ps, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	ps, err := s.d.Wx.GetPrivacySettingForVersion(ctx, token, version)
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.Privacy 调微信: %w", err)
 	}
@@ -118,7 +118,7 @@ func (s *Service) SetPrivacy(
 		return nil, err
 	}
 
-	cur, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	cur, err := s.d.Wx.GetPrivacySettingForVersion(ctx, token, wxopen.PrivacyDevelopment)
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.SetPrivacy 读当前配置: %w", err)
 	}
@@ -133,7 +133,7 @@ func (s *Service) SetPrivacy(
 
 	// 回读一次再返回：微信会补齐 privacy_label 之类的派生字段，
 	// 直接把入参回显会让界面显示的与微信侧存的不一致。
-	ps, err := s.d.Wx.GetPrivacySetting(ctx, token)
+	ps, err := s.d.Wx.GetPrivacySettingForVersion(ctx, token, wxopen.PrivacyDevelopment)
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.SetPrivacy 回读: %w", err)
 	}

@@ -299,15 +299,15 @@ func TestPrivacySettingRoundTrip(t *testing.T) {
 		"setting_list":[{"privacy_key":"UserInfo","privacy_text":"用于展示昵称"}],
 		"owner_setting":{"contact_email":"a@b.com"}}`, &got)
 
-	ps, err := c.GetPrivacySetting(context.Background(), "auth-token")
+	ps, err := c.GetPrivacySettingForVersion(context.Background(), "auth-token", wxopen.PrivacyOnline)
 	if err != nil {
 		t.Fatalf("GetPrivacySetting() error = %v", err)
 	}
 	if got.path != "/cgi-bin/component/getprivacysetting" {
 		t.Errorf("path = %s", got.path)
 	}
-	if got.body["privacy_ver"] != float64(2) {
-		t.Errorf("privacy_ver = %v, want 2", got.body["privacy_ver"])
+	if got.body["privacy_ver"] != float64(1) {
+		t.Errorf("privacy_ver = %v, want 1", got.body["privacy_ver"])
 	}
 	if ps.CodeExist != 1 || ps.OwnerSetting.ContactEmail != "a@b.com" ||
 		len(ps.SettingList) != 1 {

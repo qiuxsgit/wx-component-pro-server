@@ -38,6 +38,7 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 		{"GET", "/audits", member, a.mpAudits},
 		{"GET", "/history-versions", member, a.mpHistoryVersions},
 		{"GET", "/qrcode", member, a.mpQRCode},
+		{"GET", "/privacy", member, a.mpGetPrivacy},
 		{"GET", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.getEndpointFor(c, &id) }},
 		{"POST", "/audit", tenantperm.MPAudit, a.mpSubmitAudit},
 		{"DELETE", "/audit", tenantperm.MPAudit, a.mpWithdrawAudit},

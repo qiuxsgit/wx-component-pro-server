@@ -264,8 +264,10 @@ type PrivacySetting struct {
 	SDKPrivacy json.RawMessage `json:"sdk_privacy_info_list"`
 }
 
-// privacyVer 固定用 2，管理随代码提审的开发版指引。
-const privacyVer = 2
+const (
+	PrivacyOnline      = 1
+	PrivacyDevelopment = 2
+)
 
 // UploadPrivacyFile 上传隐私指引的 TXT 补充文件，返回微信文件 ID。
 func (c *Client) UploadPrivacyFile(ctx context.Context, token, filename string, file io.Reader) (string, error) {
@@ -294,12 +296,17 @@ func (c *Client) UploadPrivacyFile(ctx context.Context, token, filename string, 
 	return resp.MediaID, nil
 }
 
-// GetPrivacySetting 查小程序的隐私协议配置。用授权方令牌。
+// GetPrivacySetting 查小程序开发版的隐私协议配置。用授权方令牌。
 func (c *Client) GetPrivacySetting(ctx context.Context, token string) (*PrivacySetting, error) {
+	return c.GetPrivacySettingForVersion(ctx, token, PrivacyDevelopment)
+}
+
+// GetPrivacySettingForVersion 查指定版本的隐私协议配置。用授权方令牌。
+func (c *Client) GetPrivacySettingForVersion(ctx context.Context, token string, version int) (*PrivacySetting, error) {
 	q := url.Values{"access_token": {token}}
 	body := struct {
 		PrivacyVer int `json:"privacy_ver"`
-	}{PrivacyVer: privacyVer}
+	}{PrivacyVer: version}
 	var resp PrivacySetting
 	if err := c.PostJSON(ctx, pathGetPrivacySetting, q, body, &resp); err != nil {
 		return nil, err
@@ -320,7 +327,7 @@ func (c *Client) SetPrivacySetting(
 		OwnerSetting PrivacyOwnerSetting  `json:"owner_setting"`
 		SettingList  []PrivacySettingItem `json:"setting_list"`
 		SDKPrivacy   json.RawMessage      `json:"sdk_privacy_info_list,omitempty"`
-	}{PrivacyVer: privacyVer, OwnerSetting: owner, SettingList: items, SDKPrivacy: sdkPrivacy}
+	}{PrivacyVer: PrivacyDevelopment, OwnerSetting: owner, SettingList: items, SDKPrivacy: sdkPrivacy}
 	return c.PostJSON(ctx, pathSetPrivacySetting, q, body, nil)
 }
 
