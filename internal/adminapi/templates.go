@@ -11,12 +11,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -26,58 +24,12 @@ import (
 // [重要] 代码模板库归**平台区**不归账号区（设计 §6）：它用 component_access_token，
 // 是服务商级能力，不属于任何单个授权方。账号区的发布页只是去引用模板库里的条目。
 func (a *API) registerPlatformOps(g *gin.RouterGroup) {
-	a.write(g, http.MethodPost, "/platform/authorizers/claim", string(tenantperm.AuthorizerAuthorize), a.platformClaim)
 	a.write(g, http.MethodPut, "/platform/templates/:id/visibility", oplog.ActionPlatformTemplateVisibility, a.platformTemplateVisibility)
-	g.GET("/platform/auth-url", a.platformAuthURL)
 	a.write(g, http.MethodPost, "/platform/reconcile", oplog.ActionPlatformReconcile, a.platformReconcile)
 	g.GET("/platform/drafts", a.platformDrafts)
 	g.GET("/platform/templates", a.platformTemplates)
 	a.write(g, http.MethodPost, "/platform/templates", oplog.ActionPlatformTemplateAdd, a.platformAddTemplate)
 	a.write(g, http.MethodDelete, "/platform/templates/:id", oplog.ActionPlatformTemplateDelete, a.platformDeleteTemplate)
-}
-
-// platformAuthURL 拼授权页链接。
-//
-// [重要] 查询参数与既有 /inner/auth-url 保持一致，且复用同一个 authflow.BuildAuthURL ——
-// 不另起一套。两套拼法迟早会在 redirect_uri 编码或 #wechat_redirect 后缀上分叉，
-// 而那两处正是这个链接最容易坏掉的地方。
-func (a *API) platformAuthURL(c *gin.Context) {
-	redirectURI := c.Query("redirect_uri")
-	if redirectURI == "" {
-		httpx.ErrorL(c, http.StatusBadRequest, "redirect_uri 必填")
-		return
-	}
-	authType, err := strconv.Atoi(c.DefaultQuery("auth_type", "3"))
-	if err != nil || authType < 1 || authType > 3 {
-		httpx.ErrorL(c, http.StatusBadRequest, "auth_type 须为 1/2/3")
-		return
-	}
-	// 只认小写，与 /inner 一致：大小写都放行等于给自己留一个"有时能用"的参数。
-	kind := authflow.AuthURLKind(c.DefaultQuery("kind", string(authflow.KindPC)))
-	if kind != authflow.KindPC && kind != authflow.KindMobile {
-		httpx.ErrorL(c, http.StatusBadRequest, "kind 须为 pc 或 mobile")
-		return
-	}
-
-	ctx := c.Request.Context()
-	redirectURI, ok := a.platformStateRedirect(c, redirectURI)
-	if !ok {
-		return
-	}
-	preAuthCode, err := a.d.Registry.PreAuthCode(ctx)
-	if err != nil {
-		upstreamerr.MPFail(c, err)
-		return
-	}
-
-	url, err := authflow.BuildAuthURL(kind, a.d.Registry.ComponentAppID(), preAuthCode, redirectURI, authType)
-	if err != nil {
-		httpx.Fail(c, http.StatusInternalServerError, "拼授权链接失败", err)
-		return
-	}
-	// [重要] pre_auth_code 本身就在这个 URL 里，它有 10 分钟有效期且只能用于换授权。
-	// 不单独回传它，也不打日志——只回可直接使用的完整链接。
-	httpx.OK(c, gin.H{"url": url, "kind": string(kind), "auth_type": authType})
 }
 
 // platformReconcile 与微信侧对账授权方列表。

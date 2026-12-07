@@ -28,7 +28,6 @@ const (
 const ticketStaleAfter = 20 * time.Minute
 
 func (a *API) registerPlatform(g *gin.RouterGroup) {
-	g.GET("/platform/status", a.platformStatus)
 	g.GET("/platform/callback-events", a.listCallbackEvents)
 	g.GET("/platform/callback-events/:id", a.getCallbackEvent)
 	a.write(g, http.MethodPost, "/platform/callback-events/:id/replay", oplog.ActionPlatformCallbackReplay, a.replayCallbackEvent)

@@ -13,6 +13,15 @@ import (
 // Require 返回一个鉴权中间件：无有效会话即 401 并中止。
 // 通过时把会话主体写进 gin.Context，供 handler 记操作日志。
 func Require(store *Store, users UserReader) gin.HandlerFunc {
+	return require(store, users, true)
+}
+
+// RequireWithoutRenewal 鉴权但不延长会话，用于自动轮询。
+func RequireWithoutRenewal(store *Store, users UserReader) gin.HandlerFunc {
+	return require(store, users, false)
+}
+
+func require(store *Store, users UserReader, renew bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, err := c.Cookie(CookieAdmin)
 		if err != nil {
@@ -20,7 +29,7 @@ func Require(store *Store, users UserReader) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		user, err := store.resolveAdmin(c.Request.Context(), id, users)
+		user, err := store.resolveAdmin(c.Request.Context(), id, users, renew)
 		if err != nil {
 			if errors.Is(err, ErrNoSession) {
 				httpx.ErrorS(c, httpx.SubNotLoggedIn, "登录已失效，请重新登录")

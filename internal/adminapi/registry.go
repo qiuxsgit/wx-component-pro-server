@@ -130,9 +130,6 @@ type Registry interface {
 	// Endpoints 取事件下推配置服务。**不收 ctx、不返回错误**：
 	// 下推配置是本地配置，不依赖服务商凭据，没有「未初始化所以拿不到」这回事。
 	Endpoints() EndpointService
-	// PreAuthCode 取预授权码，用于拼授权页链接。
-	PreAuthCode(ctx context.Context) (string, error)
-	Exchange(ctx context.Context, code string) (string, error)
 	// Reconcile 与微信侧对账授权方列表。
 	Reconcile(ctx context.Context) (*reconcile.Report, error)
 	// ForceRefreshComponentToken / ForceRefreshAuthorizerToken 人工作废令牌并
@@ -178,14 +175,6 @@ func (b bootstrapRegistry) MPDev(ctx context.Context) (MPDevService, error) {
 }
 
 func (b bootstrapRegistry) Endpoints() EndpointService { return b.r.DispatchService() }
-
-func (b bootstrapRegistry) PreAuthCode(ctx context.Context) (string, error) {
-	return b.r.PreAuthCode(ctx)
-}
-
-func (b bootstrapRegistry) Exchange(ctx context.Context, code string) (string, error) {
-	return b.r.Exchange(ctx, code)
-}
 
 func (b bootstrapRegistry) Reconcile(ctx context.Context) (*reconcile.Report, error) {
 	return b.r.Reconcile(ctx)

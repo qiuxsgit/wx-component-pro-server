@@ -46,14 +46,21 @@ func (s *Store) DestroyVersion(ctx context.Context, id, version int64) error {
 	return s.mc.DelIndex(ctx, s.key("idx:")+adminSubject(id, version))
 }
 
-func (s *Store) resolveAdmin(ctx context.Context, id string, users UserReader) (*adminuser.User, error) {
+func (s *Store) resolveAdmin(ctx context.Context, id string, users UserReader, renew bool) (*adminuser.User, error) {
 	modern := strings.HasPrefix(id, adminIDPrefix)
-	indexPrefix := s.key("legacy-idx:")
-	if modern {
-		indexPrefix = s.key("idx:")
+	var value string
+	var ok bool
+	var err error
+	if renew {
+		indexPrefix := s.key("legacy-idx:")
+		if modern {
+			indexPrefix = s.key("idx:")
+		}
+		// 原子读取并续期，登出后不会被并发查询写回。
+		value, ok, err = s.mc.GetIndexed(ctx, s.key(id), indexPrefix, s.ttl)
+	} else {
+		value, ok, err = s.mc.Get(ctx, s.key(id))
 	}
-	// GetIndexed 在同一原子操作中读取并续期，登出后不会被并发查询写回。
-	value, ok, err := s.mc.GetIndexed(ctx, s.key(id), indexPrefix, s.ttl)
 	if err != nil || !ok {
 		return nil, ErrNoSession
 	}

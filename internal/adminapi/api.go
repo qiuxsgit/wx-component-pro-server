@@ -8,6 +8,7 @@ package adminapi
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -71,9 +72,10 @@ type Deps struct {
 	AdminSession *adminsession.Store
 	SetupSession *adminsession.Store
 
-	MC     cache.Cache
-	DB     Pinger
-	Logger *slog.Logger
+	MC          cache.Cache
+	DB          Pinger
+	DashboardDB *sql.DB
+	Logger      *slog.Logger
 
 	// TokenAudit 收管理员人工作废重取的留痕。为 nil 时用 tokenaudit.Nop 兜底，
 	// 现有的一大票 handler 单测因此不必各自造一个 Recorder。
@@ -139,12 +141,14 @@ func (a *API) Register(g *gin.RouterGroup) {
 	s.POST("/complete", a.setupComplete)
 
 	g.POST("/auth/login", a.login)
+	g.GET("/platform/status", a.requireInitialized(), adminsession.RequireWithoutRenewal(a.d.AdminSession, a.d.Users), a.platformStatus)
 
 	auth := g.Group("")
 	auth.Use(a.requireInitialized())
 	auth.Use(adminsession.Require(a.d.AdminSession, a.d.Users))
 	auth.POST("/auth/logout", a.logout)
 	auth.GET("/auth/me", a.me)
+	auth.GET("/platform/dashboard", a.platformDashboard)
 
 	// 管理端数据接口都要求管理员会话，故一律接 auth 分组。
 	// 实现分别在 authorizers.go / platform.go / templates.go / tokens.go /

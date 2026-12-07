@@ -145,6 +145,7 @@ func run() error {
 		SetupSession:     adminsession.NewStore(mc, "wxcp:setupsess:", adminsession.TTLSetup),
 		MC:               mc,
 		DB:               db,
+		DashboardDB:      db,
 		Logger:           logger,
 		TokenAudit:       auditRecorder,
 	})

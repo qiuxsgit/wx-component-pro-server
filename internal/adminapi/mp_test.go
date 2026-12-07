@@ -6,8 +6,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -260,64 +258,6 @@ func TestMPQRCodeReturnsBinaryOnSuccessAndEnvelopeOnFailure(t *testing.T) {
 	e := decode(t, doAuthed(r2, http.MethodGet, "/api/admin/v1/authorizers/"+mpAppID+"/qrcode", ""))
 	if e.Code != http.StatusBadRequest {
 		t.Fatalf("失败时 code = %d, want 400 信封", e.Code)
-	}
-}
-
-func TestPlatformAuthURLValidatesParams(t *testing.T) {
-	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
-
-	for _, q := range []string{
-		"", // 缺 redirect_uri
-		"?redirect_uri=https://a.com&auth_type=9", // auth_type 越界
-		"?redirect_uri=https://a.com&tenant_id=abc",
-		"?redirect_uri=https://a.com&tenant_id=",
-		"?redirect_uri=https://a.com&kind=PC", // kind 只认小写
-	} {
-		e := decode(t, doAuthed(r, http.MethodGet, "/api/admin/v1/platform/auth-url"+q, ""))
-		if e.Code != http.StatusBadRequest {
-			t.Errorf("q=%q code = %d, want 400", q, e.Code)
-		}
-	}
-}
-
-// [重要] 授权链接里带着 pre_auth_code，但响应体不该单独回传它，
-// 更不该回传任何令牌。
-func TestPlatformAuthURLReturnsOnlyURL(t *testing.T) {
-	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
-
-	w := doAuthed(r, http.MethodGet,
-		"/api/admin/v1/platform/auth-url?redirect_uri=https%3A%2F%2Fa.com%2Fcb&auth_type=2&kind=mobile", "")
-	body := w.Body.String()
-
-	if !strings.Contains(body, "bindcomponent") || !strings.Contains(body, "wechat_redirect") {
-		t.Fatalf("body = %s，移动端链接形态不对", body)
-	}
-	if !strings.Contains(body, "state%3D") {
-		t.Errorf("授权回跳缺少一次性 state: %s", body)
-	}
-	if strings.Contains(body, `"pre_auth_code"`) {
-		t.Error("响应体单独回传了 pre_auth_code")
-	}
-}
-
-func TestPlatformAuthURLKeepsRawRedirect(t *testing.T) {
-	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
-	const raw = "https://admin.example/landing?z=%2f%41&return=a;b&%73tate=stale&a=one%20two&state=again#%66inish"
-	e := decode(t, doAuthed(r, "GET", "/api/admin/v1/platform/auth-url?redirect_uri="+url.QueryEscape(raw), ""))
-	if e.Code != 200 {
-		t.Fatalf("auth url: %d %s", e.Code, e.Message)
-	}
-	data := decodeMap(t, e.Data)
-	assertExactKeys(t, "auth-url", data, []string{"kind", "url", "auth_type"})
-	link, err := url.Parse(data["url"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := link.Query().Get("redirect_uri")
-	// Only state may change. The spelling and order of other fields and fragment are opaque.
-	state := regexp.MustCompile(`[?&]state=[A-Za-z0-9_-]{43}`)
-	if len(state.FindAllStringIndex(got, -1)) != 1 || state.ReplaceAllString(got, "") != "https://admin.example/landing?z=%2f%41&return=a;b&a=one%20two#%66inish" {
-		t.Fatalf("changed redirect: %s", got)
 	}
 }
 

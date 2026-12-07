@@ -12,6 +12,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 )
 
 type aliceReader struct{}
@@ -150,5 +151,36 @@ func TestSubjectOnBareContextReturnsEmpty(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	if got := adminsession.Subject(c); got != "" {
 		t.Fatalf("Subject() = %q, want empty string", got)
+	}
+}
+
+type renewalCounter struct {
+	cache.Cache
+	reads int
+}
+
+func (m *renewalCounter) GetIndexed(ctx context.Context, key, index string, ttl time.Duration) (string, bool, error) {
+	m.reads++
+	return m.Cache.GetIndexed(ctx, key, index, ttl)
+}
+
+func TestRequireWithoutRenewalStillValidatesAdmin(t *testing.T) {
+	ctx := context.Background()
+	mc := &renewalCounter{Cache: cache.NewLocal()}
+	store := adminsession.NewStore(mc, "check:", time.Minute)
+	id, err := store.Create(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.GET("/status", adminsession.RequireWithoutRenewal(store, aliceReader{}), func(c *gin.Context) {
+		c.String(http.StatusOK, adminsession.Subject(c))
+	})
+	req := httptest.NewRequest(http.MethodGet, "/status", nil)
+	req.AddCookie(&http.Cookie{Name: adminsession.CookieAdmin, Value: id})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Body.String() != "alice" || mc.reads != 0 {
+		t.Fatalf("subject = %q, renewing reads = %d", w.Body.String(), mc.reads)
 	}
 }
