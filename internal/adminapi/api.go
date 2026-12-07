@@ -58,7 +58,7 @@ type Pinger interface {
 type Deps struct {
 	Accounts         *account.Repository
 	Tenants          *tenant.Repository
-	TemplatePolicies *mpdev.VisibilityRepository
+	TemplatePolicies *mpdev.TemplateProjectRepository
 	Profiles         *authorizer.Repository
 	Settings         *platformsetting.Repository
 	SMSProviders     *sms.ProviderStore

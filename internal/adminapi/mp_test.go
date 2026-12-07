@@ -296,22 +296,11 @@ func TestPlatformDeleteTemplateValidatesID(t *testing.T) {
 	}
 }
 
-func TestPlatformDeleteTemplatePassesZeroID(t *testing.T) {
-	fake := &fakeMPDev{lastDeleteID: -1, deleteErr: &wxopen.APIError{ErrCode: 85064}}
-	r := mpRouterWith(t, fake)
-	e := decode(t, doAuthed(r, http.MethodDelete, "/api/admin/v1/platform/templates/0", ""))
-	assertSub(t, e, httpx.SubWechatAPIError)
-	if fake.lastDeleteID != 0 {
-		t.Fatalf("lastDeleteID = %d, want 0", fake.lastDeleteID)
-	}
-}
-
-func TestPlatformTemplateVisibilityParsesZeroID(t *testing.T) {
+func TestPlatformTemplateVisibilityRouteRemoved(t *testing.T) {
 	r := mpRouterWith(t, &fakeMPDev{})
-	e := decode(t, doAuthed(r, http.MethodPut, "/api/admin/v1/platform/templates/0/visibility",
-		`{"visibility":2,"tenant_ids":["-1"]}`))
-	if e.Code != http.StatusBadRequest || !strings.Contains(e.Message, "tenant_id") {
-		t.Fatalf("expected tenant_id validation, got code = %d, msg = %s", e.Code, e.Message)
+	got := doAuthed(r, http.MethodPut, "/api/admin/v1/platform/templates/0/visibility", `{"visibility":2,"tenant_ids":["-1"]}`)
+	if got.Code != http.StatusNotFound {
+		t.Fatalf("legacy route status = %d, want 404", got.Code)
 	}
 }
 
@@ -323,8 +312,8 @@ func TestPlatformAddTemplateParsesStringDraftID(t *testing.T) {
 		code      int
 		wantDraft int64
 	}{
-		{"zero", `{"draft_id":"0","template_type":0}`, http.StatusOK, 0},
-		{"positive", `{"draft_id":"123","template_type":0}`, http.StatusOK, 123},
+		{"zero requires project", `{"draft_id":"0","template_type":0,"draft_created_at":1}`, http.StatusBadRequest, uncalled},
+		{"positive requires draft time", `{"draft_id":"123","template_type":0,"project_id":"1"}`, http.StatusBadRequest, uncalled},
 		{"missing", `{"template_type":0}`, http.StatusBadRequest, uncalled},
 		{"negative", `{"draft_id":"-1","template_type":0}`, http.StatusBadRequest, uncalled},
 		{"non-integer", `{"draft_id":"1.5","template_type":0}`, http.StatusBadRequest, uncalled},

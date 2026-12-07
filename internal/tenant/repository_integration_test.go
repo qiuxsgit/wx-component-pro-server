@@ -35,7 +35,7 @@ func newEnv(t *testing.T) env {
 	db := testdb.Open(t)
 	clean := func() {
 		const sub = `(SELECT id FROM tenant WHERE name LIKE ?)`
-		for _, table := range []string{"member_authorizer", "tenant_invitation", "template_tenant", "operation_log", "tenant_role_permission"} {
+		for _, table := range []string{"member_authorizer", "tenant_invitation", "template_project_tenant", "operation_log", "tenant_role_permission"} {
 			testdb.Exec(t, db, `DELETE FROM `+table+` WHERE tenant_id IN `+sub, namePrefix+"%")
 		}
 		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+sub, namePrefix+"%")

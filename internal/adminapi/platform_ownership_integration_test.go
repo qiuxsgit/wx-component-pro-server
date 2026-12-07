@@ -54,11 +54,11 @@ func (r *ownershipRegistry) Exchange(context.Context, string) (string, error) {
 func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "callback_event", "template_tenant", "template_visibility")
+	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "callback_event", "template_project", "template_project_assignment", "template_project_tenant", "template_import")
 	profiles := authorizer.NewRepository(db, ids)
 	tenants := tenant.NewRepository(db, ids)
 	accounts := account.NewRepository(db, ids)
-	policies := mpdev.NewVisibilityRepository(db, ids)
+	policies := mpdev.NewTemplateProjectRepository(db, ids)
 	logs := oplog.NewRepository(db, ids)
 	addr := os.Getenv("WXC_TEST_REDIS_ADDR")
 	if addr == "" {
@@ -124,7 +124,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	})
 	const templateID = 9754321
 	t.Cleanup(func() {
-		if err := policies.Delete(ctx, templateID); err != nil {
+		if err := policies.DeleteAssignment(ctx, templateID); err != nil {
 			t.Error(err)
 		}
 	})
@@ -195,7 +195,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	})
 	t.Run("default policy", func(t *testing.T) {
 		p := decodeMap(t, req("GET", "/platform/templates", "", 200))["items"].([]any)[0].(map[string]any)
-		if p["visibility"] != float64(2) {
+		if p["project"] != nil {
 			t.Fatal(p)
 		}
 	})
@@ -331,25 +331,35 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	}
 
 	const templates = "/platform/templates"
-	const vis = templates + "/9754321/visibility"
+	project := decodeMap(t, req("POST", "/platform/template-projects", `{"name":"ownership-test-project"}`, 200))
+	pid := project["project_id"].(string)
+	t.Cleanup(func() {
+		for _, table := range []string{"template_import", "template_project_assignment", "template_project_tenant"} {
+			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE project_id=?", pid)
+		}
+		testdb.Exec(t, db, "DELETE FROM template_project WHERE id=?", pid)
+	})
+	vis := "/platform/template-projects/" + pid + "/visibility"
 	list := func() map[string]any {
 		t.Helper()
 		return decodeMap(t, req("GET", templates+"?template_type=1", "", 200))["items"].([]any)[0].(map[string]any)
 	}
-	if p := list(); p["visibility"] != float64(2) || len(p["tenant_ids"].([]any)) != 0 {
+	if p := list(); p["project"] != nil {
 		t.Fatal(p)
 	}
 	req("PUT", vis, `{}`, 400)
 	req("PUT", vis, `{"visibility":2,"tenant_ids":[7]}`, 400)
 	req("PUT", vis, fmt.Sprintf(`{"visibility":2,"tenant_ids":[%q]}`, tidA), 200)
-	if p := list(); fmt.Sprint(p["tenant_ids"]) != "["+tidA+"]" {
+	req("PUT", templates+"/9754321/project", fmt.Sprintf(`{"project_id":%q,"template_type":1}`, pid), 200)
+	if p := list()["project"].(map[string]any); p["tenants"].([]any)[0].(map[string]any)["tenant_id"] != tidA {
 		t.Fatal(p)
 	}
-	if !strings.Contains(customerData(tidA, "/templates"), "9754321") || strings.Contains(customerData(tidB, "/templates"), "9754321") {
-		t.Fatal("private template visibility")
+	gotPrivate := customerData(tidA, "/templates")
+	if !strings.Contains(gotPrivate, "9754321") || strings.Contains(customerData(tidB, "/templates"), "9754321") || strings.Contains(gotPrivate, "project_id") {
+		t.Fatal("private template visibility or exposed project", gotPrivate)
 	}
 	req("PUT", vis, `{"visibility":1,"tenant_ids":["ignored"]}`, 200)
-	if p := list(); p["visibility"] != float64(1) || len(p["tenant_ids"].([]any)) != 0 {
+	if p := list()["project"].(map[string]any); p["visibility"] != float64(1) || len(p["tenants"].([]any)) != 0 {
 		t.Fatal(p)
 	}
 	if !strings.Contains(customerData(tidB, "/templates"), "9754321") {
@@ -358,7 +368,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	req("PUT", vis, fmt.Sprintf(`{"visibility":2,"tenant_ids":[%q]}`, tidB), 200)
 	reg.mpdev.deleteErr = &wxopen.APIError{ErrCode: 1, ErrMsg: "test"}
 	req("DELETE", templates+"/9754321", "", 40005)
-	if p := list(); fmt.Sprint(p["tenant_ids"]) != "["+tidB+"]" {
+	if p := list()["project"].(map[string]any); p["tenants"].([]any)[0].(map[string]any)["tenant_id"] != tidB {
 		t.Fatal(p)
 	}
 	reg.mpdev.deleteErr = nil
@@ -372,10 +382,119 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	if e := decode(t, w); e.Code != 200 || requestCtx.Err() == nil {
 		t.Fatalf("delete after disconnect: %s", w.Body)
 	}
-	for _, table := range []string{"template_visibility", "template_tenant"} {
+	for _, table := range []string{"template_project_assignment", "template_import"} {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE template_id=?", templateID).Scan(&count); err != nil || count != 0 {
 			t.Fatal(table, count, err)
 		}
 	}
+	t.Run("draft succeeds once then recovers template ID zero", func(t *testing.T) {
+		fake := reg.mpdev
+		fake.templates = nil
+		fake.drafts = []wxopen.TemplateDraft{{DraftID: 0, CreateTime: 1234, UserVersion: "v3", SourceMiniprogramAppID: app}}
+		body := fmt.Sprintf(`{"draft_id":"0","draft_created_at":1234,"template_type":1,"project_id":%q}`, pid)
+		fake.addErr = &wxopen.APIError{ErrCode: -1}
+		req("POST", templates, body, 40005)
+		fake.addErr = nil
+		got := decodeMap(t, req("POST", templates, body, 200))
+		if got["status"] != "pending" || got["wechat_confirmed"] != true || got["template_id"] != nil || fake.addCalls != 2 {
+			t.Fatalf("pending response %v, upstream writes %d", got, fake.addCalls)
+		}
+		id := got["import_id"].(string)
+		again := decodeMap(t, req("POST", templates, body, 200))
+		if again["import_id"] != id || fake.addCalls != 2 {
+			t.Fatalf("duplicate response %v, writes %d", again, fake.addCalls)
+		}
+		var draftID int64
+		fake.templates = []wxopen.Template{{TemplateID: 0, DraftID: &draftID, TemplateType: 1, UserVersion: "v3", SourceMiniprogramAppID: app}}
+		got = decodeMap(t, req("POST", "/platform/template-imports/"+id+"/resolve", `{}`, 200))
+		if got["status"] != "bound" || got["template_id"] != "0" || fake.addCalls != 2 {
+			t.Fatalf("bound response %v, writes %d", got, fake.addCalls)
+		}
+		commit := "/api/v1/tenants/" + tidB + "/authorizers/" + app + "/commit"
+		commitBody := `{"template_id":"0","user_version":"v3"}`
+		call(customer, "POST", commit, commitBody, 200)
+		if !strings.Contains(customerData(tidB, "/templates"), `"template_id":"0"`) {
+			t.Fatal("bound template missing for allowed tenant")
+		}
+		req("DELETE", templates+"/0", "", 200)
+		if fake.lastDeleteID != 0 {
+			t.Fatalf("deleted template %d, want 0", fake.lastDeleteID)
+		}
+		call(customer, "POST", commit, commitBody, 40401)
+	})
+
+	t.Run("unknown response is closed only after a fresh lookup", func(t *testing.T) {
+		fake := reg.mpdev
+		fake.templates = nil
+		fake.drafts = []wxopen.TemplateDraft{{DraftID: 9, CreateTime: 1237, UserVersion: "v6", SourceMiniprogramAppID: app}}
+		body := fmt.Sprintf(`{"draft_id":"9","draft_created_at":1237,"template_type":1,"project_id":%q}`, pid)
+		fake.addErr = context.DeadlineExceeded
+		got := decodeMap(t, req("POST", templates, body, 200))
+		fake.addErr = nil
+		if got["status"] != "pending" || got["wechat_confirmed"] != false {
+			t.Fatal(got)
+		}
+		id := got["import_id"].(string)
+		path := "/platform/template-imports/" + id
+		req("DELETE", path, "", 409)
+		testdb.Exec(t, db, "UPDATE template_import SET created_at=NOW(6)-INTERVAL 1 MINUTE WHERE id=?", id)
+		fake.templates = []wxopen.Template{{TemplateID: 6, TemplateType: 1, UserVersion: "v6", SourceMiniprogramAppID: app}}
+		got = decodeMap(t, req("DELETE", path, "", 200))
+		if got["status"] != "pending" || len(got["candidates"].([]any)) != 1 {
+			t.Fatal(got)
+		}
+		fake.templates = nil
+		req("DELETE", path, "", 200)
+		writes := fake.addCalls
+		req("POST", templates, body, 200)
+		if fake.addCalls != writes+1 {
+			t.Fatal("close did not free the draft")
+		}
+	})
+
+	t.Run("pending version with missing draft ID must be resolved before deletion", func(t *testing.T) {
+		fake := reg.mpdev
+		fake.templates = nil
+		fake.drafts = []wxopen.TemplateDraft{{DraftID: 8, CreateTime: 1236, UserVersion: "v5", SourceMiniprogramAppID: app}}
+		body := fmt.Sprintf(`{"draft_id":"8","draft_created_at":1236,"template_type":1,"project_id":%q}`, pid)
+		got := decodeMap(t, req("POST", templates, body, 200))
+		id := got["import_id"].(string)
+		fake.templates = []wxopen.Template{{TemplateID: 8, TemplateType: 1, UserVersion: "v5", SourceMiniprogramAppID: app}}
+		fake.lastDeleteID = -1
+		req("DELETE", templates+"/8", "", 409)
+		if fake.lastDeleteID != -1 {
+			t.Fatal("deleted unresolved template upstream")
+		}
+		got = decodeMap(t, req("POST", "/platform/template-imports/"+id+"/resolve", `{"template_id":"8"}`, 200))
+		if got["status"] != "bound" {
+			t.Fatal(got)
+		}
+		req("DELETE", templates+"/8", "", 200)
+		fake.templates = nil
+		got = decodeMap(t, req("POST", templates, body, 200))
+		if got["import_id"] == id {
+			t.Fatal("retained the old completed import")
+		}
+	})
+
+	t.Run("timed out before sending frees the draft", func(t *testing.T) {
+		fake := reg.mpdev
+		fake.templates = nil
+		fake.drafts = []wxopen.TemplateDraft{{DraftID: 7, CreateTime: 1235, UserVersion: "v4", SourceMiniprogramAppID: app}}
+		body := fmt.Sprintf(`{"draft_id":"7","draft_created_at":1235,"template_type":1,"project_id":%q}`, pid)
+		fake.onAdd = func(callCtx context.Context) error {
+			<-callCtx.Done()
+			return mpdev.ErrTemplateAddNotSent
+		}
+		defer func() { fake.onAdd = nil }()
+		req("POST", templates, body, 500)
+		fake.onAdd = nil
+		writes := fake.addCalls
+		req("POST", templates, body, 200)
+		if fake.addCalls != writes+1 {
+			t.Fatal("local attempt blocked repost after the token request timed out")
+		}
+	})
+
 }

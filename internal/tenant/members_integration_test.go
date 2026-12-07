@@ -105,11 +105,11 @@ func TestDeleteCleansTenantAndRetainsAudit(t *testing.T) {
 	requireError(t, r.Delete(ctx, tid, owner.ID), tenant.ErrTenantHasAuthorizers)
 	testdb.Exec(t, e.db, `UPDATE authorizer SET tenant_id = NULL WHERE appid = ?`, "itest-member-delete")
 	testdb.Exec(t, e.db, `INSERT INTO operation_log (id,tenant_id,actor_type,actor_id,action,result,created_at) VALUES (?,?,2,?,'test',1,NOW(6))`, -tid, tid, owner.ID)
-	testdb.Exec(t, e.db, `INSERT INTO template_tenant (id,tenant_id,template_id,created_at,updated_at) VALUES (?,?,?,NOW(6),NOW(6))`, -tid, tid, -tid)
+	testdb.Exec(t, e.db, `INSERT INTO template_project_tenant (id,tenant_id,project_id) VALUES (?,?,?)`, -tid, tid, -tid)
 	requireError(t, r.Delete(ctx, tid, owner.ID), nil)
 	_, err := r.Get(ctx, tid)
 	requireError(t, err, tenant.ErrNotFound)
-	for table, want := range map[string]int{"tenant_member": 0, "tenant_invitation": 0, "tenant_role_permission": 0, "template_tenant": 0, "member_authorizer": 0, "operation_log": 1} {
+	for table, want := range map[string]int{"tenant_member": 0, "tenant_invitation": 0, "tenant_role_permission": 0, "template_project_tenant": 0, "member_authorizer": 0, "operation_log": 1} {
 		var n int
 		err := e.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE tenant_id = ?`, tid).Scan(&n)
 		if err != nil || n != want {

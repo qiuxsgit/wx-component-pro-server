@@ -2,8 +2,6 @@ package adminapi
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -24,7 +22,13 @@ import (
 // [重要] 代码模板库归**平台区**不归账号区（设计 §6）：它用 component_access_token，
 // 是服务商级能力，不属于任何单个授权方。账号区的发布页只是去引用模板库里的条目。
 func (a *API) registerPlatformOps(g *gin.RouterGroup) {
-	a.write(g, http.MethodPut, "/platform/templates/:id/visibility", oplog.ActionPlatformTemplateVisibility, a.platformTemplateVisibility)
+	g.GET("/platform/template-projects", a.platformTemplateProjects)
+	a.write(g, http.MethodPost, "/platform/template-projects", oplog.ActionPlatformTemplateProjectCreate, a.platformCreateTemplateProject)
+	a.write(g, http.MethodPut, "/platform/template-projects/:id/visibility", oplog.ActionPlatformTemplateProjectVisibility, a.platformSaveTemplateProjectScope)
+	a.write(g, http.MethodPut, "/platform/templates/:id/project", oplog.ActionPlatformTemplateAssign, a.platformAssignTemplateProject)
+	g.GET("/platform/template-imports", a.platformTemplateImports)
+	a.write(g, http.MethodPost, "/platform/template-imports/:id/resolve", oplog.ActionPlatformTemplateImportResolve, a.platformResolveTemplateImport)
+	a.write(g, http.MethodDelete, "/platform/template-imports/:id", oplog.ActionPlatformTemplateImportClose, a.platformCloseTemplateImport)
 	a.write(g, http.MethodPost, "/platform/reconcile", oplog.ActionPlatformReconcile, a.platformReconcile)
 	g.GET("/platform/drafts", a.platformDrafts)
 	g.GET("/platform/templates", a.platformTemplates)
@@ -139,19 +143,18 @@ func (a *API) platformTemplates(c *gin.Context) {
 	if !ok {
 		return
 	}
-	policies, ok := loadTemplatePolicies(c, list, a.d.TemplatePolicies)
-	if !ok {
+	projects, err := a.d.TemplatePolicies.TemplateProjects(c.Request.Context(), templateIDs(list))
+	if err != nil {
+		templateProjectError(c, err)
 		return
 	}
 	items := make([]gin.H, 0, len(list))
 	for _, t := range list {
-		p := policies[t.TemplateID]
-		ids := make([]string, len(p.TenantIDs))
-		for i, tid := range p.TenantIDs {
-			ids[i] = strconv.FormatInt(tid, 10)
-		}
 		item := templateJSON(t)
-		item["visibility"], item["tenant_ids"] = p.Visibility, ids
+		item["project"] = nil
+		if project, ok := projects[t.TemplateID]; ok {
+			item["project"] = project
+		}
 		items = append(items, item)
 	}
 	httpx.OK(c, gin.H{"items": items})
@@ -180,16 +183,20 @@ func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePo
 }
 
 func loadTemplatePolicies(c *gin.Context, list []wxopen.Template, store TemplatePolicies) (map[int64]mpdev.TemplatePolicy, bool) {
-	ids := make([]int64, 0, len(list))
-	for _, t := range list {
-		ids = append(ids, t.TemplateID)
-	}
-	policies, err := store.Policies(c.Request.Context(), ids)
+	policies, err := store.Policies(c.Request.Context(), templateIDs(list))
 	if err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, "查询模板可见性失败", err)
 		return nil, false
 	}
 	return policies, true
+}
+
+func templateIDs(list []wxopen.Template) []int64 {
+	ids := make([]int64, 0, len(list))
+	for _, t := range list {
+		ids = append(ids, t.TemplateID)
+	}
+	return ids
 }
 
 func (a *API) templateList(c *gin.Context) ([]wxopen.Template, bool) {
@@ -232,41 +239,6 @@ func templateJSON(t wxopen.Template) gin.H {
 	}
 }
 
-func (a *API) platformAddTemplate(c *gin.Context) {
-	svc, err := a.d.Registry.MPDev(c.Request.Context())
-	if err != nil {
-		upstreamerr.MPFail(c, err)
-		return
-	}
-
-	var req struct {
-		DraftID      string `json:"draft_id"`
-		TemplateType int    `json:"template_type"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
-		return
-	}
-	draftID, err := strconv.ParseInt(req.DraftID, 10, 64)
-	if err != nil || draftID < 0 {
-		httpx.ErrorL(c, http.StatusBadRequest, "draft_id 必填且须为非负整数")
-		return
-	}
-	if req.TemplateType < 0 || req.TemplateType > 1 {
-		httpx.ErrorL(c, http.StatusBadRequest, "template_type 须为 0（普通）或 1（标准）")
-		return
-	}
-
-	oplog.SetDetail(c, map[string]any{"draft_id": strconv.FormatInt(draftID, 10), "template_type": req.TemplateType})
-	if err := svc.AddTemplate(c.Request.Context(), draftID, req.TemplateType); err != nil {
-		upstreamerr.MPFail(c, err)
-		return
-	}
-	a.d.Logger.Info("adminapi: 草稿加入模板库",
-		"operator", adminsession.Subject(c), "draft_id", draftID, "template_type", req.TemplateType)
-	httpx.NoData(c)
-}
-
 func templateIDParam(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id < 0 {
@@ -288,6 +260,15 @@ func (a *API) platformDeleteTemplate(c *gin.Context) {
 	}
 
 	oplog.SetDetail(c, map[string]any{"template_id": strconv.FormatInt(templateID, 10)})
+	pending, err := a.pendingTemplateDelete(c.Request.Context(), svc, templateID)
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	if pending {
+		httpx.ErrorL(c, http.StatusConflict, "请先确认模板归属，再删除模板")
+		return
+	}
 	if err := svc.DeleteTemplate(c.Request.Context(), templateID); err != nil {
 		upstreamerr.MPFail(c, err)
 		return
@@ -295,51 +276,11 @@ func (a *API) platformDeleteTemplate(c *gin.Context) {
 	// 微信已删除模板，即使客户端中断也给本地清理留出时间。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 	defer cancel()
-	if err := a.d.TemplatePolicies.Delete(ctx, templateID); err != nil {
+	if err := a.d.TemplatePolicies.DeleteAssignment(ctx, templateID); err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, "清理已删除模板的可见性失败", err)
 		return
 	}
 	a.d.Logger.Info("adminapi: 删除代码模板",
 		"operator", adminsession.Subject(c), "template_id", templateID)
 	httpx.NoData(c)
-}
-
-func (a *API) platformTemplateVisibility(c *gin.Context) {
-	id, ok := templateIDParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Visibility int             `json:"visibility"`
-		TenantIDs  json.RawMessage `json:"tenant_ids"`
-	}
-	if c.ShouldBindJSON(&body) != nil {
-		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
-		return
-	}
-	var ids []int64
-	if body.Visibility == mpdev.TemplatePrivate && body.TenantIDs != nil {
-		var raw []string
-		if json.Unmarshal(body.TenantIDs, &raw) != nil {
-			httpx.ErrorL(c, http.StatusBadRequest, "tenant_ids 须为字符串数组")
-			return
-		}
-		for _, s := range raw {
-			tid, ok := parseTenantID(c, s)
-			if !ok {
-				return
-			}
-			ids = append(ids, *tid)
-		}
-	}
-	oplog.SetDetail(c, map[string]any{"template_id": strconv.FormatInt(id, 10), "visibility": body.Visibility})
-	err := a.d.TemplatePolicies.Save(c.Request.Context(), id, body.Visibility, ids)
-	switch {
-	case errors.Is(err, mpdev.ErrInvalidVisibility), errors.Is(err, mpdev.ErrInvalidTemplateTenant):
-		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
-	case err != nil:
-		httpx.Fail(c, http.StatusInternalServerError, "保存模板可见性失败", err)
-	default:
-		httpx.NoData(c)
-	}
 }

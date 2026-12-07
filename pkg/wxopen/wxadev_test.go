@@ -374,3 +374,26 @@ func TestGetUserEncryptKeyPutsParamsInQuery(t *testing.T) {
 		t.Errorf("keys = %+v", keys)
 	}
 }
+
+func TestAddTemplateRequiresExplicitResult(t *testing.T) {
+	var got capture
+	client := serve(t, `{}`, &got)
+	if err := client.AddToTemplate(t.Context(), "comp-token", 0, 0); err == nil {
+		t.Fatal("missing errcode reported as success")
+	}
+}
+
+func TestTemplateListRequiresAuthoritativeArray(t *testing.T) {
+	for _, body := range []string{`{"errcode":0}`, `{"errcode":0,"template_list":null}`, `{"errcode":0,"template_list":[{}]}`} {
+		var got capture
+		client := serve(t, body, &got)
+		if _, err := client.GetTemplateList(t.Context(), "comp-token", 0); err == nil {
+			t.Fatalf("accepted incomplete snapshot %s", body)
+		}
+	}
+	var got capture
+	client := serve(t, `{"errcode":0,"template_list":[]}`, &got)
+	if list, err := client.GetTemplateList(t.Context(), "comp-token", 0); err != nil || len(list) != 0 {
+		t.Fatalf("explicit empty list = %v, %v", list, err)
+	}
+}

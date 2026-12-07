@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -18,8 +19,12 @@ const (
 	TemplatePrivate = 2
 )
 
-var ErrInvalidVisibility = errors.New("模板可见性须为 1 或 2")
-var ErrInvalidTemplateTenant = errors.New("分配的租户不存在或已注销")
+var (
+	ErrInvalidVisibility     = errors.New("模板可见性须为 1 或 2")
+	ErrInvalidTemplateTenant = errors.New("分配的租户不存在或已注销")
+	ErrInvalidProjectName    = errors.New("项目名称须为 1 至 40 字")
+	ErrProjectNameTaken      = errors.New("已有同名项目")
+)
 
 type TemplatePolicy struct {
 	Visibility int
@@ -30,53 +35,129 @@ func (p TemplatePolicy) VisibleTo(tid int64) bool {
 	return p.Visibility == TemplateCommon || (p.Visibility == TemplatePrivate && slices.Contains(p.TenantIDs, tid))
 }
 
-type VisibilityRepository struct {
+type ProjectTenant struct {
+	ID   int64  `json:"tenant_id,string"`
+	Name string `json:"name"`
+}
+
+type TemplateProject struct {
+	ID            int64           `json:"project_id,string"`
+	Name          string          `json:"name"`
+	Visibility    int             `json:"visibility"`
+	Tenants       []ProjectTenant `json:"tenants"`
+	TemplateCount int             `json:"template_count"`
+}
+
+type TemplateProjectRepository struct {
 	db  *sql.DB
 	ids *idgen.Generator
 }
 
-func NewVisibilityRepository(db *sql.DB, ids *idgen.Generator) *VisibilityRepository {
-	return &VisibilityRepository{db: db, ids: ids}
+func NewTemplateProjectRepository(db *sql.DB, ids *idgen.Generator) *TemplateProjectRepository {
+	return &TemplateProjectRepository{db: db, ids: ids}
 }
 
-// Policies includes the private, unassigned default for every requested template.
-func (r *VisibilityRepository) Policies(ctx context.Context, ids []int64) (map[int64]TemplatePolicy, error) {
-	policies := make(map[int64]TemplatePolicy, len(ids))
+const projectFields = `p.id,p.name,p.visibility,(SELECT COUNT(*) FROM template_project_assignment a WHERE a.project_id=p.id),t.id,t.name`
+const projectTenants = ` LEFT JOIN template_project_tenant pt ON pt.project_id=p.id LEFT JOIN tenant t ON t.id=pt.tenant_id`
+
+func (r *TemplateProjectRepository) List(ctx context.Context) ([]TemplateProject, error) {
+	projects, err := r.projects(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]TemplateProject, 0, len(projects))
+	for _, project := range projects {
+		items = append(items, project)
+	}
+	slices.SortFunc(items, func(a, b TemplateProject) int { return strings.Compare(a.Name, b.Name) })
+	return items, nil
+}
+
+func (r *TemplateProjectRepository) Project(ctx context.Context, id int64) (TemplateProject, error) {
+	projects, err := r.projects(ctx, " WHERE p.id=?", id)
+	if err != nil {
+		return TemplateProject{}, err
+	}
+	project, ok := projects[id]
+	if !ok {
+		return TemplateProject{}, sql.ErrNoRows
+	}
+	return project, nil
+}
+
+func (r *TemplateProjectRepository) projects(ctx context.Context, where string, args ...any) (map[int64]TemplateProject, error) {
+	return r.readProjects(ctx, `SELECT p.id,`+projectFields+` FROM template_project p`+projectTenants+where+` ORDER BY t.id`, args...)
+}
+
+func (r *TemplateProjectRepository) TemplateProjects(ctx context.Context, ids []int64) (map[int64]TemplateProject, error) {
 	if len(ids) == 0 {
-		return policies, nil
+		return map[int64]TemplateProject{}, nil
 	}
 	args := make([]any, 0, len(ids))
 	for _, id := range ids {
-		policies[id] = TemplatePolicy{Visibility: TemplatePrivate, TenantIDs: []int64{}}
 		args = append(args, id)
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	q := `SELECT v.template_id,v.visibility,t.tenant_id
- FROM template_visibility v LEFT JOIN template_tenant t ON t.template_id=v.template_id
- WHERE v.template_id IN (` + placeholders + ") ORDER BY t.tenant_id"
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	return r.readProjects(ctx, `SELECT a.template_id,`+projectFields+` FROM template_project_assignment a
+ JOIN template_project p ON p.id=a.project_id`+projectTenants+` WHERE a.template_id IN (`+placeholders+`) ORDER BY t.id`, args...)
+}
+
+func (r *TemplateProjectRepository) readProjects(ctx context.Context, query string, args ...any) (map[int64]TemplateProject, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close() //nolint:errcheck // read-only cursor
+	projects := make(map[int64]TemplateProject)
 	for rows.Next() {
-		var id int64
-		var visibility int
-		var tenant sql.NullInt64
-		if err := rows.Scan(&id, &visibility, &tenant); err != nil {
+		var key int64
+		var project TemplateProject
+		var tenantID sql.NullInt64
+		var name sql.NullString
+		if err := rows.Scan(&key, &project.ID, &project.Name, &project.Visibility, &project.TemplateCount, &tenantID, &name); err != nil {
 			return nil, err
 		}
-		p := policies[id]
-		p.Visibility = visibility
-		if tenant.Valid {
-			p.TenantIDs = append(p.TenantIDs, tenant.Int64)
+		project.Tenants = projects[key].Tenants
+		if project.Tenants == nil {
+			project.Tenants = []ProjectTenant{}
 		}
-		policies[id] = p
+		if tenantID.Valid {
+			project.Tenants = append(project.Tenants, ProjectTenant{ID: tenantID.Int64, Name: name.String})
+		}
+		projects[key] = project
 	}
-	return policies, rows.Err()
+	return projects, rows.Err()
 }
 
-func (r *VisibilityRepository) Save(ctx context.Context, id int64, visibility int, tenantIDs []int64) error {
+func (r *TemplateProjectRepository) Policies(ctx context.Context, ids []int64) (map[int64]TemplatePolicy, error) {
+	projects, err := r.TemplateProjects(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	policies := make(map[int64]TemplatePolicy, len(projects))
+	for id, project := range projects {
+		tenantIDs := make([]int64, 0, len(project.Tenants))
+		for _, member := range project.Tenants {
+			tenantIDs = append(tenantIDs, member.ID)
+		}
+		policies[id] = TemplatePolicy{Visibility: project.Visibility, TenantIDs: tenantIDs}
+	}
+	return policies, nil
+}
+
+func (r *TemplateProjectRepository) Create(ctx context.Context, name string, visibility int, tenantIDs []int64) (TemplateProject, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 40 {
+		return TemplateProject{}, ErrInvalidProjectName
+	}
+	return r.saveScope(ctx, 0, name, visibility, tenantIDs)
+}
+
+func (r *TemplateProjectRepository) SaveScope(ctx context.Context, id int64, visibility int, tenantIDs []int64) (TemplateProject, error) {
+	return r.saveScope(ctx, id, "", visibility, tenantIDs)
+}
+
+func (r *TemplateProjectRepository) saveScope(ctx context.Context, id int64, name string, visibility int, tenantIDs []int64) (TemplateProject, error) {
 	switch visibility {
 	case TemplateCommon:
 		tenantIDs = nil
@@ -85,77 +166,86 @@ func (r *VisibilityRepository) Save(ctx context.Context, id int64, visibility in
 		slices.Sort(tenantIDs)
 		tenantIDs = slices.Compact(tenantIDs)
 	default:
-		return ErrInvalidVisibility
-	}
-	assignmentIDs := make([]int64, len(tenantIDs))
-	for i := range assignmentIDs {
-		pk, err := r.ids.Next(ctx, "template_tenant")
-		if err != nil {
-			return err
-		}
-		assignmentIDs[i] = pk
+		return TemplateProject{}, ErrInvalidVisibility
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return err
+		return TemplateProject{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no effect after commit
-	// Tenant deletion locks the tenant before removing its assignments.
+	// Tenant deletion also locks the tenant before removing its assignments.
 	for _, tid := range tenantIDs {
 		var status tenant.Status
 		err := tx.QueryRowContext(ctx, "SELECT status FROM tenant WHERE id=? FOR SHARE", tid).Scan(&status)
 		if errors.Is(err, sql.ErrNoRows) || status == tenant.StatusDeleted {
-			return ErrInvalidTemplateTenant
+			return TemplateProject{}, ErrInvalidTemplateTenant
 		}
 		if err != nil {
-			return err
+			return TemplateProject{}, err
 		}
 	}
 	now := time.Now()
-	if err := r.savePolicy(ctx, tx, id, visibility, now); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM template_tenant WHERE template_id=?", id); err != nil {
-		return err
-	}
-	for i, tid := range tenantIDs {
-		_, err := tx.ExecContext(ctx, `INSERT INTO template_tenant(id,template_id,tenant_id,created_at,updated_at)
- VALUES (?,?,?,?,?)`, assignmentIDs[i], id, tid, now, now)
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-func (r *VisibilityRepository) savePolicy(ctx context.Context, tx *sql.Tx, id int64, visibility int, now time.Time) error {
-	var pk int64
-	err := tx.QueryRowContext(ctx, "SELECT id FROM template_visibility WHERE template_id=? FOR UPDATE", id).Scan(&pk)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = r.ids.Insert(ctx, "template_visibility", func(pk int64) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO template_visibility(id,template_id,visibility,created_at,updated_at) VALUES (?,?,?,?,?)`, pk, id, visibility, now, now)
+	if id == 0 {
+		err = r.ids.Insert(ctx, "template_project", func(pk int64) error {
+			id = pk
+			_, err := tx.ExecContext(ctx, `INSERT INTO template_project(id,name,visibility,created_at,updated_at) VALUES (?,?,?,?,?)`, id, name, visibility, now, now)
 			return err
 		})
-		if !database.IsDuplicateKey(err, "uk_template_visibility") {
-			return err
+		if database.IsDuplicateKey(err, "uk_template_project_name") {
+			err = ErrProjectNameTaken
 		}
-	} else if err != nil {
+	} else {
+		var found int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM template_project WHERE id=? FOR UPDATE", id).Scan(&found)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "UPDATE template_project SET visibility=?,updated_at=? WHERE id=?", visibility, now, id)
+		}
+	}
+	if err != nil {
+		return TemplateProject{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM template_project_tenant WHERE project_id=?", id); err != nil {
+		return TemplateProject{}, err
+	}
+	for _, tid := range tenantIDs {
+		if err := r.ids.Insert(ctx, "template_project_tenant", func(pk int64) error {
+			_, err := tx.ExecContext(ctx, "INSERT INTO template_project_tenant(id,project_id,tenant_id) VALUES (?,?,?)", pk, id, tid)
+			return err
+		}); err != nil {
+			return TemplateProject{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return TemplateProject{}, err
+	}
+	return r.Project(ctx, id)
+}
+
+func (r *TemplateProjectRepository) Assign(ctx context.Context, templateID, projectID int64) error {
+	if _, err := r.Project(ctx, projectID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE template_visibility SET visibility=?,updated_at=? WHERE template_id=?", visibility, now, id)
+	err := r.ids.Insert(ctx, "template_project_assignment", func(id int64) error {
+		_, err := r.db.ExecContext(ctx, "INSERT INTO template_project_assignment(id,template_id,project_id) VALUES (?,?,?)", id, templateID, projectID)
+		return err
+	})
+	if !database.IsDuplicateKey(err, "uk_template_project_assignment_template") {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, "UPDATE template_project_assignment SET project_id=? WHERE template_id=?", projectID, templateID)
 	return err
 }
 
-func (r *VisibilityRepository) Delete(ctx context.Context, id int64) error {
+func (r *TemplateProjectRepository) DeleteAssignment(ctx context.Context, templateID int64) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no effect after commit
-	if _, err := tx.ExecContext(ctx, "DELETE FROM template_visibility WHERE template_id=?", id); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM template_import WHERE template_id=?", templateID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM template_tenant WHERE template_id=?", id); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM template_project_assignment WHERE template_id=?", templateID); err != nil {
 		return err
 	}
 	return tx.Commit()

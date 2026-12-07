@@ -14,7 +14,8 @@ func TestMultiTenantSchemaPresent(t *testing.T) {
 
 	tables := []string{
 		"account", "tenant", "tenant_member", "tenant_role_permission", "member_authorizer",
-		"tenant_invitation", "template_visibility", "template_tenant", "platform_setting", "operation_log",
+		"tenant_invitation", "template_project", "template_project_tenant", "template_project_assignment", "template_import",
+		"platform_setting", "operation_log",
 	}
 	for _, tb := range tables {
 		var n int

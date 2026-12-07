@@ -81,7 +81,7 @@ func (r *Repository) Delete(ctx context.Context, tenantID, ownerID int64) error 
 		if bound {
 			return ErrTenantHasAuthorizers
 		}
-		for _, table := range []string{"tenant_member", "tenant_role_permission", "tenant_invitation", "template_tenant", "member_authorizer"} {
+		for _, table := range []string{"tenant_member", "tenant_role_permission", "tenant_invitation", "template_project_tenant", "member_authorizer"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE tenant_id = ?", tenantID); err != nil {
 				return err
 			}

@@ -40,7 +40,7 @@ func (s *Service) Templates(ctx context.Context, templateType int) ([]wxopen.Tem
 func (s *Service) AddTemplate(ctx context.Context, draftID int64, templateType int) error {
 	token, err := s.d.ComponentToken.Token(ctx)
 	if err != nil {
-		return fmt.Errorf("mpdev.AddTemplate 取服务商令牌: %w", err)
+		return fmt.Errorf("%w: mpdev.AddTemplate 取服务商令牌: %w", ErrTemplateAddNotSent, err)
 	}
 	if err := s.d.Wx.AddToTemplate(ctx, token, draftID, templateType); err != nil {
 		return fmt.Errorf("mpdev.AddTemplate 调微信: %w", err)

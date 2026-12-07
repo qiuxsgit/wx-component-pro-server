@@ -126,7 +126,7 @@ func run() error {
 		Logger:            logger,
 	})
 
-	templatePolicies := mpdev.NewVisibilityRepository(db, ids)
+	templatePolicies := mpdev.NewTemplateProjectRepository(db, ids)
 	smsProviders := sms.NewProviderStore(db, box)
 	settings := platformsetting.NewRepository(db, box)
 	adminAPI := adminapi.New(adminapi.Deps{

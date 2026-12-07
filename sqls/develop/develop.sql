@@ -113,3 +113,48 @@ CREATE TABLE IF NOT EXISTS official_publish_job (
     KEY idx_official_publish_list (tenant_id, appid, submitted_at, id),
     KEY idx_official_publish_revision (tenant_id, appid, draft_revision)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS template_project (
+  id BIGINT NOT NULL,
+  name VARCHAR(40) NOT NULL,
+  visibility TINYINT NOT NULL DEFAULT 2,
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_template_project_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS template_project_tenant (
+  id BIGINT NOT NULL,
+  project_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_template_project_tenant (project_id, tenant_id),
+  KEY idx_template_project_tenant_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS template_project_assignment (
+  id BIGINT NOT NULL,
+  template_id BIGINT NOT NULL,
+  project_id BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_template_project_assignment_template (template_id),
+  KEY idx_template_project_assignment_project (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS template_import (
+  id BIGINT NOT NULL,
+  draft_id BIGINT NOT NULL,
+  draft_created_at BIGINT NOT NULL,
+  template_type TINYINT NOT NULL,
+  project_id BIGINT NOT NULL,
+  user_version VARCHAR(255) NOT NULL,
+  source_appid VARCHAR(64) NOT NULL,
+  baseline JSON NOT NULL,
+  wechat_confirmed TINYINT NOT NULL DEFAULT 0,
+  template_id BIGINT DEFAULT NULL,
+  created_at DATETIME(6) NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_template_import_draft (draft_id, draft_created_at, template_type),
+  UNIQUE KEY uk_template_import_template (template_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

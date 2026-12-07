@@ -2,6 +2,7 @@ package wxopen
 
 import (
 	"context"
+	"errors"
 	"net/url"
 )
 
@@ -36,6 +37,7 @@ type Template struct {
 	UserVersion            string `json:"user_version"`
 	UserDesc               string `json:"user_desc"`
 	TemplateID             int64  `json:"template_id"`
+	DraftID                *int64 `json:"draft_id"`
 	SourceMiniprogramAppID string `json:"source_miniprogram_appid"`
 	SourceMiniprogram      string `json:"source_miniprogram"`
 	Developer              string `json:"developer"`
@@ -65,7 +67,16 @@ func (c *Client) AddToTemplate(ctx context.Context, componentToken string, draft
 		DraftID      int64 `json:"draft_id"`
 		TemplateType int   `json:"template_type"`
 	}{DraftID: draftID, TemplateType: templateType}
-	return c.PostJSON(ctx, pathAddToTemplate, q, body, nil)
+	var resp struct {
+		ErrCode *int `json:"errcode"`
+	}
+	if err := c.PostJSON(ctx, pathAddToTemplate, q, body, &resp); err != nil {
+		return err
+	}
+	if resp.ErrCode == nil {
+		return errors.New("微信入库响应缺少 errcode")
+	}
+	return nil
 }
 
 // GetTemplateList 拉代码模板库列表。
@@ -76,12 +87,26 @@ func (c *Client) GetTemplateList(ctx context.Context, componentToken string, tem
 		q.Set("template_type", itoa(templateType))
 	}
 	var resp struct {
-		TemplateList []Template `json:"template_list"`
+		TemplateList []struct {
+			Template
+			ID *int64 `json:"template_id"`
+		} `json:"template_list"`
 	}
 	if err := c.GetJSON(ctx, pathTemplateList, q, &resp); err != nil {
 		return nil, err
 	}
-	return resp.TemplateList, nil
+	if resp.TemplateList == nil {
+		return nil, errors.New("微信模板列表响应缺少有效的 template_list")
+	}
+	list := make([]Template, 0, len(resp.TemplateList))
+	for _, entry := range resp.TemplateList {
+		if entry.ID == nil || *entry.ID < 0 {
+			return nil, errors.New("微信模板列表条目缺少有效的 template_id")
+		}
+		entry.TemplateID = *entry.ID
+		list = append(list, entry.Template)
+	}
+	return list, nil
 }
 
 // DeleteTemplate 从代码模板库删除一条模板。

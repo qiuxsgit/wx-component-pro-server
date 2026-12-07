@@ -626,6 +626,8 @@ type fakeMPDev struct {
 	addErr      error
 	deleteErr   error
 	afterDelete func()
+	onAdd       func(context.Context) error
+	addCalls    int
 
 	// 记录调用参数，供断言。
 	lastCommit         mpdev.CommitInput
@@ -736,8 +738,12 @@ func (f *fakeMPDev) Templates(context.Context, int) ([]wxopen.Template, error) {
 	return f.templates, nil
 }
 
-func (f *fakeMPDev) AddTemplate(_ context.Context, draftID int64, _ int) error {
+func (f *fakeMPDev) AddTemplate(ctx context.Context, draftID int64, _ int) error {
 	f.lastAddDraft = draftID
+	f.addCalls++
+	if f.onAdd != nil {
+		return f.onAdd(ctx)
+	}
 	return f.addErr
 }
 
