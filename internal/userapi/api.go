@@ -52,7 +52,6 @@ type SMSCodes interface {
 
 type Deps struct {
 	OfficialContent  *officialcontent.Service
-	OfficialAI       *oaedit.Agent
 	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
@@ -72,6 +71,9 @@ type Deps struct {
 	SMS              SMSCodes
 	Sessions         *usersession.Store
 	Logger           *slog.Logger
+
+	OfficialAI        oaedit.Model
+	OfficialAIPrompts func(context.Context) (oaedit.PromptSnapshot, error)
 }
 
 type API struct {

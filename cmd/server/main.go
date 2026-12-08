@@ -130,6 +130,16 @@ func run() error {
 	templatePolicies := mpdev.NewTemplateProjectRepository(db, ids)
 	smsProviders := sms.NewProviderStore(db, box)
 	settings := platformsetting.NewRepository(db, box)
+	prompts := oaedit.NewPromptRepository(db, ids)
+	ai := cfg.OfficialAI
+	var officialAI oaedit.Model
+	var officialAIModel string
+	if ai.Enabled() {
+		officialAI = oaedit.NewClient(ai.Endpoint, ai.Key, ai.Model, nil)
+		officialAIModel = ai.Model
+	} else if ai.Endpoint != "" || ai.Model != "" || ai.Key != "" {
+		logger.Warn("official account AI configuration is incomplete or invalid")
+	}
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
@@ -149,15 +159,12 @@ func run() error {
 		DashboardDB:      db,
 		Logger:           logger,
 		TokenAudit:       auditRecorder,
+
+		OfficialAIPrompts: prompts,
+		OfficialAIModel:   officialAIModel,
 	})
 
-	var officialAI *oaedit.Agent
-	if ai := cfg.OfficialAI; ai.Enabled() {
-		officialAI = oaedit.NewAgent(oaedit.NewClient(ai.Endpoint, ai.Key, ai.Model, nil))
-	} else if ai.Endpoint != "" || ai.Model != "" || ai.Key != "" {
-		logger.Warn("official account AI configuration is incomplete or invalid")
-	}
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, officialAI)
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, officialAI, prompts)
 	if err != nil {
 		return err
 	}

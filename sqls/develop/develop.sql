@@ -158,3 +158,42 @@ CREATE TABLE IF NOT EXISTS template_import (
   UNIQUE KEY uk_template_import_draft (draft_id, draft_created_at, template_type),
   UNIQUE KEY uk_template_import_template (template_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 公众号编辑 Agent 提示词与历史版本。
+CREATE TABLE oa_prompt (
+    id BIGINT NOT NULL,
+    kind VARCHAR(12) NOT NULL,
+    stage VARCHAR(12) NOT NULL DEFAULT '',
+    name VARCHAR(40) NOT NULL,
+    current_version_id BIGINT NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE oa_prompt_version (
+    id BIGINT NOT NULL,
+    prompt_id BIGINT NOT NULL,
+    version INT NOT NULL,
+    content TEXT NOT NULL,
+    operator_id BIGINT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_prompt_version (prompt_id, version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT INTO oa_prompt (id, kind, stage, name, current_version_id) VALUES
+    (-1, 'persona', '', '公众号编辑人设', -1),
+    (-2, 'work', '', '公众号编辑职责', -2),
+    (-3, 'rule', '', '通用编辑规则', -3),
+    (-4, 'skill', 'write', '写文案', -4),
+    (-5, 'skill', 'continue', '续写', -5),
+    (-6, 'skill', 'format', '排版', -6),
+    (-7, 'skill', 'review', '审稿', -7);
+
+INSERT INTO oa_prompt_version (id, prompt_id, version, content) VALUES
+    (-1, -1, 1, '你是微信公众号编辑。'),
+    (-2, -2, 1, '根据请求写文案、续写、排版或审稿。生成草稿时先写正文，再排版和审稿。'),
+    (-3, -3, 1, '遵循 instruction 和 direction，不编造日期、数字、事实或来源。'),
+    (-4, -4, 1, '围绕用户指定的方向组织信息并写正文。'),
+    (-5, -5, 1, '衔接已有正文，不复述上文。有 context_heading 时围绕它展开；只有 title 时写正文首段。'),
+    (-6, -6, 1, '为正文选择恰当的小标题、引用和列表。'),
+    (-7, -7, 1, '检查错字、表达、一致性和需核验的事实。');

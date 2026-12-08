@@ -29,11 +29,11 @@ type Block struct {
 type Request struct {
 	Operation      string  `json:"operation"`
 	Title          string  `json:"title,omitempty"`
-	Direction      string  `json:"direction,omitempty"`
-	Instruction    string  `json:"instruction,omitempty"`
 	Blocks         []Block `json:"blocks,omitempty"`
 	Selection      string  `json:"selection,omitempty"`
 	ContextHeading string  `json:"context_heading,omitempty"`
+	Direction      string  `json:"direction,omitempty"`
+	Instruction    string  `json:"instruction,omitempty"`
 }
 
 type Change struct {

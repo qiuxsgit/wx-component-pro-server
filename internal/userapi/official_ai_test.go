@@ -29,15 +29,49 @@ func (m aiTestModel) Stream(ctx context.Context, system, user string, emit func(
 	return m(ctx, system, user, emit)
 }
 
-func newAIFixture(t *testing.T, agent *oaedit.Agent) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe) {
+func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context) (oaedit.PromptSnapshot, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
 	t.Helper()
 	f := newFixture(t)
 	f.router = gin.New()
 	scopes := &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true, granted: true}
 	profile := &officialProfileProbe{profile: authorizer.Profile{AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized, FuncIDs: []int{11}}}
 	New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: agent, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
-	return f.router, f.loginSMS(t), scopes, profile
+		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: model, OfficialAIPrompts: source, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+	return f.router, f.loginSMS(t), scopes, profile, f.logs
+}
+
+func testAIPrompts(context.Context) (oaedit.PromptSnapshot, error) {
+	return oaedit.PromptSnapshot{Persona: "公众号编辑", Work: "编辑正文", Skills: map[string]string{"write": "写正文"}}, nil
+}
+
+func TestOfficialAIPromptReload(t *testing.T) {
+	var prompts []string
+	model := aiTestModel(func(_ context.Context, system, _ string, emit func(string) error) error {
+		prompts = append(prompts, system)
+		return emit("正文")
+	})
+	persona := "发布前"
+	router, cookie, _, _, logs := newAIFixture(t, model, func(context.Context) (oaedit.PromptSnapshot, error) {
+		snapshot, _ := testAIPrompts(t.Context())
+		snapshot.Persona = persona
+		snapshot.Versions = []oaedit.PromptRef{{PromptID: -1, VersionID: 10}}
+		return snapshot, nil
+	})
+	for _, next := range []string{"编辑人设第一版", "编辑人设第二版"} {
+		persona = next
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, aiRequest(t.Context(), "", cookie))
+		if !strings.Contains(w.Body.String(), `"type":"done"`) {
+			t.Fatalf("AI request failed: %s", w.Body)
+		}
+		refs, ok := logs.rows[len(logs.rows)-1].Detail["prompt_versions"].([]oaedit.PromptRef)
+		if !ok || len(refs) != 1 || refs[0].VersionID != 10 {
+			t.Fatal("execution audit does not reference the prompt snapshot")
+		}
+		if !strings.Contains(prompts[len(prompts)-1], next) {
+			t.Fatalf("AI request did not reload persona %q", next)
+		}
+	}
 }
 
 func aiRequest(ctx context.Context, base string, cookie *http.Cookie) *http.Request {
@@ -50,11 +84,11 @@ func aiRequest(ctx context.Context, base string, cookie *http.Cookie) *http.Requ
 
 func TestOfficialAIAccountScope(t *testing.T) {
 	var calls atomic.Int32
-	agent := oaedit.NewAgent(aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
+	model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
 		calls.Add(1)
 		return emit("正文")
-	}))
-	router, cookie, scopes, profile := newAIFixture(t, agent)
+	})
+	router, cookie, scopes, profile, _ := newAIFixture(t, model, testAIPrompts)
 	assertDenied := func(removeHeader bool, code string) {
 		t.Helper()
 		req := aiRequest(t.Context(), "", cookie)
@@ -81,7 +115,7 @@ func TestOfficialAIAccountScope(t *testing.T) {
 
 func TestOfficialAIStream(t *testing.T) {
 	finish := make(chan struct{})
-	agent := oaedit.NewAgent(aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
+	model := aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
 		if err := emit("第一段\n\n"); err != nil {
 			return err
 		}
@@ -91,8 +125,8 @@ func TestOfficialAIStream(t *testing.T) {
 		case <-finish:
 			return emit("第二段")
 		}
-	}))
-	router, cookie, _, _ := newAIFixture(t, agent)
+	})
+	router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
 	server := httptest.NewServer(router)
 	defer server.Close()
 	client := server.Client()
@@ -134,7 +168,7 @@ func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 	}))
 	router := gin.New()
 	router.POST("/ai", func(c *gin.Context) {
-		streamOfficialAI(c, agent, oaedit.Request{Operation: "write", Instruction: "写一段"}, 5*time.Millisecond)
+		streamOfficialAI(c, agent, oaedit.Request{Operation: "write", Instruction: "写一段"}, nil, 5*time.Millisecond)
 	})
 	server := httptest.NewServer(router)
 	defer server.Close()

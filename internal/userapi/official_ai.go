@@ -17,7 +17,7 @@ import (
 )
 
 func (a *API) aiCapability(draft officialcontent.Capability) officialcontent.Capability {
-	if a.deps.OfficialAI == nil {
+	if a.deps.OfficialAI == nil || a.deps.OfficialAIPrompts == nil {
 		return officialcontent.Capability{Reason: "not_configured"}
 	}
 	return draft
@@ -38,7 +38,7 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusForbidden, "公众号草稿权限不可用")
 			return
 		}
-		if a.deps.OfficialAI == nil {
+		if a.deps.OfficialAI == nil || a.deps.OfficialAIPrompts == nil {
 			httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
 			return
 		}
@@ -51,11 +51,16 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		streamOfficialAI(c, a.deps.OfficialAI, request, 15*time.Second)
+		prompts, err := a.deps.OfficialAIPrompts(c.Request.Context())
+		if err != nil {
+			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用", err)
+			return
+		}
+		streamOfficialAI(c, oaedit.NewAgentWithPrompts(a.deps.OfficialAI, prompts), request, prompts.Versions, 15*time.Second)
 	})
 }
 
-func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, heartbeat time.Duration) {
+func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, versions []oaedit.PromptRef, heartbeat time.Duration) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), oaedit.TotalTimeout)
 	defer cancel()
@@ -115,7 +120,10 @@ loop:
 
 	status, outcome := finishOfficialAI(c.Request.Context(), write, err, stage)
 	httpx.SetStreamResult(c, status, status*100)
-	oplog.SetDetail(c, map[string]any{"operation": req.Operation, "stage": stage, "status": outcome, "duration_ms": time.Since(started).Milliseconds()})
+	oplog.SetDetail(c, map[string]any{
+		"operation": req.Operation, "stage": stage, "status": outcome,
+		"duration_ms": time.Since(started).Milliseconds(), "prompt_versions": versions,
+	})
 }
 
 func finishOfficialAI(ctx context.Context, write func(oaedit.Event) error, err error, stage string) (int, string) {
