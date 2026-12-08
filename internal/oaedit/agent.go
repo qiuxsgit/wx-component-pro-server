@@ -141,10 +141,10 @@ func (a *Agent) format(ctx context.Context, req Request, emit func(Event) error)
 		allowed[block.ID] = block.Kind == "paragraph" || block.Kind == "heading"
 	}
 	for _, change := range changes {
-		if !allowed[change.Block] || !validChange(change) {
+		if change.Block == nil || !allowed[*change.Block] || !validChange(change) {
 			return &StageError{"format", "invalid_output"}
 		}
-		delete(allowed, change.Block)
+		delete(allowed, *change.Block)
 	}
 	return emit(Event{Type: "layout", Changes: &changes})
 }

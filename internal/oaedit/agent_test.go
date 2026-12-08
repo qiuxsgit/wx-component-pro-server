@@ -58,3 +58,26 @@ func TestAgentOperations(t *testing.T) {
 		})
 	}
 }
+
+func TestLayoutRequiresExplicitBlockID(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		valid    bool
+	}{
+		{`[{"style":"heading","level":2}]`, false},
+		{`[{"block":null,"style":"heading","level":2}]`, false},
+		{`[{"block":0,"style":"heading","level":2}]`, true},
+	} {
+		t.Run(tc.response, func(t *testing.T) {
+			agent := NewAgent(modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error { return emit(tc.response) }))
+			var layout bool
+			err := agent.Run(t.Context(), Request{Operation: "format", Blocks: []Block{{ID: 0, Kind: "paragraph", Text: "第一段"}}}, func(event Event) error {
+				layout = layout || event.Type == "layout"
+				return nil
+			})
+			if (err == nil) != tc.valid || layout != tc.valid {
+				t.Fatalf("valid=%v, emitted layout=%v, err=%v", tc.valid, layout, err)
+			}
+		})
+	}
+}

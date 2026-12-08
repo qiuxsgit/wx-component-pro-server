@@ -37,7 +37,7 @@ type Request struct {
 }
 
 type Change struct {
-	Block int    `json:"block"`
+	Block *int   `json:"block"`
 	Style string `json:"style,omitempty"`
 	Level int    `json:"level,omitempty"`
 	Bold  bool   `json:"bold,omitempty"`
