@@ -113,17 +113,11 @@ func (a *API) pollScan(c *gin.Context) {
 	httpx.OK(c, row.Result)
 }
 
-var phoneMessages = map[string]string{"pending": "授权正在处理中，请返回电脑查看结果。", "failed": "授权未完成，请返回电脑查看详情。", "expired": "二维码已过期，请返回电脑重新获取。", "succeeded": "授权成功，可关闭此页并返回电脑。"}
-
 func (a *API) scanCallback(c *gin.Context) {
 	c.Header("Referrer-Policy", "no-referrer")
 	state := c.Query("state")
 	if state == "" && c.Query("auth_code") == "" {
-		msg := phoneMessages[c.Query("result")]
-		if msg == "" {
-			msg = phoneMessages["expired"]
-		}
-		c.String(200, "%s", msg)
+		renderScanResult(c, c.Query("result"))
 		return
 	}
 	status := a.finishScan(c, state, c.Query("auth_code"))

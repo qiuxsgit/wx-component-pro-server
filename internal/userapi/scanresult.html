@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{.Title}} · 微信工作台</title>
+  <link rel="icon" href="{{.Icon}}">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      color: #172420;
+      background: #fff;
+      -webkit-text-size-adjust: 100%;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body, h1, h2, p { margin: 0; }
+    .phone {
+      --status: #197a52;
+      --status-ring: #d2eddf;
+      --status-fill: #d9f3e5;
+      --status-wash: #eff9f3;
+      min-height: 100vh;
+      min-height: 100svh;
+      background: linear-gradient(180deg, var(--status-wash), #fff 345px);
+    }
+    .phone[data-result="pending"] {
+      --status: #2358a7;
+      --status-ring: #d5e5fb;
+      --status-fill: #e1edfd;
+      --status-wash: #f1f6fe;
+    }
+    .phone[data-result="failed"] {
+      --status: #b33a37;
+      --status-ring: #f3d9d6;
+      --status-fill: #f8e2df;
+      --status-wash: #fdf4f3;
+    }
+    .phone[data-result="expired"] {
+      --status: #995812;
+      --status-ring: #f0e1c2;
+      --status-fill: #faedd4;
+      --status-wash: #fdf8ed;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 62px;
+      margin: 0 auto;
+      padding: calc(10px + env(safe-area-inset-top)) max(22px, env(safe-area-inset-right)) 10px max(22px, env(safe-area-inset-left));
+      max-width: 440px;
+      color: #303d38;
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .brand img { width: 27px; height: 27px; flex: none; border-radius: 6px; object-fit: contain; }
+    .brand span { min-width: 0; overflow-wrap: anywhere; }
+    .content {
+      max-width: 440px;
+      margin: auto;
+      padding: clamp(30px, 7vh, 54px) max(22px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left));
+    }
+    .result { text-align: center; }
+    .medallion {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 108px;
+      height: 108px;
+      margin: 0 auto 23px;
+      border: 1px solid var(--status-ring);
+      border-radius: 50%;
+      background-color: var(--status-wash);
+      color: var(--status);
+    }
+    .medallion::before {
+      content: "";
+      position: absolute;
+      inset: 10px;
+      border: 1px solid var(--status-ring);
+      border-radius: 50%;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      [data-result="pending"] .medallion { border-color: transparent; }
+      [data-result="pending"] .medallion::before,
+      [data-result="pending"] .medallion::after {
+        content: "";
+        position: absolute;
+        inset: 18px;
+        border: 1px solid #84a9e4;
+        border-radius: 50%;
+        animation: pending-ripple 2.6s ease-out infinite;
+      }
+      [data-result="pending"] .medallion::before { animation-delay: -1.3s; }
+    }
+    @keyframes pending-ripple {
+      0% { transform: scale(1); opacity: 0; }
+      18% { opacity: .68; }
+      100% { transform: scale(1.75); opacity: 0; }
+    }
+    .symbol {
+      z-index: 1;
+      display: grid;
+      place-items: center;
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      background-color: var(--status-fill);
+    }
+    .symbol::before { content: ""; display: block; }
+    [data-result="succeeded"] .symbol::before {
+      width: 29px;
+      height: 16px;
+      transform: translateY(-3px) rotate(-45deg);
+      border-left: 4px solid;
+      border-bottom: 4px solid;
+      border-radius: 1px;
+    }
+    [data-result="pending"] .symbol::before,
+    [data-result="expired"] .symbol::before {
+      width: 29px;
+      height: 29px;
+      border: 2.5px solid;
+      border-radius: 50%;
+    }
+    [data-result="pending"] .symbol::after,
+    [data-result="expired"] .symbol::after {
+      content: "";
+      position: absolute;
+      width: 8px;
+      height: 9px;
+      transform: translate(3px, -3px);
+      border-left: 2.5px solid;
+      border-bottom: 2.5px solid;
+      border-bottom-left-radius: 2px;
+    }
+    [data-result="failed"] .symbol::before {
+      content: "!";
+      font: 650 36px/1 system-ui, sans-serif;
+    }
+    h1 { font-size: 31px; line-height: 1.3; letter-spacing: .02em; font-weight: 720; }
+    .summary, .next p { color: #495954; font-size: 15px; line-height: 1.65; }
+    .summary { margin: 10px auto 0; }
+    .next {
+      display: grid;
+      grid-template-columns: 40px minmax(0, 1fr);
+      gap: 12px;
+      margin-top: 32px;
+      padding: 16px;
+      border: 1px solid #dde7ef;
+      border-radius: 15px;
+      background: #f6f9fc;
+    }
+    .next h2 { margin: 0 0 3px; font-size: 16px; line-height: 1.4; font-weight: 680; }
+    .next p { font-size: 14px; text-wrap: pretty; }
+    .computer {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      color: #315e95;
+      background: #e8f0fa;
+    }
+    .computer::before {
+      content: "";
+      width: 18px;
+      height: 12px;
+      border: 1.65px solid;
+      border-radius: 2px;
+      transform: translateY(-2px);
+    }
+    .computer::after {
+      content: "";
+      position: absolute;
+      left: 16px;
+      top: 26px;
+      width: 8px;
+      height: 1.65px;
+      border-radius: 2px;
+      background: currentColor;
+    }
+    .close-note { margin-top: 22px; text-align: center; color: #5c6a65; font-size: 13px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="phone" data-result="{{.Status}}">
+    <header class="brand"><img src="{{.Icon}}" alt=""><span>微信工作台</span></header>
+    <main class="content">
+      <div class="result">
+        <div class="medallion" aria-hidden="true"><span class="symbol"></span></div>
+        <h1>{{.Title}}</h1>
+        <p class="summary">{{.Summary}}</p>
+      </div>
+      <section class="next" aria-labelledby="next-heading">
+        <span class="computer" aria-hidden="true"></span>
+        <div>
+          <h2 id="next-heading">{{.Next}}</h2>
+          <p>{{.Instruction}}</p>
+        </div>
+      </section>
+      <p class="close-note">手机上可以关闭此页</p>
+    </main>
+  </div>
+  <script>
+    async function updateBrand() {
+      const response = await fetch('/api/public/v1/site', { credentials: 'omit', cache: 'no-store' });
+      if (!response.ok) return;
+      const { code, data: site } = await response.json();
+      if (code !== 200 || !site) return;
+
+      if (site.platform_name) {
+        document.querySelector('.brand span').textContent = site.platform_name;
+        document.title = document.querySelector('h1').textContent + ' · ' + site.platform_name;
+      }
+      if (site.icon_url) {
+        const icon = new Image();
+        icon.onload = () => {
+          document.querySelector('.brand img').src = icon.src;
+          document.querySelector('link[rel="icon"]').href = icon.src;
+        };
+        icon.src = site.icon_url;
+      }
+    }
+
+    updateBrand().catch(() => {
+      // The default brand remains available when the public settings cannot load.
+    });
+  </script>
+</body>
+</html>
