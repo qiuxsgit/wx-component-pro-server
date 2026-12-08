@@ -140,6 +140,7 @@ func run() error {
 	} else if ai.Endpoint != "" || ai.Model != "" || ai.Key != "" {
 		logger.Warn("official account AI configuration is incomplete or invalid")
 	}
+	models := oaedit.NewModelRepository(db, ids, box, ai.Endpoint, officialAI, officialAIModel)
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
@@ -161,10 +162,10 @@ func run() error {
 		TokenAudit:       auditRecorder,
 
 		OfficialAIPrompts: prompts,
-		OfficialAIModel:   officialAIModel,
+		OfficialAIModels:  models,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, officialAI, prompts)
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, prompts)
 	if err != nil {
 		return err
 	}

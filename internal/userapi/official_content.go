@@ -71,7 +71,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		return struct {
 			oa.Capabilities
 			AI oa.Capability `json:"ai"`
-		}{caps, a.aiCapability(caps.Draft)}, err
+		}{caps, a.aiCapability(c.Request.Context(), caps.Draft)}, err
 	})
 	a.registerOfficialAI(g)
 	type listContent func(context.Context, string, int, int) (wxopen.OfficialPage, error)

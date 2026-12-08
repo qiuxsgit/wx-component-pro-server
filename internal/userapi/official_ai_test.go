@@ -36,7 +36,7 @@ func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context)
 	scopes := &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true, granted: true}
 	profile := &officialProfileProbe{profile: authorizer.Profile{AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized, FuncIDs: []int{11}}}
 	New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: model, OfficialAIPrompts: source, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: func(context.Context) (oaedit.Model, error) { return model, nil }, OfficialAIPrompts: source, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
 	return f.router, f.loginSMS(t), scopes, profile, f.logs
 }
 

@@ -199,3 +199,25 @@ INSERT INTO oa_prompt_version (id, prompt_id, version, content) VALUES
     (-6, -6, 1, '为正文选择恰当的小标题、引用和列表。'),
     (-7, -7, 1, '检查错字、表达、一致性和需核验的事实。')
 ON DUPLICATE KEY UPDATE content = oa_prompt_version.content;
+
+-- 公众号 AI 模型连接、成本与当前选择。
+CREATE TABLE IF NOT EXISTS oa_model (
+    id BIGINT NOT NULL,
+    name VARCHAR(40) NOT NULL,
+    endpoint VARCHAR(1024) NOT NULL,
+    model VARCHAR(128) NOT NULL,
+    input_cost DECIMAL(18,8) NOT NULL,
+    output_cost DECIMAL(18,8) NOT NULL,
+    markup DECIMAL(18,8) NOT NULL,
+    key_enc TEXT NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oa_model_selection (
+    id BIGINT NOT NULL,
+    model_id BIGINT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO oa_model_selection (id, model_id)
+SELECT -1, NULL WHERE NOT EXISTS (SELECT 1 FROM oa_model_selection WHERE id = -1);

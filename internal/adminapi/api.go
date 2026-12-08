@@ -69,7 +69,7 @@ type Deps struct {
 	Registry         Registry
 
 	OfficialAIPrompts *oaedit.PromptRepository
-	OfficialAIModel   string
+	OfficialAIModels  *oaedit.ModelRepository
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
 	// 两者刻意分开：前缀与 TTL 都不同，混用会让 setup 的 15 分钟窗口变成 7 天。
@@ -160,6 +160,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerAdminUsers(auth)
 	a.registerTenantOperations(auth)
 	a.registerOfficialAIPrompts(auth)
+	a.registerOfficialAIModels(auth)
 	a.registerAuthorizers(auth)
 	a.registerPlatform(auth)
 	a.registerPlatformOps(auth)

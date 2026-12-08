@@ -16,8 +16,15 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) aiCapability(draft officialcontent.Capability) officialcontent.Capability {
+func (a *API) aiCapability(ctx context.Context, draft officialcontent.Capability) officialcontent.Capability {
 	if a.deps.OfficialAI == nil || a.deps.OfficialAIPrompts == nil {
+		return officialcontent.Capability{Reason: "not_configured"}
+	}
+	if !draft.Available {
+		return draft
+	}
+	model, err := a.deps.OfficialAI(ctx)
+	if err != nil || model == nil {
 		return officialcontent.Capability{Reason: "not_configured"}
 	}
 	return draft
@@ -51,12 +58,21 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 			return
 		}
+		model, err := a.deps.OfficialAI(c.Request.Context())
+		if err != nil {
+			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 模型暂不可用", err)
+			return
+		}
+		if model == nil {
+			httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
+			return
+		}
 		prompts, err := a.deps.OfficialAIPrompts(c.Request.Context())
 		if err != nil {
 			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用", err)
 			return
 		}
-		streamOfficialAI(c, oaedit.NewAgentWithPrompts(a.deps.OfficialAI, prompts), request, prompts.Versions, 15*time.Second)
+		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, prompts), request, prompts.Versions, 15*time.Second)
 	})
 }
 

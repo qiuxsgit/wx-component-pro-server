@@ -72,7 +72,7 @@ type Deps struct {
 	Sessions         *usersession.Store
 	Logger           *slog.Logger
 
-	OfficialAI        oaedit.Model
+	OfficialAI        func(context.Context) (oaedit.Model, error)
 	OfficialAIPrompts func(context.Context) (oaedit.PromptSnapshot, error)
 }
 

@@ -8,22 +8,13 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 )
 
 func (a *API) registerOfficialAIPrompts(g *gin.RouterGroup) {
-	prompts := g.Group("/platform/ai-agent/prompts", func(c *gin.Context) {
-		switch adminsession.Role(c) {
-		case adminuser.RoleOwner, adminuser.RoleAdmin:
-			c.Next()
-		default:
-			httpx.ErrorS(c, httpx.SubForbidden, "无权管理公众号 Agent")
-			c.Abort()
-		}
-	})
+	prompts := g.Group("/platform/ai-agent/prompts", requireAIOperator)
 	prompts.GET("", a.listOfficialAIPrompts)
 	prompts.GET("/:id/versions", a.listOfficialAIPromptVersions)
 	a.write(prompts, http.MethodPost, "/rules", oplog.ActionOfficialAIPromptUpdate, a.createOfficialAIRule)
@@ -37,7 +28,12 @@ func (a *API) listOfficialAIPrompts(c *gin.Context) {
 		officialAIPromptError(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"items": items, "model": a.d.OfficialAIModel})
+	model, err := a.d.OfficialAIModels.CurrentName(c.Request.Context())
+	if err != nil {
+		officialAIPromptError(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"items": items, "model": model})
 }
 
 func (a *API) listOfficialAIPromptVersions(c *gin.Context) {
