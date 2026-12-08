@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS template_import (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 公众号编辑 Agent 提示词与历史版本。
-CREATE TABLE oa_prompt (
+CREATE TABLE IF NOT EXISTS oa_prompt (
     id BIGINT NOT NULL,
     kind VARCHAR(12) NOT NULL,
     stage VARCHAR(12) NOT NULL DEFAULT '',
@@ -169,7 +169,7 @@ CREATE TABLE oa_prompt (
     PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE oa_prompt_version (
+CREATE TABLE IF NOT EXISTS oa_prompt_version (
     id BIGINT NOT NULL,
     prompt_id BIGINT NOT NULL,
     version INT NOT NULL,
@@ -187,7 +187,8 @@ INSERT INTO oa_prompt (id, kind, stage, name, current_version_id) VALUES
     (-4, 'skill', 'write', '写文案', -4),
     (-5, 'skill', 'continue', '续写', -5),
     (-6, 'skill', 'format', '排版', -6),
-    (-7, 'skill', 'review', '审稿', -7);
+    (-7, 'skill', 'review', '审稿', -7)
+ON DUPLICATE KEY UPDATE current_version_id = oa_prompt.current_version_id;
 
 INSERT INTO oa_prompt_version (id, prompt_id, version, content) VALUES
     (-1, -1, 1, '你是微信公众号编辑。'),
@@ -196,4 +197,5 @@ INSERT INTO oa_prompt_version (id, prompt_id, version, content) VALUES
     (-4, -4, 1, '围绕用户指定的方向组织信息并写正文。'),
     (-5, -5, 1, '衔接已有正文，不复述上文。有 context_heading 时围绕它展开；只有 title 时写正文首段。'),
     (-6, -6, 1, '为正文选择恰当的小标题、引用和列表。'),
-    (-7, -7, 1, '检查错字、表达、一致性和需核验的事实。');
+    (-7, -7, 1, '检查错字、表达、一致性和需核验的事实。')
+ON DUPLICATE KEY UPDATE content = oa_prompt_version.content;
