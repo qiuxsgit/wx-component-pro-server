@@ -23,6 +23,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -150,7 +151,13 @@ func run() error {
 		TokenAudit:       auditRecorder,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies)
+	var officialAI *oaedit.Agent
+	if ai := cfg.OfficialAI; ai.Enabled() {
+		officialAI = oaedit.NewAgent(oaedit.NewClient(ai.Endpoint, ai.Key, ai.Model, nil))
+	} else if ai.Endpoint != "" || ai.Model != "" || ai.Key != "" {
+		logger.Warn("official account AI configuration is incomplete or invalid")
+	}
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, officialAI)
 	if err != nil {
 		return err
 	}

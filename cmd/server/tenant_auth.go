@@ -13,6 +13,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -22,7 +23,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, officialAI *oaedit.Agent) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -31,6 +32,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	return userapi.New(userapi.Deps{
 		TemplatePolicies: templatePolicies,
 		OfficialContent:  registry.OfficialContent(),
+		OfficialAI:       officialAI,
 		Ownership:        profiles,
 		Claims:           profiles,
 		AuthFlow:         registry,

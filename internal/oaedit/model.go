@@ -1,0 +1,126 @@
+// Package oaedit runs draft editing operations without access to WeChat credentials.
+package oaedit
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	stageTimeout = 90 * time.Second
+	TotalTimeout = 3 * stageTimeout
+	maxInput     = 32768
+	maxOutput    = 16384
+)
+
+type Model interface {
+	Stream(context.Context, string, string, func(string) error) error
+}
+
+type Block struct {
+	ID   int    `json:"id"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+type Request struct {
+	Operation      string  `json:"operation"`
+	Title          string  `json:"title,omitempty"`
+	Direction      string  `json:"direction,omitempty"`
+	Instruction    string  `json:"instruction,omitempty"`
+	Blocks         []Block `json:"blocks,omitempty"`
+	Selection      string  `json:"selection,omitempty"`
+	ContextHeading string  `json:"context_heading,omitempty"`
+}
+
+type Change struct {
+	Block int    `json:"block"`
+	Style string `json:"style,omitempty"`
+	Level int    `json:"level,omitempty"`
+	Bold  bool   `json:"bold,omitempty"`
+}
+
+type Issue struct {
+	Block       *int   `json:"block,omitempty"`
+	Field       string `json:"field"`
+	Kind        string `json:"kind"`
+	Quote       string `json:"quote"`
+	Reason      string `json:"reason"`
+	Replacement string `json:"replacement,omitempty"`
+}
+
+type Event struct {
+	Type    string    `json:"type"`
+	Stage   string    `json:"stage,omitempty"`
+	Text    string    `json:"text,omitempty"`
+	Changes *[]Change `json:"changes,omitempty"`
+	Issues  *[]Issue  `json:"issues,omitempty"`
+	Code    string    `json:"code,omitempty"`
+	Message string    `json:"message,omitempty"`
+}
+
+type StageError struct {
+	Stage string
+	Code  string
+}
+
+func (e *StageError) Error() string {
+	switch e.Code {
+	case "timeout":
+		return "AI 请求超时，请重试。"
+	case "invalid_output":
+		return "AI 返回的内容格式无效，请重试。"
+	case "empty":
+		return "未生成内容，请重试。"
+	default:
+		return "AI 暂时无法完成编辑，请重试。"
+	}
+}
+
+func Validate(req Request) error {
+	switch req.Operation {
+	case "write", "continue", "draft":
+		if strings.TrimSpace(req.Instruction) == "" {
+			return errors.New("请填写写作或续写要求")
+		}
+	case "format", "review":
+		if len(req.Blocks) == 0 && (req.Operation == "format" || strings.TrimSpace(req.Title) == "") {
+			return errors.New("请先填写正文")
+		}
+	default:
+		return errors.New("不支持的 AI 编辑操作")
+	}
+	if req.Operation == "draft" && (len(req.Blocks) > 0 || req.Selection != "") {
+		return errors.New("请在空白正文中生成初稿")
+	}
+	if req.Operation == "continue" && strings.TrimSpace(req.Title+req.ContextHeading) == "" && len(req.Blocks) == 0 {
+		return errors.New("请先写标题或正文，再续写")
+	}
+	n := 0
+	for _, value := range []string{req.Title, req.Direction, req.Instruction, req.Selection, req.ContextHeading} {
+		n += utf8.RuneCountInString(value)
+	}
+	last := -1
+	for _, block := range req.Blocks {
+		if block.ID <= last || !validBlockKind(block.Kind) {
+			return errors.New("正文分段无效")
+		}
+		last = block.ID
+		n += utf8.RuneCountInString(block.Text)
+	}
+	if n > maxInput || len(req.Blocks) > maxInput {
+		return errors.New("提交的内容过长，请缩小范围后重试")
+	}
+	return nil
+}
+
+func validBlockKind(kind string) bool {
+	switch kind {
+	case "paragraph", "heading", "blockquote", "bulletList", "orderedList", "codeBlock", "other":
+		return true
+	}
+	return false
+}

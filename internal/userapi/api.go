@@ -17,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -51,6 +52,7 @@ type SMSCodes interface {
 
 type Deps struct {
 	OfficialContent  *officialcontent.Service
+	OfficialAI       *oaedit.Agent
 	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore

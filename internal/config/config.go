@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,15 +18,27 @@ import (
 // [重要] 服务商四件套不在这里 —— 它们由 setup 向导写进 system_config 表并加密存储，
 // 运行时由 internal/bootstrap 解密后装配。这里只保留解密它们所需的主密钥。
 type Config struct {
-	Port     string
-	DB       DBConfig
-	Log      LogConfig
-	Cache    CacheConfig
-	IDGen    IDGenConfig
-	Security SecurityConfig
-	Dispatch DispatchConfig
-	Audit    AuditConfig
-	Ops      OpsConfig
+	Port       string
+	DB         DBConfig
+	Log        LogConfig
+	Cache      CacheConfig
+	IDGen      IDGenConfig
+	Security   SecurityConfig
+	Dispatch   DispatchConfig
+	Audit      AuditConfig
+	Ops        OpsConfig
+	OfficialAI OfficialAIConfig
+}
+
+type OfficialAIConfig struct {
+	Endpoint string
+	Model    string
+	Key      string
+}
+
+func (c OfficialAIConfig) Enabled() bool {
+	u, err := url.Parse(c.Endpoint)
+	return c.Model != "" && c.Key != "" && err == nil && u.Host != "" && u.User == nil && (u.Scheme == "https" || u.Scheme == "http")
 }
 
 // DBConfig 是 MySQL 连接参数。
@@ -225,6 +239,11 @@ func Load() (*Config, error) {
 		},
 		Ops: OpsConfig{
 			Token: env("OPS_TOKEN", ""),
+		},
+		OfficialAI: OfficialAIConfig{
+			Endpoint: strings.TrimSpace(env("OFFICIAL_AI_ENDPOINT", "")),
+			Model:    strings.TrimSpace(env("OFFICIAL_AI_MODEL", "")),
+			Key:      strings.TrimSpace(env("OFFICIAL_AI_API_KEY", "")),
 		},
 	}
 

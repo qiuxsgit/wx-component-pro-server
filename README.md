@@ -140,6 +140,8 @@ wx-component-pro-server/
 
 ## 配置速查
 
+公众号 AI 编辑需要服务端配置 `OFFICIAL_AI_ENDPOINT`（支持流式响应的 OpenAI 兼容 Chat Completions 完整 URL）、`OFFICIAL_AI_MODEL` 与 `OFFICIAL_AI_API_KEY`。三项齐备后向具备公众号编辑权限的成员开放。模型密钥放在服务端环境变量或本地 `.env`。改动仍由工作台编辑者保存到微信。
+
 全部配置来自环境变量。服务端与 `admin-cli` 启动时会自己找 `.env`：先看 `ENV_FILE`，再看可执行文件上一级目录，最后看当前目录。已经存在的环境变量优先。
 
 | 变量 | 说明 |

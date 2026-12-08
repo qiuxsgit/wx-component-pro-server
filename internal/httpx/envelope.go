@@ -30,7 +30,7 @@ type envelopeResult struct {
 	subCode int
 }
 
-// Result 返回本请求已写出的标准信封码。
+// Result 返回本请求已记录的业务结果码。
 func Result(c *gin.Context) (code, subCode int, ok bool) {
 	v, exists := c.Get(resultKey)
 	if !exists {
@@ -38,6 +38,11 @@ func Result(c *gin.Context) (code, subCode int, ok bool) {
 	}
 	result := v.(envelopeResult)
 	return result.code, result.subCode, true
+}
+
+// SetStreamResult 为已经开流的响应记录业务结果，不追加 JSON 信封。
+func SetStreamResult(c *gin.Context, code, subCode int) {
+	c.Set(resultKey, envelopeResult{code: code, subCode: subCode})
 }
 
 // OK 写成功响应：{"code":200,"data":...}

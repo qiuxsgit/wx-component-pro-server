@@ -67,8 +67,13 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		register(method, path, tenantperm.OfficialContentManage, audit, handle)
 	}
 	read("/capabilities", func(c *gin.Context, scope oa.Scope) (any, error) {
-		return svc.Capabilities(c.Request.Context(), scope.AppID)
+		caps, err := svc.Capabilities(c.Request.Context(), scope.AppID)
+		return struct {
+			oa.Capabilities
+			AI oa.Capability `json:"ai"`
+		}{caps, a.aiCapability(caps.Draft)}, err
 	})
+	a.registerOfficialAI(g)
 	type listContent func(context.Context, string, int, int) (wxopen.OfficialPage, error)
 	list := func(c *gin.Context, scope oa.Scope, fetch listContent) (any, error) {
 		offset, count := contentPagination(c)
