@@ -44,6 +44,9 @@ const (
 	SubReplayUnavailable      = 40915 // 该流水无法重放
 	SubPhoneAlreadyRegistered = 40916 // 手机号已注册
 	SubTenantIdentifierTaken  = 40917 // 工作空间标识已占用
+	SubAIAgentChanged         = 40918 // 启用的 Agent 已变更
+	SubAIConfigInUse          = 40919 // AI 配置仍在使用
+	SubAIConfigUpgraded       = 40920 // AI 配置已升级
 
 	SubTooManyRequests        = 42901 // 请求过于频繁
 	SubSMSTooFrequent         = 42902 // 短信发送过于频繁
@@ -62,5 +65,6 @@ var allSubCodes = []int{
 	SubAlreadyMember, SubInvitationPending, SubAuthorizerOwnedByOther, SubCannotDisableAdminUser,
 	SubTicketNotReady, SubNeedReauth, SubNoTrialVersion, SubAuditInProgress, SubNoAuditing,
 	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered, SubTenantIdentifierTaken,
+	SubAIAgentChanged, SubAIConfigInUse, SubAIConfigUpgraded,
 	SubTooManyRequests, SubSMSTooFrequent, SubSMSDailyQuotaExhausted, SubPasswordLocked,
 }

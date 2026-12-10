@@ -60,6 +60,9 @@ func Execute(ctx context.Context, db *sql.DB, expectedDatabase string, statement
 		case code == 1060 && stmt.Operation == AddColumn, code == 1061 && stmt.Operation == AddIndex:
 			summary.Ignored++
 		default:
+			rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
+			cancel()
 			return summary, fmt.Errorf("SQL 执行失败: operation=%s line=%d mysql_code=%d", stmt.Operation, stmt.StartLine, code)
 		}
 	}

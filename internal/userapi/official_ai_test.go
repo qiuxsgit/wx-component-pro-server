@@ -3,6 +3,7 @@ package userapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,12 +32,21 @@ func (m aiTestModel) Stream(ctx context.Context, system, user string, emit func(
 
 func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context) (oaedit.PromptSnapshot, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
 	t.Helper()
+	return newAIResolverFixture(t, func(ctx context.Context, _ oaedit.AgentRole) (oaedit.AgentRuntime, error) {
+		prompts, err := source(ctx)
+		return oaedit.AgentRuntime{AgentID: 10, ProviderID: 11, UpstreamModel: "test-model", Model: model, Prompts: prompts}, err
+	})
+}
+
+func newAIResolverFixture(t *testing.T, resolve func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
+	t.Helper()
 	f := newFixture(t)
 	f.router = gin.New()
 	scopes := &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true, granted: true}
 	profile := &officialProfileProbe{profile: authorizer.Profile{AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized, FuncIDs: []int{11}}}
 	New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: func(context.Context) (oaedit.Model, error) { return model, nil }, OfficialAIPrompts: source, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: resolve,
+		OfficialAIAvailable: func(context.Context) (bool, error) { return true, nil }, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
 	return f.router, f.loginSMS(t), scopes, profile, f.logs
 }
 
@@ -54,7 +64,6 @@ func TestOfficialAIPromptReload(t *testing.T) {
 	router, cookie, _, _, logs := newAIFixture(t, model, func(context.Context) (oaedit.PromptSnapshot, error) {
 		snapshot, _ := testAIPrompts(t.Context())
 		snapshot.Persona = persona
-		snapshot.Versions = []oaedit.PromptRef{{PromptID: -1, VersionID: 10}}
 		return snapshot, nil
 	})
 	for _, next := range []string{"编辑人设第一版", "编辑人设第二版"} {
@@ -64,13 +73,56 @@ func TestOfficialAIPromptReload(t *testing.T) {
 		if !strings.Contains(w.Body.String(), `"type":"done"`) {
 			t.Fatalf("AI request failed: %s", w.Body)
 		}
-		refs, ok := logs.rows[len(logs.rows)-1].Detail["prompt_versions"].([]oaedit.PromptRef)
-		if !ok || len(refs) != 1 || refs[0].VersionID != 10 {
-			t.Fatal("execution audit does not reference the prompt snapshot")
+		detail := logs.rows[len(logs.rows)-1].Detail
+		if detail["agent_id"] != int64(10) || detail["provider_id"] != int64(11) || detail["model"] != "test-model" {
+			t.Fatal("execution audit does not identify the Agent and model")
 		}
 		if !strings.Contains(prompts[len(prompts)-1], next) {
 			t.Fatalf("AI request did not reload persona %q", next)
 		}
+	}
+}
+
+func TestOfficialAIRoles(t *testing.T) {
+	var selected oaedit.AgentRole
+	var disabled oaedit.AgentRole
+	var calls int
+	router, cookie, _, _, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
+		selected = role
+		if selected == disabled {
+			return oaedit.AgentRuntime{}, oaedit.ErrAgentInactive
+		}
+		model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
+			calls++
+			if role == -2 || role == -4 {
+				return emit("[]")
+			}
+			return emit("正文")
+		})
+		return oaedit.AgentRuntime{Model: model}, nil
+	})
+	request := func(operation string) string {
+		t.Helper()
+		req := aiRequest(t.Context(), "", cookie)
+		req.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"operation":%q,"title":"标题","instruction":"写一段","blocks":[{"id":0,"kind":"paragraph","text":"内容"}]}`, operation)))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Body.String()
+	}
+	for _, item := range []struct {
+		operation string
+		role      oaedit.AgentRole
+	}{{"write", -1}, {"format", -2}, {"continue", -3}, {"review", -4}} {
+		if body := request(item.operation); !strings.Contains(body, `"type":"done"`) || selected != item.role {
+			t.Fatalf("%s: role=%d body=%s", item.operation, selected, body)
+		}
+	}
+	disabled = -2
+	if body := request("format"); !strings.Contains(body, "该角色暂未启用 Agent") || calls != 4 {
+		t.Fatalf("disabled role sent request: calls=%d body=%s", calls, body)
+	}
+	if body := request("write"); !strings.Contains(body, `"type":"done"`) || calls != 5 {
+		t.Fatalf("other role affected: calls=%d body=%s", calls, body)
 	}
 }
 
@@ -80,6 +132,22 @@ func aiRequest(ctx context.Context, base string, cookie *http.Cookie) *http.Requ
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Workspace-Request", "1")
 	return req
+}
+
+func TestOfficialAIDraftUnavailable(t *testing.T) {
+	var calls int
+	model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
+		calls++
+		return emit("正文")
+	})
+	router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+	req := aiRequest(t.Context(), "", cookie)
+	req.Body = io.NopCloser(strings.NewReader(`{"operation":"draft","instruction":"写一段"}`))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if calls != 0 || !strings.Contains(w.Body.String(), "生成初稿暂不可用") {
+		t.Fatalf("calls=%d status=%d body=%s", calls, w.Code, w.Body)
+	}
 }
 
 func TestOfficialAIAccountScope(t *testing.T) {

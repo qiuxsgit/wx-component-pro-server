@@ -18,14 +18,14 @@ import (
 )
 
 func (a *API) aiCapability(ctx context.Context, draft officialcontent.Capability) officialcontent.Capability {
-	if a.deps.OfficialAI == nil || a.deps.OfficialAIPrompts == nil {
+	if a.deps.OfficialAIAvailable == nil {
 		return officialcontent.Capability{Reason: "not_configured"}
 	}
 	if !draft.Available {
 		return draft
 	}
-	model, err := a.deps.OfficialAI(ctx)
-	if err != nil || model == nil {
+	available, err := a.deps.OfficialAIAvailable(ctx)
+	if err != nil || !available {
 		return officialcontent.Capability{Reason: "not_configured"}
 	}
 	return draft
@@ -46,21 +46,34 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusForbidden, "公众号草稿权限不可用")
 			return
 		}
-		if a.deps.OfficialAI == nil || a.deps.OfficialAIPrompts == nil {
-			httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
-			return
-		}
 		var request oaedit.Request
 		if err := bindContent(c, &request); err != nil {
 			contentError(c, err)
+			return
+		}
+		if request.Operation == "draft" {
+			httpx.ErrorL(c, http.StatusBadRequest, "生成初稿暂不可用")
 			return
 		}
 		if err := oaedit.Validate(request); err != nil {
 			httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 			return
 		}
+		role, ok := oaedit.RoleForOperation(request.Operation)
+		if !ok {
+			httpx.ErrorL(c, http.StatusBadRequest, "不支持的 AI 编辑操作")
+			return
+		}
+		if a.deps.OfficialAI == nil {
+			httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
+			return
+		}
 		ctx := c.Request.Context()
-		prompts, err := a.deps.OfficialAIPrompts(ctx)
+		agent, err := a.deps.OfficialAI(ctx, role)
+		if errors.Is(err, oaedit.ErrAgentInactive) {
+			httpx.ErrorL(c, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		if err != nil {
 			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用", err)
 			return
@@ -68,7 +81,7 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		var run *aicredit.Run
 		if a.deps.OfficialAICredits != nil {
 			run, err = a.deps.OfficialAICredits.Prepare(ctx, aicredit.RunRequest{
-				AgentRole:   oaedit.OfficialEditor,
+				Selected:    &agent.Selected,
 				WorkspaceID: tenantID(c), ActorID: currentUser(c).ID, AppID: c.Param("appid"),
 				Key: c.GetHeader("X-AI-Run-ID"), Request: request,
 			})
@@ -77,21 +90,11 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 				return
 			}
 		}
-		var model oaedit.Model
+		model := agent.Model
 		if run != nil {
 			model = run
-		} else {
-			model, err = a.deps.OfficialAI(ctx)
-			if err != nil {
-				httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 模型暂不可用", err)
-				return
-			}
-			if model == nil {
-				httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
-				return
-			}
 		}
-		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, prompts), request, prompts.Versions, 15*time.Second, run)
+		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, agent.Prompts), request, &agent, 15*time.Second, run)
 	})
 }
 
@@ -110,7 +113,7 @@ func officialAIChargeError(c *gin.Context, err error) {
 	}
 }
 
-func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, versions []oaedit.PromptRef, heartbeat time.Duration, run *aicredit.Run) {
+func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, config *oaedit.AgentRuntime, heartbeat time.Duration, run *aicredit.Run) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), oaedit.TotalTimeout)
 	defer cancel()
@@ -144,9 +147,6 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, v
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	stage := req.Operation
-	if stage == "draft" {
-		stage = "write"
-	}
 	var err error
 loop:
 	for {
@@ -176,7 +176,12 @@ loop:
 	httpx.SetStreamResult(c, status, status*100)
 	detail := map[string]any{
 		"operation": req.Operation, "stage": stage, "status": outcome,
-		"duration_ms": time.Since(started).Milliseconds(), "prompt_versions": versions,
+		"duration_ms": time.Since(started).Milliseconds(),
+	}
+	if config != nil {
+		detail["agent_id"] = config.AgentID
+		detail["provider_id"] = config.ProviderID
+		detail["model"] = config.UpstreamModel
 	}
 	if run != nil {
 		detail["credit_run_id"] = run.ID()

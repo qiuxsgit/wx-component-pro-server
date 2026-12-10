@@ -318,3 +318,79 @@ UPDATE oa_model m JOIN oa_credit_config c ON c.id=-1 AND m.id=c.model_id
 SET m.billing_input_limit=c.input_limit, m.billing_output_limit=c.output_limit, m.billing_output_field=c.output_field
 WHERE m.billing_input_limit IS NULL AND c.input_limit>0 AND c.output_limit>0
     AND c.output_field IN ('max_tokens', 'max_completion_tokens');
+
+-- Role-based AI agents. All DDL precedes the atomic data migration.
+CREATE TABLE IF NOT EXISTS oa_ai_provider (
+    id BIGINT NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    base_url VARCHAR(1024) NOT NULL,
+    protocol VARCHAR(24) NOT NULL,
+    key_enc TEXT NOT NULL,
+    legacy_endpoint VARCHAR(1024) NOT NULL DEFAULT '',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_ai_provider_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oa_ai_role (
+    id BIGINT NOT NULL,
+    active_agent_id BIGINT NULL,
+    legacy_seed_done TINYINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oa_ai_agent (
+    id BIGINT NOT NULL,
+    role_id BIGINT NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    provider_id BIGINT NOT NULL,
+    model VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    model_name VARCHAR(160) NOT NULL,
+    persona_id BIGINT NOT NULL,
+    work_id BIGINT NOT NULL,
+    rule_ids JSON NOT NULL,
+    skill_ids JSON NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_oa_ai_agent_role (role_id),
+    KEY idx_oa_ai_agent_provider (provider_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE oa_model ADD COLUMN provider_id BIGINT NULL;
+ALTER TABLE oa_model MODIFY COLUMN model VARCHAR(128) COLLATE utf8mb4_bin NOT NULL;
+ALTER TABLE oa_model MODIFY COLUMN endpoint VARCHAR(1024) NULL;
+ALTER TABLE oa_model MODIFY COLUMN key_enc TEXT NULL;
+ALTER TABLE oa_model ADD UNIQUE INDEX uk_oa_model_provider_model (provider_id, model);
+ALTER TABLE oa_prompt ADD COLUMN content TEXT NULL;
+
+START TRANSACTION;
+SET @wxcp_seed_ai_roles = NOT EXISTS (SELECT 1 FROM oa_ai_role WHERE id=-1);
+
+UPDATE oa_prompt p JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id
+SET p.content=v.content WHERE @wxcp_seed_ai_roles AND p.content IS NULL;
+
+INSERT INTO oa_ai_provider (id,name,base_url,protocol,key_enc,legacy_endpoint)
+SELECT -m.id,CONCAT(m.name,' #',m.id),
+    REGEXP_REPLACE(m.endpoint,'/chat/completions/?$','',1,0,'c'),
+    'openai-compatible',m.key_enc,m.endpoint
+FROM oa_model m WHERE @wxcp_seed_ai_roles AND m.endpoint<>'' AND m.key_enc<>'';
+
+UPDATE oa_model m JOIN oa_ai_provider p ON p.id=-m.id
+SET m.provider_id=p.id WHERE @wxcp_seed_ai_roles AND m.provider_id IS NULL;
+
+INSERT INTO oa_ai_agent (id,role_id,name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids)
+SELECT r.id-10,r.id,r.name,m.provider_id,m.model,m.model,-1,-2,
+    COALESCE((SELECT JSON_ARRAYAGG(p.id) FROM oa_prompt p WHERE p.kind='rule' AND p.content IS NOT NULL),JSON_ARRAY()),
+    JSON_ARRAY(r.skill)
+FROM (
+    SELECT -1 AS id,'默认公众号编辑' AS name,-4 AS skill UNION ALL
+    SELECT -2,'默认排版',-6 UNION ALL
+    SELECT -3,'默认续写',-5 UNION ALL
+    SELECT -4,'默认审稿',-7
+) r CROSS JOIN oa_model_selection s JOIN oa_model m ON m.id=s.model_id
+WHERE @wxcp_seed_ai_roles AND s.id=-1 AND m.provider_id IS NOT NULL;
+
+INSERT INTO oa_ai_role (id,active_agent_id,legacy_seed_done)
+SELECT r.id,a.id,a.id IS NOT NULL
+FROM (SELECT -1 AS id UNION ALL SELECT -2 UNION ALL SELECT -3 UNION ALL SELECT -4) r
+LEFT JOIN oa_ai_agent a ON a.id=r.id-10 WHERE @wxcp_seed_ai_roles;
+
+COMMIT;

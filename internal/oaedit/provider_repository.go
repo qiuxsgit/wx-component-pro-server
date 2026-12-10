@@ -1,0 +1,294 @@
+package oaedit
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+)
+
+const openAIProtocol = "openai-compatible"
+const chatPath = "/chat/completions"
+
+var (
+	ErrProviderNotFound = errors.New("提供商不存在")
+	ErrProviderInput    = errors.New("请填写提供商名称、API 基础地址和有效协议")
+	ErrProviderName     = errors.New("此提供商名称已被使用")
+	ErrProviderCatalog  = errors.New("获取模型列表失败，请检查提供商配置后重试")
+	ErrProviderLegacy   = errors.New("此提供商使用旧接口路径，请保存标准 API 基础地址后获取模型列表")
+)
+
+type ProviderInput struct {
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	Protocol string `json:"protocol"`
+	APIKey   string `json:"api_key"`
+}
+
+type Provider struct {
+	ID            int64  `json:"id,string"`
+	Name          string `json:"name"`
+	BaseURL       string `json:"base_url"`
+	Protocol      string `json:"protocol"`
+	KeyConfigured bool   `json:"key_configured"`
+	References    int    `json:"references"`
+}
+
+type providerConnection struct {
+	Provider
+	key            string
+	legacyEndpoint string
+}
+
+type UpstreamModel struct {
+	ID   string `json:"id"`
+	Name string `json:"display_name"`
+}
+
+type sqlRowReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func validUpstreamModel(model string) bool {
+	return model != "" && utf8.RuneCountInString(model) <= 128 && strings.IndexFunc(model, func(c rune) bool {
+		return unicode.IsSpace(c) || unicode.IsControl(c)
+	}) == -1
+}
+
+func readProvider(ctx context.Context, reader sqlRowReader, id int64) (providerConnection, error) {
+	var p providerConnection
+	err := reader.QueryRowContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc,p.legacy_endpoint,p.key_enc<>'',
+		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id) FROM oa_ai_provider p WHERE p.id=?`, id).
+		Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.key, &p.legacyEndpoint, &p.KeyConfigured, &p.References)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrProviderNotFound
+	}
+	return p, err
+}
+
+func (r *ModelRepository) Providers(ctx context.Context) ([]Provider, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc<>'',
+		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id) FROM oa_ai_provider p ORDER BY p.name,p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // Read-only cursor.
+	list := []Provider{}
+	for rows.Next() {
+		var p Provider
+		if err := rows.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.KeyConfigured, &p.References); err != nil {
+			return nil, err
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+func (r *ModelRepository) SaveProvider(ctx context.Context, id int64, in ProviderInput) (Provider, error) {
+	p := Provider{ID: id, Name: strings.TrimSpace(in.Name), BaseURL: strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"), Protocol: in.Protocol}
+	if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || p.Protocol != openAIProtocol || p.BaseURL == "" || len(p.BaseURL) > 1024 {
+		return p, ErrProviderInput
+	}
+	old, err := readProvider(ctx, r.db, id)
+	if id != 0 && err != nil {
+		return p, err
+	}
+	if id == 0 || p.BaseURL != strings.TrimRight(old.BaseURL, "/") {
+		base, _, err := parseModelEndpoint(p.BaseURL, r.trustedEndpoint)
+		if err != nil {
+			return p, err
+		}
+		if strings.HasSuffix(base.Path, chatPath) {
+			return p, ErrProviderInput
+		}
+		if err := validateModelEndpoint(ctx, p.BaseURL, r.trustedEndpoint); err != nil {
+			return p, err
+		}
+	}
+	var ciphertext string
+	if key := strings.TrimSpace(in.APIKey); key != "" {
+		ciphertext, err = r.sealKey(key)
+		if err != nil {
+			return p, err
+		}
+	}
+	err = r.aiWrite(ctx, func(tx *sql.Tx) error {
+		if id == 0 {
+			if ciphertext == "" {
+				return ErrModelKeyRequired
+			}
+			return r.ids.Insert(ctx, "oa_ai_provider", func(id int64) error {
+				p.ID = id
+				_, err := tx.ExecContext(ctx, `INSERT INTO oa_ai_provider (id,name,base_url,protocol,key_enc) VALUES (?,?,?,?,?)`,
+					p.ID, p.Name, p.BaseURL, p.Protocol, ciphertext)
+				return err
+			})
+		}
+		current, err := readProvider(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if strings.TrimRight(old.BaseURL, "/") != strings.TrimRight(current.BaseURL, "/") {
+			return ErrAgentChanged
+		}
+		legacy := current.legacyEndpoint
+		if strings.TrimRight(current.BaseURL, "/") != p.BaseURL {
+			if ciphertext == "" {
+				return ErrModelKeyRequired
+			}
+			legacy = ""
+		}
+		if ciphertext == "" {
+			ciphertext = current.key
+		}
+		p.References = current.References
+		_, err = tx.ExecContext(ctx, `UPDATE oa_ai_provider SET name=?,base_url=?,protocol=?,key_enc=?,legacy_endpoint=? WHERE id=?`,
+			p.Name, p.BaseURL, p.Protocol, ciphertext, legacy, p.ID)
+		return err
+	})
+	if database.IsDuplicateKey(err, "uk_oa_ai_provider_name") {
+		err = ErrProviderName
+	}
+	p.KeyConfigured = ciphertext != ""
+	return p, err
+}
+
+func (r *ModelRepository) DeleteProvider(ctx context.Context, id int64) error {
+	return r.aiWrite(ctx, func(tx *sql.Tx) error {
+		p, err := readProvider(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var billing bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM oa_model WHERE provider_id=?)`, id).Scan(&billing); err != nil {
+			return err
+		}
+		if p.References > 0 || billing {
+			return ErrAIReferenced
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM oa_ai_provider WHERE id=?`, id)
+		return err
+	})
+}
+
+func (r *ModelRepository) ProviderModels(ctx context.Context, id int64) ([]UpstreamModel, error) {
+	p, err := readProvider(ctx, r.db, id)
+	if err != nil {
+		return nil, err
+	}
+	return r.providerModels(ctx, p)
+}
+
+func (r *ModelRepository) providerModel(p providerConnection, model string) (*Client, error) {
+	endpoint := strings.TrimRight(p.BaseURL, "/") + chatPath
+	if p.legacyEndpoint != "" {
+		endpoint = p.legacyEndpoint
+	}
+	client, err := r.providerClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	key, err := r.box.Open(p.key)
+	if err != nil {
+		return nil, err
+	}
+	return NewClient(endpoint, key, model, client), nil
+}
+
+func (r *ModelRepository) providerClient(endpoint string) (*http.Client, error) {
+	_, trusted, err := parseModelEndpoint(endpoint, r.trustedEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	if trusted {
+		return http.DefaultClient, nil
+	}
+	return r.publicClient, nil
+}
+
+func (r *ModelRepository) providerModels(ctx context.Context, p providerConnection) ([]UpstreamModel, error) {
+	if p.legacyEndpoint != "" && !strings.HasSuffix(strings.TrimRight(p.legacyEndpoint, "/"), chatPath) {
+		return nil, ErrProviderLegacy
+	}
+	endpoint, err := url.JoinPath(p.BaseURL, "models")
+	if err != nil {
+		return nil, ErrProviderCatalog
+	}
+	transport, err := r.providerClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	key, err := r.box.Open(p.key)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, ErrProviderCatalog
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	client := *transport
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, ErrProviderCatalog
+	}
+	defer res.Body.Close() //nolint:errcheck // Read-only response.
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, ErrProviderCatalog
+	}
+	return decodeProviderModels(res.Body)
+}
+
+func decodeProviderModels(reader io.Reader) ([]UpstreamModel, error) {
+	const maxResponse = 2 << 20
+	body, err := io.ReadAll(io.LimitReader(reader, maxResponse+1))
+	var catalog struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			DisplayName string `json:"display_name"`
+		} `json:"data"`
+	}
+	if err != nil || len(body) > maxResponse || json.Unmarshal(body, &catalog) != nil || catalog.Data == nil {
+		return nil, ErrProviderCatalog
+	}
+	items := make([]UpstreamModel, 0, len(catalog.Data))
+	seen := make(map[string]bool, len(catalog.Data))
+	for _, item := range catalog.Data {
+		if !validUpstreamModel(item.ID) || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		name := strings.TrimSpace(item.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(item.Name)
+		}
+		if name == "" {
+			name = item.ID
+		}
+		items = append(items, UpstreamModel{ID: item.ID, Name: limitRunes(name, 160)})
+	}
+	return items, nil
+}
+
+func limitRunes(value string, limit int) string {
+	for index := range value {
+		if limit == 0 {
+			return value[:index]
+		}
+		limit--
+	}
+	return value
+}

@@ -79,13 +79,18 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 	credits := NewRepository(db, ids)
 	service := NewService(credits, models)
-	in := RunRequest{AgentRole: role, WorkspaceID: workspace, ActorID: 2, AppID: "wx-test", Key: "ed36ce49-b9ce-4152-9010-424a897e92c9",
+	in := RunRequest{WorkspaceID: workspace, ActorID: 2, AppID: "wx-test", Key: "ed36ce49-b9ce-4152-9010-424a897e92c9",
 		Request: oaedit.Request{Operation: "continue", Title: "标题", Instruction: "补一段"}}
 	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=0 WHERE id=?", item.ID)
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrUnavailable) || calls.Load() != 0 {
 		t.Fatalf("a model without billing limits must not call upstream: %v, %d", err, calls.Load())
 	}
 	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=8000 WHERE id=?", item.ID)
+	selected, err := models.SelectionForAgent(ctx, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Selected = &selected
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrInsufficient) || calls.Load() != 0 {
 		t.Fatalf("insufficient must not call upstream: %v, %d", err, calls.Load())
 	}

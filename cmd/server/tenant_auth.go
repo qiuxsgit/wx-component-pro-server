@@ -24,7 +24,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, models *oaedit.ModelRepository, prompts *oaedit.PromptRepository, credits *aicredit.Repository) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, models *oaedit.ModelRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -56,9 +56,9 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 		Sessions:      usersession.NewStore(mc),
 		Logger:        logger,
 
-		OfficialAI:        models.Current,
-		OfficialAIPrompts: prompts.Snapshot,
-		OfficialAICredits: aicredit.NewService(credits, models),
-		WorkspaceCredits:  credits,
+		OfficialAI:          agents.Resolve,
+		OfficialAIAvailable: agents.Available,
+		OfficialAICredits:   aicredit.NewService(credits, models),
+		WorkspaceCredits:    credits,
 	}), nil
 }

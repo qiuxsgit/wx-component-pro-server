@@ -15,9 +15,35 @@ import (
 func (a *API) registerOfficialAIPrices(g *gin.RouterGroup) {
 	prices := g.Group("/platform/ai-model-prices", requireAIOperator)
 	prices.GET("", a.listOfficialAIPrices)
+	prices.GET("/billing", a.listAIModelBilling)
+	a.write(prices, http.MethodPut, "/billing", oplog.ActionOfficialAIPriceUpdate, a.saveAIModelBilling)
 	a.write(prices, http.MethodPost, "", oplog.ActionOfficialAIPriceUpdate, a.saveOfficialAIPrice)
 	a.write(prices, http.MethodPut, "/:id", oplog.ActionOfficialAIPriceUpdate, a.saveOfficialAIPrice)
 	a.write(prices, http.MethodDelete, "/:id", oplog.ActionOfficialAIPriceUpdate, a.deleteOfficialAIPrice)
+}
+
+func (a *API) listAIModelBilling(c *gin.Context) {
+	items, err := a.d.OfficialAIModels.ListModelBilling(c.Request.Context())
+	if err != nil {
+		aiAdminError(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"items": items})
+}
+
+func (a *API) saveAIModelBilling(c *gin.Context) {
+	var input oaedit.ModelBillingInput
+	if c.ShouldBindJSON(&input) != nil {
+		aiAdminError(c, oaedit.ErrModelInput)
+		return
+	}
+	item, err := a.d.OfficialAIModels.SaveModelBilling(c.Request.Context(), input)
+	if err != nil {
+		aiAdminError(c, err)
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"model_id": item.ID, "provider_id": item.ProviderID, "model": item.Model})
+	httpx.OK(c, item)
 }
 
 func (a *API) listOfficialAIPrices(c *gin.Context) {

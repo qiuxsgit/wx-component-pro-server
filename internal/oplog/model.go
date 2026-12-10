@@ -34,6 +34,8 @@ const (
 	ActionOfficialAIPriceUpdate             = "platform.ai-model-price.update"
 	ActionOfficialAICreditUpdate            = "platform.ai-credit.update"
 	ActionOfficialAIPromptUpdate            = "platform.ai-agent.prompt.update"
+	ActionAIAgentUpdate                     = "platform.ai-agent.update"
+	ActionAIProviderUpdate                  = "platform.ai-provider.update"
 	ActionPlatformSettingsUpdate            = "platform.settings.update"
 	ActionPublicSiteUpdate                  = "platform.public_site.update"
 	ActionPlatformAdminCreate               = "platform.admin.create"

@@ -36,54 +36,54 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 	if err := validatePriceInput(item.PriceInput); err != nil {
 		return item, err
 	}
-	var modelID int64
-	if err := r.db.QueryRowContext(ctx, "SELECT id FROM oa_model WHERE id=?", item.ModelID).Scan(&modelID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return item, ErrModelNotFound
-		}
-		return item, err
-	}
 	windows, err := json.Marshal(item.Windows)
 	if err != nil {
 		return item, err
 	}
 	args := []any{item.ModelID, item.EffectiveAt.Unix(), item.InputMissCost, item.InputHitCost, item.OutputCost, windows, item.Enabled, item.Remark}
-	if id == 0 {
-		err = r.ids.Insert(ctx, "oa_model_price", func(id int64) error {
-			item.ID = id
-			_, err := r.db.ExecContext(ctx, `INSERT INTO oa_model_price
-				(model_id,effective_at,input_miss_cost,input_hit_cost,output_cost,windows,enabled,remark,id)
-				VALUES (?,?,?,?,?,?,?,?,?)`, append(args, id)...)
+	err = r.aiWrite(ctx, func(tx *sql.Tx) error {
+		var modelID int64
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM oa_model WHERE id=?", item.ModelID).Scan(&modelID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrModelNotFound
+			}
 			return err
-		})
-		return item, priceWriteError(err)
-	}
-	result, err := r.db.ExecContext(ctx, `UPDATE oa_model_price SET model_id=?,effective_at=?,input_miss_cost=?,
-		input_hit_cost=?,output_cost=?,windows=?,enabled=?,remark=? WHERE id=?`, append(args, id)...)
-	if err != nil {
-		return item, priceWriteError(err)
-	}
-	changed, err := result.RowsAffected()
-	if err == nil && changed == 0 {
-		// MySQL also returns zero for a successful save with identical values.
-		err = r.db.QueryRowContext(ctx, "SELECT id FROM oa_model_price WHERE id=?", id).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = ErrPriceNotFound
 		}
-	}
-	return item, err
+		if id == 0 {
+			return r.ids.Insert(ctx, "oa_model_price", func(id int64) error {
+				item.ID = id
+				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model_price
+					(model_id,effective_at,input_miss_cost,input_hit_cost,output_cost,windows,enabled,remark,id)
+					VALUES (?,?,?,?,?,?,?,?,?)`, append(args, id)...)
+				return err
+			})
+		}
+		var existing int64
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM oa_model_price WHERE id=?", id).Scan(&existing); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPriceNotFound
+			}
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE oa_model_price SET model_id=?,effective_at=?,input_miss_cost=?,
+			input_hit_cost=?,output_cost=?,windows=?,enabled=?,remark=? WHERE id=?`, append(args, id)...)
+		return err
+	})
+	return item, priceWriteError(err)
 }
 
 func (r *ModelRepository) DeletePrice(ctx context.Context, id int64) error {
-	result, err := r.db.ExecContext(ctx, "DELETE FROM oa_model_price WHERE id=?", id)
-	if err != nil {
+	return r.aiWrite(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "DELETE FROM oa_model_price WHERE id=?", id)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err == nil && count == 0 {
+			return ErrPriceNotFound
+		}
 		return err
-	}
-	count, err := result.RowsAffected()
-	if err == nil && count == 0 {
-		return ErrPriceNotFound
-	}
-	return err
+	})
 }
 
 func priceWriteError(err error) error {

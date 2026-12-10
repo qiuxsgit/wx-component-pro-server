@@ -73,10 +73,10 @@ type Deps struct {
 	Sessions         *usersession.Store
 	Logger           *slog.Logger
 
-	OfficialAI        func(context.Context) (oaedit.Model, error)
-	OfficialAIPrompts func(context.Context) (oaedit.PromptSnapshot, error)
-	OfficialAICredits *aicredit.Service
-	WorkspaceCredits  WorkspaceCreditReader
+	OfficialAI          func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)
+	OfficialAIAvailable func(context.Context) (bool, error)
+	OfficialAICredits   *aicredit.Service
+	WorkspaceCredits    WorkspaceCreditReader
 }
 
 type API struct {

@@ -140,7 +140,9 @@ wx-component-pro-server/
 
 ## 配置速查
 
-公众号 AI 编辑需要服务端配置 `OFFICIAL_AI_ENDPOINT`（支持流式响应的 OpenAI 兼容 Chat Completions 完整 URL）、`OFFICIAL_AI_MODEL` 与 `OFFICIAL_AI_API_KEY`。三项齐备后向具备公众号编辑权限的成员开放。模型密钥放在服务端环境变量或本地 `.env`。改动仍由工作台编辑者保存到微信。
+公众号 AI 编辑在管理端「AI 管理」配置提供商和四个预设角色的 Agent。模型来自提供商目录，凭据在服务端加密存储。计费开启时在「AI 模型定价」为相应提供商和模型设置用量上限及有效价格。正文改动由工作台编辑者保存到微信。
+
+升级旧实例时，从执行增量 SQL 前到新服务端和管理端切换完成，暂停修改 AI 配置。先执行发布增量 SQL。有数据库模型绑定的实例会自动迁移。仅用 `OFFICIAL_AI_ENDPOINT`、`OFFICIAL_AI_MODEL` 和 `OFFICIAL_AI_API_KEY` 配置旧实例的，在 SQL 成功后、切换流量前使用同一部署配置运行 `admin-cli import-official-ai`。命令可重跑，已停用或删除的 Agent 不会被重建。内网网关仍需保留 `OFFICIAL_AI_ENDPOINT` 以复用部署信任配置。上游旧接口使用非标准路径时原调用地址继续有效；要读取模型目录，可在提供商配置中改填标准 API 基础地址并重新输入密钥。
 
 全部配置来自环境变量。服务端与 `admin-cli` 启动时会自己找 `.env`：先看 `ENV_FILE`，再看可执行文件上一级目录，最后看当前目录。已经存在的环境变量优先。
 

@@ -69,8 +69,8 @@ type Deps struct {
 	Users            UserStore
 	Registry         Registry
 
-	OfficialAIPrompts *oaedit.PromptRepository
 	OfficialAIModels  *oaedit.ModelRepository
+	AIAgents          *oaedit.AgentRepository
 	OfficialAICredits *aicredit.Repository
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
@@ -164,6 +164,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerOfficialAIPrompts(auth)
 	a.registerOfficialAIModels(auth)
 	a.registerOfficialAIPrices(auth)
+	a.registerAIAgents(auth)
 	if a.d.OfficialAICredits != nil {
 		a.registerOfficialAICredits(auth)
 	}

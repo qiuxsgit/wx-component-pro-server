@@ -48,6 +48,21 @@ ALTER TABLE release_sql_exec_test ADD KEY idx_label (label);`))
 	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil {
 		t.Fatalf("statement after failure was executed: %v", err)
 	}
+	db.SetMaxOpenConns(2) // Use the same available connection after the executor returns it.
+	partial, err := Split([]byte(`START TRANSACTION;
+INSERT INTO release_sql_exec_test (id) VALUES (1);
+UPDATE release_sql_exec_test SET invalid_column=0;
+COMMIT;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Execute(t.Context(), db, name, partial, &output); err == nil {
+		t.Fatal("expected migration transaction error")
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial migration remained visible on a returned connection: count=%d err=%v", count, err)
+	}
+	db.SetMaxOpenConns(0)
 
 	conn, err := db.Conn(t.Context())
 	if err != nil {

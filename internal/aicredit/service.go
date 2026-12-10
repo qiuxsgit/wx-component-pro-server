@@ -33,7 +33,7 @@ func NewService(repo *Repository, models *oaedit.ModelRepository) *Service {
 }
 
 type RunRequest struct {
-	AgentRole   oaedit.AgentRole
+	Selected    *oaedit.SelectedModel
 	WorkspaceID int64
 	ActorID     int64
 	AppID       string
@@ -70,14 +70,8 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	if _, err := s.repo.checkRequest(ctx, in.WorkspaceID, in.ActorID, in.AppID, in.Key, fingerprint); !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	selected, err := s.models.SelectionForAgent(ctx, in.AgentRole)
-	if errors.Is(err, oaedit.ErrModelNotFound) {
-		return nil, ErrUnavailable
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !selected.BillingLimits.Configured() {
+	selected := in.Selected
+	if selected == nil || selected.ID == 0 || selected.Client == nil || !selected.BillingLimits.Configured() {
 		return nil, ErrUnavailable
 	}
 

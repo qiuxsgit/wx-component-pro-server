@@ -16,6 +16,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
@@ -36,6 +37,8 @@ commands:
         逐条执行发布 SQL。--count 只解析并统计语句，数据库无须连接。
   migrate-platform-settings [--rollback | --from-legacy]
         迁移平台额度和运营配置。可将新额度回写旧列，或从旧列刷新新额度。
+  import-official-ai
+        将旧 OFFICIAL_AI_* 配置导入为提供商和四个预设角色的初始 Agent。
   sync-authorizers [--dry-run]
         拉取微信侧全量已授权 appid，与本地库对账，报告"微信有本地无 / 本地有微信无 / 两侧都有"。
         [重要] api_get_authorizer_list 只返回 appid 列表、不返回 refresh_token：
@@ -89,6 +92,23 @@ func run() error {
 	box, err := secretbox.New(cfg.Security.EncryptionKey)
 	if err != nil {
 		return err
+	}
+	if os.Args[1] == "import-official-ai" {
+		if len(os.Args) != 2 || !cfg.OfficialAI.Enabled() {
+			return errors.New("运行 import-official-ai 前请配置 OFFICIAL_AI_ENDPOINT、OFFICIAL_AI_MODEL 和 OFFICIAL_AI_API_KEY")
+		}
+		legacy := cfg.OfficialAI
+		models := oaedit.NewModelRepository(db, ids, box, legacy.Endpoint, nil, "")
+		imported, err := oaedit.NewAgentRepository(models).ImportLegacy(ctx, legacy.Endpoint, legacy.Model, legacy.Key)
+		if err != nil {
+			return err
+		}
+		if imported {
+			fmt.Println("已导入公众号四个 AI 角色")
+		} else {
+			fmt.Println("AI Agent 已配置，跳过导入")
+		}
+		return nil
 	}
 	sysCfgSvc := systemconfig.NewService(systemconfig.NewRepository(db, ids), box)
 	cred, _, err := sysCfgSvc.Load(ctx)
