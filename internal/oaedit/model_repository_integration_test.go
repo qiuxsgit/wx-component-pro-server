@@ -52,7 +52,7 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 	if err != nil || first != legacy {
 		t.Fatalf("legacy fallback: %v", err)
 	}
-	in := ModelSettingsInput{Name: "测试模型甲", Endpoint: upstream.URL + "/chat", Model: "model-a", APIKey: "write-only-a", InputCost: "0.12345678", OutputCost: "2", Markup: "1.5"}
+	in := ModelSettingsInput{Name: "测试模型甲", Endpoint: upstream.URL + "/chat", Model: "model-a", APIKey: "write-only-a", Markup: "1.51234567"}
 	create := func(in ModelSettingsInput) ModelSettings {
 		t.Helper()
 		item, err := repo.Create(t.Context(), in)
@@ -102,7 +102,7 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 		t.Fatalf("model list: %+v %v", list, err)
 	}
 	data, err := json.Marshal(list)
-	if err != nil || strings.Contains(string(data), "write-only") || !strings.Contains(string(data), `"input_cost":"0.12345678"`) {
+	if err != nil || strings.Contains(string(data), "write-only") || !strings.Contains(string(data), `"markup":"1.51234567"`) {
 		t.Fatalf("model list did not preserve precision or mask credentials: %s", data)
 	}
 	var saved string

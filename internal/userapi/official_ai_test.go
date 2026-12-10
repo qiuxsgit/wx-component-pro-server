@@ -168,7 +168,7 @@ func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 	}))
 	router := gin.New()
 	router.POST("/ai", func(c *gin.Context) {
-		streamOfficialAI(c, agent, oaedit.Request{Operation: "write", Instruction: "写一段"}, nil, 5*time.Millisecond)
+		streamOfficialAI(c, agent, oaedit.Request{Operation: "write", Instruction: "写一段"}, nil, 5*time.Millisecond, nil)
 	})
 	server := httptest.NewServer(router)
 	defer server.Close()

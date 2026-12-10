@@ -41,9 +41,8 @@ func (a *API) listOfficialAIModels(c *gin.Context) {
 }
 
 func (a *API) createOfficialAIModel(c *gin.Context) {
-	var in oaedit.ModelSettingsInput
-	if c.ShouldBindJSON(&in) != nil {
-		officialAIModelError(c, oaedit.ErrModelInput)
+	in, ok := bindAIModel(c)
+	if !ok {
 		return
 	}
 	item, err := a.d.OfficialAIModels.Create(c.Request.Context(), in)
@@ -60,9 +59,8 @@ func (a *API) updateOfficialAIModel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var in oaedit.ModelSettingsInput
-	if c.ShouldBindJSON(&in) != nil {
-		officialAIModelError(c, oaedit.ErrModelInput)
+	in, ok := bindAIModel(c)
+	if !ok {
 		return
 	}
 	item, err := a.d.OfficialAIModels.Save(c.Request.Context(), id, in)
@@ -72,6 +70,23 @@ func (a *API) updateOfficialAIModel(c *gin.Context) {
 	}
 	oplog.SetDetail(c, map[string]any{"model_id": item.ID})
 	httpx.OK(c, item)
+}
+
+func bindAIModel(c *gin.Context) (oaedit.ModelSettingsInput, bool) {
+	var input struct {
+		oaedit.ModelSettingsInput
+		InputCost  *string `json:"input_cost"`
+		OutputCost *string `json:"output_cost"`
+	}
+	if c.ShouldBindJSON(&input) != nil {
+		officialAIModelError(c, oaedit.ErrModelInput)
+		return input.ModelSettingsInput, false
+	}
+	if input.InputCost != nil || input.OutputCost != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "模型成本已迁入 AI 模型定价，请刷新管理端页面")
+		return input.ModelSettingsInput, false
+	}
+	return input.ModelSettingsInput, true
 }
 
 func (a *API) activateOfficialAIModel(c *gin.Context) {

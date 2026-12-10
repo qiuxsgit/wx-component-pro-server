@@ -17,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
@@ -141,6 +142,7 @@ func run() error {
 		logger.Warn("official account AI configuration is incomplete or invalid")
 	}
 	models := oaedit.NewModelRepository(db, ids, box, ai.Endpoint, officialAI, officialAIModel)
+	credits := aicredit.NewRepository(db, ids)
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
@@ -163,9 +165,10 @@ func run() error {
 
 		OfficialAIPrompts: prompts,
 		OfficialAIModels:  models,
+		OfficialAICredits: credits,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, prompts)
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, prompts, aicredit.NewService(credits, models))
 	if err != nil {
 		return err
 	}

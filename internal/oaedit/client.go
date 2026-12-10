@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 )
 
 type Client struct {
@@ -25,37 +27,78 @@ func NewClient(endpoint, key, model string, httpClient *http.Client) *Client {
 }
 
 func (c *Client) Stream(ctx context.Context, system, user string, emit func(string) error) error {
+	_, err := c.stream(ctx, system, user, UsageLimits{}, emit)
+	return err
+}
+
+func (c *Client) StreamUsage(ctx context.Context, system, user string, limits UsageLimits, emit func(string) error) (UsageResult, error) {
+	if limits.OutputTokens <= 0 || limits.OutputField != "max_tokens" && limits.OutputField != "max_completion_tokens" {
+		return UsageResult{}, errors.New("invalid AI output limit")
+	}
+	return c.stream(ctx, system, user, limits, emit)
+}
+
+func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, emit func(string) error) (UsageResult, error) {
+	var result UsageResult
+	metered := limits.OutputTokens > 0
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	payload, err := json.Marshal(struct {
-		Model    string    `json:"model"`
-		Messages []message `json:"messages"`
-		Stream   bool      `json:"stream"`
-	}{c.model, []message{{"system", system}, {"user", user}}, true})
+	input := struct {
+		Model               string          `json:"model"`
+		Messages            []message       `json:"messages"`
+		Stream              bool            `json:"stream"`
+		StreamOptions       map[string]bool `json:"stream_options,omitempty"`
+		MaxTokens           int64           `json:"max_tokens,omitempty"`
+		MaxCompletionTokens int64           `json:"max_completion_tokens,omitempty"`
+	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true}
+	if metered {
+		input.StreamOptions = map[string]bool{"include_usage": true}
+		if limits.OutputField == "max_tokens" {
+			input.MaxTokens = limits.OutputTokens
+		} else {
+			input.MaxCompletionTokens = limits.OutputTokens
+		}
+	}
+	payload, err := json.Marshal(input)
 	if err != nil {
-		return err
+		return result, err
+	}
+	var wroteHeaders atomic.Bool
+	if metered {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteHeaders: func() { wroteHeaders.Store(true) },
+		})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return errors.New("invalid AI endpoint")
+		return result, errors.New("invalid AI endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	if limits.ClientRequestID != "" {
+		req.Header.Set("X-Client-Request-Id", limits.ClientRequestID)
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	res, err := c.http.Do(req)
+	result.Started = err == nil || wroteHeaders.Load()
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return result, ctx.Err()
 		}
-		return errors.New("AI provider connection failed")
+		return result, errors.New("AI provider connection failed")
 	}
 	defer res.Body.Close() //nolint:errcheck // Read-only upstream response.
+	result.RequestID = res.Header.Get("X-Request-Id")
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return errors.New("AI provider rejected request")
+		return result, errors.New("AI provider rejected request")
 	}
 
+	var usage *TokenUsage
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 4096), 256<<10)
 	for scanner.Scan() {
@@ -65,25 +108,36 @@ func (c *Client) Stream(ctx context.Context, system, user string, emit func(stri
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return nil
+			result.Usage = usage
+			return result, nil
 		}
 		var event struct {
+			ID      json.RawMessage `json:"id"`
+			Usage   json.RawMessage `json:"usage"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Delta struct{ Content string } `json:"delta"`
 			} `json:"choices"`
 		}
 		if json.Unmarshal([]byte(data), &event) != nil || len(event.Error) != 0 && string(event.Error) != "null" {
-			return errors.New("invalid AI provider event")
+			return result, errors.New("invalid AI provider event")
+		}
+		if metered {
+			if result.RequestID == "" {
+				_ = json.Unmarshal(event.ID, &result.RequestID)
+			}
+			if len(event.Usage) != 0 && string(event.Usage) != "null" {
+				usage = decodeUsage(event.Usage)
+			}
 		}
 		if len(event.Choices) > 0 && event.Choices[0].Delta.Content != "" {
 			if err := emit(event.Choices[0].Delta.Content); err != nil {
-				return err
+				return result, err
 			}
 		}
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return result, ctx.Err()
 	}
-	return errors.New("AI provider stream interrupted")
+	return result, errors.New("AI provider stream interrupted")
 }

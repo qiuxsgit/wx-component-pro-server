@@ -18,6 +18,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -70,6 +71,7 @@ type Deps struct {
 
 	OfficialAIPrompts *oaedit.PromptRepository
 	OfficialAIModels  *oaedit.ModelRepository
+	OfficialAICredits *aicredit.Repository
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
 	// 两者刻意分开：前缀与 TTL 都不同，混用会让 setup 的 15 分钟窗口变成 7 天。
@@ -161,6 +163,10 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerTenantOperations(auth)
 	a.registerOfficialAIPrompts(auth)
 	a.registerOfficialAIModels(auth)
+	a.registerOfficialAIPrices(auth)
+	if a.d.OfficialAICredits != nil {
+		a.registerOfficialAICredits(auth)
+	}
 	a.registerAuthorizers(auth)
 	a.registerPlatform(auth)
 	a.registerPlatformOps(auth)

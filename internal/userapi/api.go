@@ -12,6 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -74,6 +75,7 @@ type Deps struct {
 
 	OfficialAI        func(context.Context) (oaedit.Model, error)
 	OfficialAIPrompts func(context.Context) (oaedit.PromptSnapshot, error)
+	OfficialAICredits *aicredit.Service
 }
 
 type API struct {

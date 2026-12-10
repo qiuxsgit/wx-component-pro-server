@@ -31,6 +31,8 @@ const (
 	ActionPlatformAccountPhoneView          = "platform.account.phone.view"
 	ActionSMSProvidersUpdate                = "platform.sms_providers.update"
 	ActionOfficialAIModelUpdate             = "platform.ai-model.update"
+	ActionOfficialAIPriceUpdate             = "platform.ai-model-price.update"
+	ActionOfficialAICreditUpdate            = "platform.ai-credit.update"
 	ActionOfficialAIPromptUpdate            = "platform.ai-agent.prompt.update"
 	ActionPlatformSettingsUpdate            = "platform.settings.update"
 	ActionPublicSiteUpdate                  = "platform.public_site.update"

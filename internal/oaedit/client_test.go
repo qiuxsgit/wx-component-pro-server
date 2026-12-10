@@ -2,7 +2,10 @@ package oaedit
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,4 +63,64 @@ func TestModelStreamCancelsUpstream(t *testing.T) {
 		t.Fatal("expected cancellation")
 	}
 	<-cancelled
+}
+
+func TestStreamUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		usage    string
+		complete bool
+		want     *TokenUsage
+	}{
+		{"OpenAI cached", `{"prompt_tokens":100,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":75}}`, true, &TokenUsage{InputHit: 75, InputMiss: 25, Output: 8}},
+		{"DeepSeek cached", `{"prompt_tokens":100,"completion_tokens":8,"prompt_cache_hit_tokens":75,"prompt_cache_miss_tokens":25}`, true, &TokenUsage{InputHit: 75, InputMiss: 25, Output: 8}},
+		{"total input", `{"prompt_tokens":100,"completion_tokens":8}`, true, &TokenUsage{InputMiss: 100, Output: 8, CacheUnknown: true}},
+		{"zero", `{"prompt_tokens":0,"completion_tokens":0}`, true, &TokenUsage{}},
+		{"missing output", `{"prompt_tokens":10}`, true, nil},
+		{"no usage", `null`, true, nil},
+		{"inconsistent", `{"prompt_tokens":10,"completion_tokens":8,"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":8}`, true, nil},
+		{"out of bounds", `{"prompt_tokens":10,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":30}}`, true, nil},
+		{"incomplete stream", `{"prompt_tokens":10,"completion_tokens":8}`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var payload struct {
+					MaxCompletion int `json:"max_completion_tokens"`
+					StreamOptions struct {
+						IncludeUsage bool `json:"include_usage"`
+					} `json:"stream_options"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload.MaxCompletion != 1024 || !payload.StreamOptions.IncludeUsage {
+					t.Errorf("unexpected billable request: %+v, %v", payload, err)
+				}
+				w.Header().Set("X-Request-ID", "upstream-id")
+				_, _ = io.WriteString(w, `data: {"choices":[],"usage":`+tc.usage+"}\n\n")
+				if tc.complete {
+					_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				}
+			}))
+			defer upstream.Close()
+			client := NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
+			result, err := client.StreamUsage(t.Context(), "system", "user", UsageLimits{OutputTokens: 1024, OutputField: "max_completion_tokens"}, func(string) error { return nil })
+			if (err == nil) != tc.complete || !result.Started || result.RequestID != "upstream-id" {
+				t.Fatalf("unexpected result: %+v, %v", result, err)
+			}
+			if (result.Usage == nil) != (tc.want == nil) || result.Usage != nil && *result.Usage != *tc.want {
+				t.Fatalf("usage = %+v, want %+v", result.Usage, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamUsageConnectionFailureBeforeSend(t *testing.T) {
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("test connection refused")
+		},
+	}}
+	result, err := NewClient("https://provider.example", "test-key", "test-model", client).
+		StreamUsage(t.Context(), "system", "user", UsageLimits{OutputTokens: 1024, OutputField: "max_tokens"}, func(string) error { return nil })
+	if err == nil || result.Started || result.Usage != nil {
+		t.Fatalf("unsent request: %+v, %v", result, err)
+	}
 }

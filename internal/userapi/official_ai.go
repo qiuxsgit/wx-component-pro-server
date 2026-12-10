@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
@@ -58,32 +59,64 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		model, err := a.deps.OfficialAI(c.Request.Context())
-		if err != nil {
-			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 模型暂不可用", err)
-			return
-		}
-		if model == nil {
-			httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
-			return
-		}
-		prompts, err := a.deps.OfficialAIPrompts(c.Request.Context())
+		ctx := c.Request.Context()
+		prompts, err := a.deps.OfficialAIPrompts(ctx)
 		if err != nil {
 			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用", err)
 			return
 		}
-		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, prompts), request, prompts.Versions, 15*time.Second)
+		var run *aicredit.Run
+		if a.deps.OfficialAICredits != nil {
+			run, err = a.deps.OfficialAICredits.Prepare(ctx, aicredit.RunRequest{
+				WorkspaceID: tenantID(c), ActorID: currentUser(c).ID, AppID: c.Param("appid"),
+				Key: c.GetHeader("X-AI-Run-ID"), Request: request,
+			})
+			if err != nil {
+				officialAIChargeError(c, err)
+				return
+			}
+		}
+		var model oaedit.Model
+		if run != nil {
+			model = run
+		} else {
+			model, err = a.deps.OfficialAI(ctx)
+			if err != nil {
+				httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 模型暂不可用", err)
+				return
+			}
+			if model == nil {
+				httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 编辑暂未配置")
+				return
+			}
+		}
+		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, prompts), request, prompts.Versions, 15*time.Second, run)
 	})
 }
 
-func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, versions []oaedit.PromptRef, heartbeat time.Duration) {
+func officialAIChargeError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, aicredit.ErrInsufficient):
+		httpx.ErrorL(c, http.StatusPaymentRequired, err.Error())
+	case errors.Is(err, aicredit.ErrAlreadyStarted), errors.Is(err, aicredit.ErrDuplicate):
+		httpx.ErrorL(c, http.StatusConflict, err.Error())
+	case errors.Is(err, aicredit.ErrInput):
+		httpx.ErrorL(c, http.StatusBadRequest, "请刷新编辑器后重新发起 AI 操作")
+	case errors.Is(err, aicredit.ErrUnavailable), errors.Is(err, oaedit.ErrPriceUnavailable):
+		httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 计费配置暂不可用")
+	default:
+		httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 额度暂不可用", err)
+	}
+}
+
+func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, versions []oaedit.PromptRef, heartbeat time.Duration, run *aicredit.Run) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), oaedit.TotalTimeout)
 	defer cancel()
 	events := make(chan oaedit.Event)
 	result := make(chan error, 1)
 	go func() {
-		result <- agent.Run(ctx, req, func(event oaedit.Event) error {
+		err := agent.Run(ctx, req, func(event oaedit.Event) error {
 			select {
 			case events <- event:
 				return nil
@@ -91,6 +124,10 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, v
 				return ctx.Err()
 			}
 		})
+		if run != nil {
+			err = errors.Join(err, run.Finish(ctx))
+		}
+		result <- err
 	}()
 
 	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -136,10 +173,14 @@ loop:
 
 	status, outcome := finishOfficialAI(c.Request.Context(), write, err, stage)
 	httpx.SetStreamResult(c, status, status*100)
-	oplog.SetDetail(c, map[string]any{
+	detail := map[string]any{
 		"operation": req.Operation, "stage": stage, "status": outcome,
 		"duration_ms": time.Since(started).Milliseconds(), "prompt_versions": versions,
-	})
+	}
+	if run != nil {
+		detail["credit_run_id"] = run.ID()
+	}
+	oplog.SetDetail(c, detail)
 }
 
 func finishOfficialAI(ctx context.Context, write func(oaedit.Event) error, err error, stage string) (int, string) {

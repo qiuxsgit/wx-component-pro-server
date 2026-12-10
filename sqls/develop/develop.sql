@@ -221,3 +221,89 @@ CREATE TABLE IF NOT EXISTS oa_model_selection (
 
 INSERT INTO oa_model_selection (id, model_id)
 SELECT -1, NULL WHERE NOT EXISTS (SELECT 1 FROM oa_model_selection WHERE id = -1);
+
+-- 公众号 AI 模型定价版本。时段和默认价随版本一次保存。
+ALTER TABLE oa_model
+    ADD COLUMN legacy_prices_migrated TINYINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS oa_model_price (
+    id BIGINT NOT NULL,
+    model_id BIGINT NOT NULL,
+    effective_at BIGINT NOT NULL COMMENT 'Unix 秒',
+    input_miss_cost DECIMAL(18,8) NOT NULL,
+    input_hit_cost DECIMAL(18,8) NOT NULL,
+    output_cost DECIMAL(18,8) NOT NULL,
+    windows JSON NOT NULL,
+    enabled TINYINT NOT NULL,
+    remark VARCHAR(255) NOT NULL DEFAULT '',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_model_price_effective_at (model_id, effective_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 基准版本使用负 ID，不占用 Redis 序列。从旧列迁移一次，保留明确配置的零价。
+START TRANSACTION;
+
+INSERT INTO oa_model_price (id, model_id, effective_at, input_miss_cost, input_hit_cost, output_cost, windows, enabled, remark)
+SELECT -m.id, m.id, 946684800, m.input_cost, m.input_cost, m.output_cost, JSON_ARRAY(), 1, '旧模型价格'
+FROM oa_model m WHERE m.legacy_prices_migrated = 0
+ON DUPLICATE KEY UPDATE id = oa_model_price.id;
+
+UPDATE oa_model m JOIN oa_model_price p ON p.id = -m.id
+SET m.legacy_prices_migrated = 1 WHERE m.legacy_prices_migrated = 0;
+
+COMMIT;
+
+-- 公众号 AI 工作空间点数。
+CREATE TABLE IF NOT EXISTS oa_credit_config (
+    id BIGINT NOT NULL,
+    enabled TINYINT NOT NULL DEFAULT 0,
+    point_value DECIMAL(18,8) NOT NULL,
+    model_id BIGINT NOT NULL DEFAULT 0,
+    input_limit BIGINT NOT NULL DEFAULT 0,
+    output_limit BIGINT NOT NULL DEFAULT 0,
+    output_field VARCHAR(24) NOT NULL DEFAULT '',
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO oa_credit_config (id, enabled, point_value)
+VALUES (-1, 0, 0)
+ON DUPLICATE KEY UPDATE id = oa_credit_config.id;
+
+CREATE TABLE IF NOT EXISTS oa_credit_wallet (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    available BIGINT NOT NULL DEFAULT 0,
+    frozen BIGINT NOT NULL DEFAULT 0,
+    charged BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_credit_wallet_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oa_credit_entry (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    actor_id BIGINT NOT NULL,
+    request_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    kind VARCHAR(8) NOT NULL,
+    operation VARCHAR(16) NOT NULL DEFAULT '',
+    appid VARCHAR(32) NOT NULL DEFAULT '',
+    model_id BIGINT NOT NULL DEFAULT 0,
+    model_name VARCHAR(40) NOT NULL DEFAULT '',
+    markup DECIMAL(18,8) NOT NULL DEFAULT 1,
+    point_value DECIMAL(18,8) NOT NULL DEFAULT 0,
+    state VARCHAR(12) NOT NULL,
+    held BIGINT NOT NULL DEFAULT 0,
+    points BIGINT NOT NULL DEFAULT 0,
+    available_after BIGINT NOT NULL,
+    stages JSON NOT NULL,
+    reason VARCHAR(255) NOT NULL DEFAULT '',
+    reconciled_by BIGINT NOT NULL DEFAULT 0,
+    deadline_at BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_credit_entry_request (tenant_id, request_key),
+    KEY idx_oa_credit_entry_tenant_time (tenant_id, created_at, id),
+    KEY idx_oa_credit_entry_deadline (tenant_id, state, deadline_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
