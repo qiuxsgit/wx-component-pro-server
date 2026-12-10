@@ -24,7 +24,6 @@ var (
 	ErrProviderInput    = errors.New("请填写提供商名称、API 基础地址和有效协议")
 	ErrProviderName     = errors.New("此提供商名称已被使用")
 	ErrProviderCatalog  = errors.New("获取模型列表失败，请检查提供商配置后重试")
-	ErrProviderLegacy   = errors.New("此提供商使用旧接口路径，请保存标准 API 基础地址后获取模型列表")
 )
 
 type ProviderInput struct {
@@ -191,7 +190,15 @@ func (r *ModelRepository) ProviderModels(ctx context.Context, id int64) ([]Upstr
 func (r *ModelRepository) providerModel(p providerConnection, model string) (*Client, error) {
 	endpoint := strings.TrimRight(p.BaseURL, "/") + chatPath
 	if p.legacyEndpoint != "" {
-		endpoint = p.legacyEndpoint
+		legacy, err := url.Parse(p.legacyEndpoint)
+		if err != nil {
+			return nil, ErrModelEndpoint
+		}
+		path := strings.TrimRight(legacy.Path, "/")
+		// A migrated root or /v1 is an API base, not a full chat endpoint.
+		if path != "" && path != "/v1" {
+			endpoint = p.legacyEndpoint
+		}
 	}
 	client, err := r.providerClient(endpoint)
 	if err != nil {
@@ -216,9 +223,6 @@ func (r *ModelRepository) providerClient(endpoint string) (*http.Client, error) 
 }
 
 func (r *ModelRepository) providerModels(ctx context.Context, p providerConnection) ([]UpstreamModel, error) {
-	if p.legacyEndpoint != "" && !strings.HasSuffix(strings.TrimRight(p.legacyEndpoint, "/"), chatPath) {
-		return nil, ErrProviderLegacy
-	}
 	endpoint, err := url.JoinPath(p.BaseURL, "models")
 	if err != nil {
 		return nil, ErrProviderCatalog

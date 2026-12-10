@@ -58,3 +58,52 @@ func TestProviderModels(t *testing.T) {
 		t.Fatal("provider redirect was followed")
 	}
 }
+
+func TestMigratedProviderAPIBase(t *testing.T) {
+	for _, base := range []string{"", "/v1"} {
+		t.Run("base="+base, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer saved-key" {
+					t.Error("request did not reuse the stored provider key")
+				}
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == base+"/models":
+					_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-flash","name":"DeepSeek Flash"}]}`)
+				case r.Method == http.MethodPost && r.URL.Path == base+"/chat/completions":
+					_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			box, err := secretbox.New(strings.Repeat("01", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := box.Seal("saved-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint := upstream.URL + base + "/"
+			repo := NewModelRepository(nil, nil, box, endpoint, nil, "")
+			p := providerConnection{Provider: Provider{BaseURL: endpoint, Protocol: openAIProtocol}, key: key, legacyEndpoint: endpoint}
+			models, err := repo.providerModels(t.Context(), p)
+			if err != nil || len(models) != 1 || models[0] != (UpstreamModel{ID: "deepseek-flash", Name: "DeepSeek Flash"}) {
+				t.Fatalf("migrated provider catalog = %+v, %v", models, err)
+			}
+			client, err := repo.providerModel(p, models[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Stream(t.Context(), "system", "user", func(string) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			p.legacyEndpoint = upstream.URL + "/custom-inference"
+			legacy, err := repo.providerModel(p, models[0].ID)
+			if err != nil || legacy.endpoint != p.legacyEndpoint {
+				t.Fatalf("custom chat endpoint was not preserved: %v", err)
+			}
+		})
+	}
+}
