@@ -18,6 +18,11 @@ var (
 	runKeyPattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
+const settlementWriteTimeout = 5 * time.Second
+
+// A canceled request may still need two writes, one for usage and one for settlement.
+const SettlementRetryDelay = 2 * settlementWriteTimeout
+
 type Service struct {
 	repo   *Repository
 	models *oaedit.ModelRepository
@@ -179,7 +184,7 @@ func (r *Run) Stream(ctx context.Context, system, user string, emit func(string)
 	result, streamErr := r.model.StreamUsage(ctx, system, user, oaedit.UsageLimits{
 		OutputTokens: r.limits.OutputLimit, OutputField: r.limits.OutputField, ClientRequestID: clientID,
 	}, emit)
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settlementWriteTimeout)
 	defer cancel()
 	over := exceedsLimits(result.Usage, r.limits)
 	if err := r.service.repo.SaveUsage(saveCtx, workspaceID, entryID, stageIndex, result, over); err != nil {
@@ -198,7 +203,7 @@ func (r *Run) Stream(ctx context.Context, system, user string, emit func(string)
 }
 
 func (r *Run) Finish(ctx context.Context) error {
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settlementWriteTimeout)
 	defer cancel()
 	return r.service.repo.Finish(saveCtx, r.entry.WorkspaceID, r.entry.ID)
 }

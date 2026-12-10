@@ -76,6 +76,7 @@ type Deps struct {
 	OfficialAI        func(context.Context) (oaedit.Model, error)
 	OfficialAIPrompts func(context.Context) (oaedit.PromptSnapshot, error)
 	OfficialAICredits *aicredit.Service
+	WorkspaceCredits  WorkspaceCreditReader
 }
 
 type API struct {
@@ -115,6 +116,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerScan(g, protected)
 	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
+	a.registerWorkspaceCredits(protected)
 	a.registerAuthorizers(protected)
 	a.registerOfficialContent(protected)
 }

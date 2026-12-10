@@ -24,7 +24,8 @@ func TestRegistrationRejectsUnknownPermission(t *testing.T) {
 
 func TestTenantRoutesRequireLogin(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/invitations", "/tenants/1", "/tenants/bad/members", "/tenants/1/permission-catalog", "/tenants/1/oplog"} {
+	for _, path := range []string{"/invitations", "/tenants/1", "/tenants/bad/members", "/tenants/1/permission-catalog", "/tenants/1/oplog",
+		"/tenants/1/ai-credits/balance", "/tenants/1/ai-credits/ledger"} {
 		res, _ := f.request(t, "GET", path, "", nil)
 		if res.SubCode != 40101 {
 			t.Fatalf("%s: %+v", path, res)

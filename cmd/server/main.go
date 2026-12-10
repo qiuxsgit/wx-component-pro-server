@@ -168,7 +168,7 @@ func run() error {
 		OfficialAICredits: credits,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, prompts, aicredit.NewService(credits, models))
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, prompts, credits)
 	if err != nil {
 		return err
 	}
