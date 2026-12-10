@@ -3,6 +3,7 @@ package oaedit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -49,10 +50,24 @@ func (r *AgentRepository) ImportLegacy(ctx context.Context, endpoint, model, key
 
 func importLegacyAgent(ctx context.Context, tx *sql.Tx, role agentRoleOption, providerID int64, model string) error {
 	id := int64(role.id) - 10
-	if _, err := tx.ExecContext(ctx, `INSERT INTO oa_ai_agent
-		(id,role_id,name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids)
-		VALUES (?,?,?,?,?,?,-1,-2,COALESCE((SELECT JSON_ARRAYAGG(id) FROM oa_prompt WHERE kind='rule' AND content IS NOT NULL),JSON_ARRAY()),JSON_ARRAY(?))`,
-		id, role.id, "默认"+role.label, providerID, model, model, role.skillID); err != nil {
+	seeded, err := hasRoleSeed(ctx, tx, role.seed)
+	if err != nil {
+		return err
+	}
+	if seeded {
+		rules, _ := json.Marshal(role.seed.rules)
+		_, err = tx.ExecContext(ctx, `INSERT INTO oa_ai_agent
+			(id,role_id,name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids)
+			VALUES (?,?,?,?,?,?,?,?,?,JSON_ARRAY(?))`,
+			id, role.id, "默认"+role.label, providerID, model, model, role.seed.persona, role.seed.work, string(rules), role.seed.skill)
+	} else {
+		// Databases seeded before the per-role prompts keep the shared legacy set.
+		_, err = tx.ExecContext(ctx, `INSERT INTO oa_ai_agent
+			(id,role_id,name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids)
+			VALUES (?,?,?,?,?,?,-1,-2,COALESCE((SELECT JSON_ARRAYAGG(id) FROM oa_prompt WHERE kind='rule' AND content IS NOT NULL),JSON_ARRAY()),JSON_ARRAY(?))`,
+			id, role.id, "默认"+role.label, providerID, model, model, role.skillID)
+	}
+	if err != nil {
 		return err
 	}
 	item, err := scanAgent(tx.QueryRowContext(ctx, agentSelect+` WHERE a.id=?`, id))
@@ -68,4 +83,20 @@ func importLegacyAgent(ctx context.Context, tx *sql.Tx, role agentRoleOption, pr
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE oa_ai_role SET active_agent_id=?,legacy_seed_done=1 WHERE id=?`, id, role.id)
 	return err
+}
+
+func hasRoleSeed(ctx context.Context, tx *sql.Tx, seed agentSeed) (bool, error) {
+	ids := append([]any{seed.persona, seed.work, seed.skill}, toAny(seed.rules)...)
+	var found int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM oa_prompt WHERE content IS NOT NULL AND id IN (?`+
+		strings.Repeat(",?", len(ids)-1)+`)`, ids...).Scan(&found)
+	return found == len(ids), err
+}
+
+func toAny(ids []int64) []any {
+	out := make([]any, len(ids))
+	for i, id := range ids {
+		out[i] = id
+	}
+	return out
 }

@@ -27,13 +27,20 @@ type agentRoleOption struct {
 	operation string
 	label     string
 	skillID   int64
+	seed      agentSeed
+}
+
+// agentSeed names the per-role prompts seeded by develop.sql.
+type agentSeed struct {
+	persona, work, skill int64
+	rules                []int64
 }
 
 var agentRoles = []agentRoleOption{
-	{OfficialEditor, "write", "公众号编辑", -4},
-	{-2, "format", "排版", -6},
-	{-3, "continue", "续写", -5},
-	{-4, "review", "审稿", -7},
+	{OfficialEditor, "write", "公众号编辑", -4, agentSeed{-21, -31, -51, []int64{-42, -41}}},
+	{-2, "format", "排版", -6, agentSeed{-22, -32, -52, []int64{-42}}},
+	{-3, "continue", "续写", -5, agentSeed{-23, -33, -53, []int64{-42, -41}}},
+	{-4, "review", "审稿", -7, agentSeed{-24, -34, -54, []int64{-42}}},
 }
 
 func RoleForOperation(operation string) (AgentRole, bool) {

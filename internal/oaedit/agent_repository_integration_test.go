@@ -35,9 +35,9 @@ func TestAgentSchemaMigration(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM oa_ai_role WHERE id IN (-1,-2,-3,-4)`).Scan(&roles); err != nil || roles != 4 {
 		t.Fatalf("expected four provisioned roles: count=%d err=%v", roles, err)
 	}
-	var content string
-	if err := db.QueryRow(`SELECT content FROM oa_prompt WHERE id=-1`).Scan(&content); err != nil || content == "" {
-		t.Fatalf("expected legacy persona content: content=%q err=%v", content, err)
+	var personas int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM oa_prompt WHERE kind='persona' AND content IS NOT NULL`).Scan(&personas); err != nil || personas == 0 {
+		t.Fatalf("expected seeded persona content: count=%d err=%v", personas, err)
 	}
 }
 
@@ -109,15 +109,15 @@ func TestAgentLifecycle(t *testing.T) {
 	}
 	makeAgent := func(name, role string, skills ...string) AgentSummary {
 		t.Helper()
-		item, err := repo.Save(ctx, 0, AgentInput{Name: name, Role: role, ProviderID: p.ID, Model: "model1", PersonaID: asset.ID, WorkID: -2, SkillIDs: skills})
+		item, err := repo.Save(ctx, 0, AgentInput{Name: name, Role: role, ProviderID: p.ID, Model: "model1", PersonaID: asset.ID, WorkID: -31, SkillIDs: skills})
 		if err != nil || item.Enabled {
 			t.Fatalf("new Agent = %+v, %v", item, err)
 		}
 		return item
 	}
-	first := makeAgent("标准版", "write", "-4")
-	second := makeAgent("精简版", "write", "-4")
-	format := makeAgent("排版", "format", "-6")
+	first := makeAgent("标准版", "write", "-51")
+	second := makeAgent("精简版", "write", "-51")
+	format := makeAgent("排版", "format", "-52")
 	if _, err := repo.SetActive(ctx, format.ID, true, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -260,6 +260,15 @@ func TestLegacyEnvironmentImport(t *testing.T) {
 	runtime, err := repo.Resolve(ctx, OfficialEditor)
 	if err != nil || runtime.UpstreamModel != "imported-model" {
 		t.Fatalf("imported runtime = %+v, %v", runtime, err)
+	}
+	var seeded bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM oa_prompt WHERE id=-21 AND content IS NOT NULL)`).Scan(&seeded); err != nil {
+		t.Fatal(err)
+	}
+	var personaID int64
+	if err := db.QueryRow(`SELECT persona_id FROM oa_ai_agent WHERE id=?`, runtime.AgentID).Scan(&personaID); err != nil ||
+		(seeded && personaID != -21) || (!seeded && personaID != -1) {
+		t.Fatalf("imported persona = %d (per-role seed present: %v), err=%v", personaID, seeded, err)
 	}
 	t.Cleanup(func() {
 		testdb.Exec(t, db, `DELETE FROM oa_ai_agent WHERE provider_id=?`, runtime.ProviderID)
