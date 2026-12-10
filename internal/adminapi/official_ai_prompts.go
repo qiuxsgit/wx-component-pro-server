@@ -14,6 +14,7 @@ import (
 )
 
 func (a *API) registerOfficialAIPrompts(g *gin.RouterGroup) {
+	a.write(g.Group("/platform/ai-agent", requireAIOperator), http.MethodPut, "/model", oplog.ActionOfficialAIModelUpdate, a.bindOfficialAIAgentModel)
 	prompts := g.Group("/platform/ai-agent/prompts", requireAIOperator)
 	prompts.GET("", a.listOfficialAIPrompts)
 	prompts.GET("/:id/versions", a.listOfficialAIPromptVersions)
@@ -28,12 +29,32 @@ func (a *API) listOfficialAIPrompts(c *gin.Context) {
 		officialAIPromptError(c, err)
 		return
 	}
-	model, err := a.d.OfficialAIModels.CurrentName(c.Request.Context())
+	modelID, model, err := a.d.OfficialAIModels.AgentBinding(c.Request.Context(), oaedit.OfficialEditor)
 	if err != nil {
 		officialAIPromptError(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"items": items, "model": model})
+	httpx.OK(c, struct {
+		Items   []oaedit.Prompt `json:"items"`
+		Model   string          `json:"model"`
+		ModelID *int64          `json:"model_id,string"`
+	}{Items: items, Model: model, ModelID: modelID})
+}
+
+func (a *API) bindOfficialAIAgentModel(c *gin.Context) {
+	var input struct {
+		ModelID int64 `json:"model_id,string" binding:"gt=0"`
+	}
+	if c.ShouldBindJSON(&input) != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请选择模型")
+		return
+	}
+	if err := a.d.OfficialAIModels.BindModel(c.Request.Context(), oaedit.OfficialEditor, input.ModelID); err != nil {
+		officialAIModelError(c, err)
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"agent": "official_editor", "model_id": input.ModelID})
+	httpx.NoData(c)
 }
 
 func (a *API) listOfficialAIPromptVersions(c *gin.Context) {

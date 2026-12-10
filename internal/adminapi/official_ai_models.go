@@ -110,7 +110,7 @@ func officialAIModelError(c *gin.Context, err error) {
 	case errors.Is(err, oaedit.ErrModelNotFound):
 		httpx.ErrorL(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, oaedit.ErrModelInput), errors.Is(err, oaedit.ErrModelPrice), errors.Is(err, oaedit.ErrModelEndpoint),
-		errors.Is(err, oaedit.ErrModelKeyRequired), errors.Is(err, oaedit.ErrModelKeyInvalid):
+		errors.Is(err, oaedit.ErrModelKeyRequired), errors.Is(err, oaedit.ErrModelKeyInvalid), errors.Is(err, oaedit.ErrModelBilling):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "读取或保存 AI 模型失败", err)

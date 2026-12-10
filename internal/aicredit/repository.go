@@ -25,8 +25,8 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 
 func (r *Repository) Config(ctx context.Context) (Config, error) {
 	var config Config
-	err := r.db.QueryRowContext(ctx, "SELECT enabled,point_value,model_id,input_limit,output_limit,output_field FROM oa_credit_config WHERE id=-1").
-		Scan(&config.Enabled, &config.PointValue, &config.ModelID, &config.InputLimit, &config.OutputLimit, &config.OutputField)
+	err := r.db.QueryRowContext(ctx, "SELECT enabled,point_value FROM oa_credit_config WHERE id=-1").
+		Scan(&config.Enabled, &config.PointValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Config{PointValue: "0"}, nil
 	}

@@ -307,3 +307,14 @@ CREATE TABLE IF NOT EXISTS oa_credit_entry (
     KEY idx_oa_credit_entry_tenant_time (tenant_id, created_at, id),
     KEY idx_oa_credit_entry_deadline (tenant_id, state, deadline_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- oa_model_selection.id=-1 belongs to the official editor Agent. Other roles use separate reserved IDs.
+ALTER TABLE oa_model ADD COLUMN billing_input_limit BIGINT NULL;
+ALTER TABLE oa_model ADD COLUMN billing_output_limit BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE oa_model ADD COLUMN billing_output_field VARCHAR(24) NOT NULL DEFAULT '';
+
+-- NULL marks a model without a migrated policy. Explicitly clearing limits writes zero.
+UPDATE oa_model m JOIN oa_credit_config c ON c.id=-1 AND m.id=c.model_id
+SET m.billing_input_limit=c.input_limit, m.billing_output_limit=c.output_limit, m.billing_output_field=c.output_field
+WHERE m.billing_input_limit IS NULL AND c.input_limit>0 AND c.output_limit>0
+    AND c.output_field IN ('max_tokens', 'max_completion_tokens');

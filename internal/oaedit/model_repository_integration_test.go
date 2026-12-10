@@ -41,7 +41,9 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var added []int64
+	const anotherRole AgentRole = -902101
 	t.Cleanup(func() {
+		testdb.Exec(t, db, "DELETE FROM oa_model_selection WHERE id = ?", anotherRole)
 		testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id = ? WHERE id = -1", initial)
 		for _, id := range added {
 			testdb.Exec(t, db, "DELETE FROM oa_model WHERE id = ?", id)
@@ -68,6 +70,9 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 	if err := repo.Activate(t.Context(), a.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := repo.BindModel(t.Context(), anotherRole, a.ID); err != nil {
+		t.Fatal(err)
+	}
 	modelA, err := repo.Current(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -89,13 +94,17 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, model := range []Model{modelA, modelB} {
+	otherModel, err := repo.ModelForAgent(t.Context(), anotherRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []Model{modelA, modelB, otherModel} {
 		if err := model.Stream(t.Context(), "system", "user", func(string) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if one, two := <-calls, <-calls; one != (call{"model-a", "Bearer write-only-a"}) || two != (call{"model-b", "Bearer write-only-b"}) {
-		t.Fatalf("unexpected model selections: %+v %+v", one, two)
+	if one, two, three := <-calls, <-calls, <-calls; one != (call{"model-a", "Bearer write-only-a"}) || two != (call{"model-b", "Bearer write-only-b"}) || three != one {
+		t.Fatalf("unexpected model selections: %+v %+v %+v", one, two, three)
 	}
 	list, err := repo.List(t.Context())
 	if err != nil || list.ActiveID == nil || *list.ActiveID != b.ID {

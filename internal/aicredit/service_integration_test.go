@@ -4,6 +4,7 @@ package aicredit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -23,11 +24,19 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	db := testdb.Open(t)
 	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry")
 	const workspace = 940103
+	const role oaedit.AgentRole = -902102
 	var calls atomic.Int32
 	var interrupt atomic.Bool
 	started := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		var request struct {
+			Model string `json:"model"`
+			Max   int64  `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "model-test" || request.Max != 2000 {
+			t.Errorf("request must use the Agent model and its output cap: %+v, %v", request, err)
+		}
 		if interrupt.Load() {
 			w.Header().Set("X-Request-ID", "interrupted-request")
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"尚未完成\"}}]}\n\n")
@@ -45,24 +54,21 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	models := oaedit.NewModelRepository(db, ids, box, upstream.URL, nil, "")
-	item, err := models.Create(ctx, oaedit.ModelSettingsInput{Name: "计费测试模型", Model: "model-test", Endpoint: upstream.URL, Markup: "1.5", APIKey: "test-key"})
+	item, err := models.Create(ctx, oaedit.ModelSettingsInput{Name: "计费测试模型", Model: "model-test", Endpoint: upstream.URL, Markup: "1.5", APIKey: "test-key",
+		BillingLimits: &oaedit.BillingLimits{InputLimit: 8000, OutputLimit: 2000, OutputField: "max_tokens"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var oldModel *int64
-	if err = db.QueryRow("SELECT model_id FROM oa_model_selection WHERE id=-1").Scan(&oldModel); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
-		testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=? WHERE id=-1", oldModel)
+		testdb.Exec(t, db, "DELETE FROM oa_model_selection WHERE id=?", role)
 		testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE model_id=?", item.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", item.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0,model_id=0,input_limit=0,output_limit=0,output_field='' WHERE id=-1")
 	})
-	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1,point_value=0.01,model_id=?,input_limit=8000,output_limit=2000,output_field='max_tokens' WHERE id=-1", item.ID)
-	if err = models.Activate(ctx, item.ID); err != nil {
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1,point_value=0.01,model_id=0,input_limit=0,output_limit=0,output_field='' WHERE id=-1")
+	if err = models.BindModel(ctx, role, item.ID); err != nil {
 		t.Fatal(err)
 	}
 	rates := oaedit.PriceRates{InputMissCost: "2", InputHitCost: "0.5", OutputCost: "8"}
@@ -73,8 +79,13 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 	credits := NewRepository(db, ids)
 	service := NewService(credits, models)
-	in := RunRequest{WorkspaceID: workspace, ActorID: 2, AppID: "wx-test", Key: "ed36ce49-b9ce-4152-9010-424a897e92c9",
+	in := RunRequest{AgentRole: role, WorkspaceID: workspace, ActorID: 2, AppID: "wx-test", Key: "ed36ce49-b9ce-4152-9010-424a897e92c9",
 		Request: oaedit.Request{Operation: "continue", Title: "标题", Instruction: "补一段"}}
+	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=0 WHERE id=?", item.ID)
+	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrUnavailable) || calls.Load() != 0 {
+		t.Fatalf("a model without billing limits must not call upstream: %v, %d", err, calls.Load())
+	}
+	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=8000 WHERE id=?", item.ID)
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrInsufficient) || calls.Load() != 0 {
 		t.Fatalf("insufficient must not call upstream: %v, %d", err, calls.Load())
 	}
@@ -92,6 +103,8 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if err != nil || run == nil {
 		t.Fatalf("prepare: %v", err)
 	}
+	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=NULL WHERE id=?", role)
+	testdb.Exec(t, db, "UPDATE oa_model SET markup=3,billing_output_limit=1 WHERE id=?", item.ID)
 	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +115,8 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if err != nil || got != (Balance{Available: 7, Charged: 3}) {
 		t.Fatalf("wallet = %+v, %v", got, err)
 	}
+	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=? WHERE id=?", item.ID, role)
+	testdb.Exec(t, db, "UPDATE oa_model SET markup=1.5,billing_output_limit=2000 WHERE id=?", item.ID)
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) || calls.Load() != 1 {
 		t.Fatalf("duplicate was not deduplicated: %v, %d", err, calls.Load())
 	}

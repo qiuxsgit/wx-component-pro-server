@@ -31,12 +31,8 @@ type Balance struct {
 }
 
 type Config struct {
-	Enabled     bool   `json:"enabled"`
-	PointValue  string `json:"point_value"`
-	ModelID     int64  `json:"model_id,string"`
-	InputLimit  int64  `json:"input_limit"`
-	OutputLimit int64  `json:"output_limit"`
-	OutputField string `json:"output_field"`
+	Enabled    bool   `json:"enabled"`
+	PointValue string `json:"point_value"`
 }
 
 type Adjustment struct {

@@ -68,6 +68,7 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		var run *aicredit.Run
 		if a.deps.OfficialAICredits != nil {
 			run, err = a.deps.OfficialAICredits.Prepare(ctx, aicredit.RunRequest{
+				AgentRole:   oaedit.OfficialEditor,
 				WorkspaceID: tenantID(c), ActorID: currentUser(c).ID, AppID: c.Param("appid"),
 				Key: c.GetHeader("X-AI-Run-ID"), Request: request,
 			})

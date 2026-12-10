@@ -28,6 +28,7 @@ func NewService(repo *Repository, models *oaedit.ModelRepository) *Service {
 }
 
 type RunRequest struct {
+	AgentRole   oaedit.AgentRole
 	WorkspaceID int64
 	ActorID     int64
 	AppID       string
@@ -39,7 +40,7 @@ type Run struct {
 	service *Service
 	entry   Entry
 	model   *oaedit.Client
-	config  Config
+	limits  oaedit.BillingLimits
 	steps   []string
 	calls   []Charge
 }
@@ -64,15 +65,14 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	if _, err := s.repo.checkRequest(ctx, in.WorkspaceID, in.ActorID, in.AppID, in.Key, fingerprint); !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	selected, err := s.models.CurrentSelection(ctx)
+	selected, err := s.models.SelectionForAgent(ctx, in.AgentRole)
 	if errors.Is(err, oaedit.ErrModelNotFound) {
 		return nil, ErrUnavailable
 	}
 	if err != nil {
 		return nil, err
 	}
-	if config.ModelID != selected.ID || config.InputLimit <= 0 || config.OutputLimit <= 0 ||
-		config.OutputField != "max_tokens" && config.OutputField != "max_completion_tokens" {
+	if !selected.BillingLimits.Configured() {
 		return nil, ErrUnavailable
 	}
 
@@ -89,7 +89,7 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	rates := ceilingRates(versions)
 	upper := make([]Charge, len(steps))
 	for i := range upper {
-		upper[i] = upperCharge(rates, config)
+		upper[i] = upperCharge(rates, selected.BillingLimits)
 	}
 	budget, err := Points(upper, selected.Markup, config.PointValue)
 	if err != nil {
@@ -104,7 +104,7 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Run{service: s, entry: entry, model: selected.Client, config: config, steps: steps}, nil
+	return &Run{service: s, entry: entry, model: selected.Client, limits: selected.BillingLimits, steps: steps}, nil
 }
 
 func ceilingRates(versions []oaedit.PriceVersion) oaedit.PriceRates {
@@ -135,13 +135,13 @@ func maxDecimal(a, b string) string {
 	return a
 }
 
-func upperCharge(rates oaedit.PriceRates, config Config) Charge {
-	return Charge{Price: rates, Usage: &oaedit.TokenUsage{InputMiss: config.InputLimit, Output: config.OutputLimit, CacheUnknown: true}}
+func upperCharge(rates oaedit.PriceRates, limits oaedit.BillingLimits) Charge {
+	return Charge{Price: rates, Usage: &oaedit.TokenUsage{InputMiss: limits.InputLimit, Output: limits.OutputLimit, CacheUnknown: true}}
 }
 
-func exceedsLimits(usage *oaedit.TokenUsage, config Config) bool {
-	return usage != nil && (usage.InputMiss > config.InputLimit || usage.InputHit > config.InputLimit-usage.InputMiss ||
-		usage.Output > config.OutputLimit)
+func exceedsLimits(usage *oaedit.TokenUsage, limits oaedit.BillingLimits) bool {
+	return usage != nil && (usage.InputMiss > limits.InputLimit || usage.InputHit > limits.InputLimit-usage.InputMiss ||
+		usage.Output > limits.OutputLimit)
 }
 
 func (r *Run) Stream(ctx context.Context, system, user string, emit func(string) error) error {
@@ -161,7 +161,7 @@ func (r *Run) Stream(ctx context.Context, system, user string, emit func(string)
 	if err != nil {
 		return err
 	}
-	budget, err := Points(append(r.calls, upperCharge(quote.PriceRates, r.config)), r.entry.Markup, r.entry.PointValue)
+	budget, err := Points(append(r.calls, upperCharge(quote.PriceRates, r.limits)), r.entry.Markup, r.entry.PointValue)
 	if err != nil {
 		return &oaedit.StageError{Stage: stage, Code: "credits_pending"}
 	}
@@ -177,11 +177,11 @@ func (r *Run) Stream(ctx context.Context, system, user string, emit func(string)
 		return err
 	}
 	result, streamErr := r.model.StreamUsage(ctx, system, user, oaedit.UsageLimits{
-		OutputTokens: r.config.OutputLimit, OutputField: r.config.OutputField, ClientRequestID: clientID,
+		OutputTokens: r.limits.OutputLimit, OutputField: r.limits.OutputField, ClientRequestID: clientID,
 	}, emit)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	over := exceedsLimits(result.Usage, r.config)
+	over := exceedsLimits(result.Usage, r.limits)
 	if err := r.service.repo.SaveUsage(saveCtx, workspaceID, entryID, stageIndex, result, over); err != nil {
 		return err
 	}
