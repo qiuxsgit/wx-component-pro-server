@@ -26,19 +26,19 @@ func NewClient(endpoint, key, model string, httpClient *http.Client) *Client {
 	return &Client{endpoint: endpoint, key: key, model: model, http: client}
 }
 
-func (c *Client) Stream(ctx context.Context, system, user string, emit func(string) error) error {
+func (c *Client) Stream(ctx context.Context, system, user string, emit func(ModelDelta) error) error {
 	_, err := c.stream(ctx, system, user, UsageLimits{}, emit)
 	return err
 }
 
-func (c *Client) StreamUsage(ctx context.Context, system, user string, limits UsageLimits, emit func(string) error) (UsageResult, error) {
+func (c *Client) StreamUsage(ctx context.Context, system, user string, limits UsageLimits, emit func(ModelDelta) error) (UsageResult, error) {
 	if limits.OutputTokens <= 0 || limits.OutputField != "max_tokens" && limits.OutputField != "max_completion_tokens" {
 		return UsageResult{}, errors.New("invalid AI output limit")
 	}
 	return c.stream(ctx, system, user, limits, emit)
 }
 
-func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, emit func(string) error) (UsageResult, error) {
+func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, emit func(ModelDelta) error) (UsageResult, error) {
 	var result UsageResult
 	metered := limits.OutputTokens > 0
 	type message struct {
@@ -116,7 +116,7 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 			Usage   json.RawMessage `json:"usage"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
-				Delta struct{ Content string } `json:"delta"`
+				Delta ModelDelta `json:"delta"`
 			} `json:"choices"`
 		}
 		if json.Unmarshal([]byte(data), &event) != nil || len(event.Error) != 0 && string(event.Error) != "null" {
@@ -130,8 +130,8 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 				usage = decodeUsage(event.Usage)
 			}
 		}
-		if len(event.Choices) > 0 && event.Choices[0].Delta.Content != "" {
-			if err := emit(event.Choices[0].Delta.Content); err != nil {
+		if len(event.Choices) > 0 && event.Choices[0].Delta != (ModelDelta{}) {
+			if err := emit(event.Choices[0].Delta); err != nil {
 				return result, err
 			}
 		}

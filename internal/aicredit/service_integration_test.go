@@ -39,7 +39,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		}
 		if interrupt.Load() {
 			w.Header().Set("X-Request-ID", "interrupted-request")
-			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"尚未完成\"}}]}\n\n")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"核对上文\"}}]}\n\n")
 			w.(http.Flusher).Flush()
 			started <- r.Header.Get("X-Client-Request-Id")
 			<-r.Context().Done()
@@ -156,14 +156,25 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	result := make(chan error, 1)
+	reasoning := make(chan struct{}, 1)
 	go func() {
-		result <- oaedit.NewAgent(run).Run(runCtx, in.Request, func(oaedit.Event) error { return nil })
+		result <- oaedit.NewAgent(run).Run(runCtx, in.Request, func(event oaedit.Event) error {
+			if event.Type == "reasoning" && event.Text == "核对上文" {
+				reasoning <- struct{}{}
+			}
+			return nil
+		})
 	}()
 	var clientID string
 	select {
 	case clientID = <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("upstream did not start")
+	}
+	select {
+	case <-reasoning:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream did not stream reasoning")
 	}
 	cancel()
 	if err = <-result; !errors.Is(err, context.Canceled) {

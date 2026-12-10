@@ -41,6 +41,22 @@ func (a *Agent) Run(ctx context.Context, req Request, emit func(Event) error) er
 	}
 }
 
+// RunText streams model text as it arrives for writing and continuation.
+func (a *Agent) RunText(ctx context.Context, req Request, emit func(Event) error) error {
+	if err := Validate(req); err != nil {
+		return err
+	}
+	hasText := false
+	err := a.stage(ctx, req.Operation, req, emit, func(text string) error {
+		hasText = hasText || strings.TrimSpace(text) != ""
+		return emit(Event{Type: "delta", Text: text})
+	})
+	if err == nil && !hasText {
+		return &StageError{req.Operation, "empty"}
+	}
+	return err
+}
+
 func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(Event) error, accept func(string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -55,12 +71,22 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 		return err
 	}
 	count := 0
-	err = a.model.Stream(stageCtx, a.prompts.systemPrompt(stage), string(input), func(s string) error {
-		count += utf8.RuneCountInString(s)
+	startedContent := false
+	err = a.model.Stream(stageCtx, a.prompts.systemPrompt(stage), string(input), func(delta ModelDelta) error {
+		if !startedContent && delta.Reasoning != "" {
+			if err := emit(Event{Type: "reasoning", Text: reasoningTail(delta.Reasoning)}); err != nil {
+				return err
+			}
+		}
+		if delta.Content == "" {
+			return nil
+		}
+		startedContent = startedContent || strings.TrimSpace(delta.Content) != ""
+		count += utf8.RuneCountInString(delta.Content)
 		if count > maxOutput {
 			return &StageError{stage, "invalid_output"}
 		}
-		return accept(s)
+		return accept(delta.Content)
 	})
 	if stageCtx.Err() != nil {
 		if errors.Is(stageCtx.Err(), context.DeadlineExceeded) {
@@ -73,6 +99,18 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 		return &StageError{stage, "provider"}
 	}
 	return err
+}
+
+func reasoningTail(text string) string {
+	const maxBytes = 4096
+	if len(text) <= maxBytes {
+		return text
+	}
+	tail := text[len(text)-maxBytes:]
+	for !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return "\n" + tail
 }
 
 func (a *Agent) write(ctx context.Context, req Request, emit func(Event) error) ([]Block, error) {

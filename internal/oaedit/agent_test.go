@@ -10,8 +10,8 @@ import (
 
 type modelFunc func(context.Context, string, string, func(string) error) error
 
-func (f modelFunc) Stream(ctx context.Context, system, user string, emit func(string) error) error {
-	return f(ctx, system, user, emit)
+func (f modelFunc) Stream(ctx context.Context, system, user string, emit func(ModelDelta) error) error {
+	return f(ctx, system, user, func(text string) error { return emit(ModelDelta{Content: text}) })
 }
 
 func TestAgentOperations(t *testing.T) {

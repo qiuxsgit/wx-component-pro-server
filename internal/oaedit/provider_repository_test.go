@@ -96,7 +96,7 @@ func TestMigratedProviderAPIBase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := client.Stream(t.Context(), "system", "user", func(string) error { return nil }); err != nil {
+			if err := client.Stream(t.Context(), "system", "user", func(ModelDelta) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			p.legacyEndpoint = upstream.URL + "/custom-inference"

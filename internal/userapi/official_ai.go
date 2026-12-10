@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -119,8 +120,17 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, c
 	defer cancel()
 	events := make(chan oaedit.Event)
 	result := make(chan error, 1)
+	sse := c.GetHeader("Accept") == "text/event-stream"
+	showReasoning := sse && c.GetHeader("X-AI-Reasoning") == "1"
+	execute := agent.Run
+	if sse && (req.Operation == "write" || req.Operation == "continue") {
+		execute = agent.RunText
+	}
 	go func() {
-		err := agent.Run(ctx, req, func(event oaedit.Event) error {
+		err := execute(ctx, req, func(event oaedit.Event) error {
+			if event.Type == "reasoning" && !showReasoning {
+				return nil
+			}
 			select {
 			case events <- event:
 				return nil
@@ -135,10 +145,22 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, c
 	}()
 
 	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
+	if sse {
+		c.Header("Content-Type", "text/event-stream; charset=utf-8")
+		c.Header("Cache-Control", "no-cache")
+	}
 	c.Header("X-Accel-Buffering", "no")
 	encoder := json.NewEncoder(c.Writer)
 	write := func(event oaedit.Event) error {
-		if err := encoder.Encode(event); err != nil {
+		if sse {
+			data, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+				return err
+			}
+		} else if err := encoder.Encode(event); err != nil {
 			return err
 		}
 		c.Writer.Flush()

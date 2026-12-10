@@ -99,7 +99,7 @@ func TestModelRepositoryRuntimeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, model := range []Model{modelA, modelB, otherModel} {
-		if err := model.Stream(t.Context(), "system", "user", func(string) error { return nil }); err != nil {
+		if err := model.Stream(t.Context(), "system", "user", func(ModelDelta) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

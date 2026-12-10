@@ -143,7 +143,7 @@ func exceedsLimits(usage *oaedit.TokenUsage, limits oaedit.BillingLimits) bool {
 		usage.Output > limits.OutputLimit)
 }
 
-func (r *Run) Stream(ctx context.Context, system, user string, emit func(string) error) error {
+func (r *Run) Stream(ctx context.Context, system, user string, emit func(oaedit.ModelDelta) error) error {
 	index := len(r.calls)
 	if index >= len(r.steps) {
 		return ErrState

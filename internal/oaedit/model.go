@@ -17,7 +17,12 @@ const (
 )
 
 type Model interface {
-	Stream(context.Context, string, string, func(string) error) error
+	Stream(context.Context, string, string, func(ModelDelta) error) error
+}
+
+type ModelDelta struct {
+	Content   string `json:"content"`
+	Reasoning string `json:"reasoning_content"`
 }
 
 type Block struct {

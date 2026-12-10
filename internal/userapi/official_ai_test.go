@@ -1,6 +1,7 @@
 package userapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,8 +27,8 @@ const aiTestPath = "/api/v1/tenants/1/authorizers/wxtest/content"
 
 type aiTestModel func(context.Context, string, string, func(string) error) error
 
-func (m aiTestModel) Stream(ctx context.Context, system, user string, emit func(string) error) error {
-	return m(ctx, system, user, emit)
+func (m aiTestModel) Stream(ctx context.Context, system, user string, emit func(oaedit.ModelDelta) error) error {
+	return m(ctx, system, user, func(text string) error { return emit(oaedit.ModelDelta{Content: text}) })
 }
 
 func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context) (oaedit.PromptSnapshot, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
@@ -227,9 +228,112 @@ func TestOfficialAIStream(t *testing.T) {
 	}
 }
 
+func TestOfficialAISendsTextBeforeParagraphEnds(t *testing.T) {
+	for _, operation := range []string{"write", "continue"} {
+		t.Run(operation, func(t *testing.T) {
+			finish := make(chan struct{})
+			model := aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
+				if err := emit("第"); err != nil {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-finish:
+					return emit("一句")
+				}
+			})
+			router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+			server := httptest.NewServer(router)
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 2 * time.Second
+			req := aiRequest(t.Context(), server.URL, cookie)
+			req.Header.Set("Accept", "text/event-stream")
+			req.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"operation":%q,"title":"标题","instruction":"写一段"}`, operation)))
+			req.ContentLength = -1
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close() //nolint:errcheck // Test response.
+			if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+				t.Fatalf("content type %q", res.Header.Get("Content-Type"))
+			}
+			reader := bufio.NewReader(res.Body)
+			readEvent := func(typ, text string) {
+				t.Helper()
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+				var event oaedit.Event
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil || event.Type != typ || event.Text != text {
+					t.Fatalf("want %s %q, got %+v %v", typ, text, event, err)
+				}
+				if blank, err := reader.ReadString('\n'); err != nil || blank != "\n" {
+					t.Fatalf("invalid SSE delimiter %q: %v", blank, err)
+				}
+			}
+			readEvent("stage", "")
+			readEvent("delta", "第")
+			close(finish)
+			readEvent("delta", "一句")
+			readEvent("done", "")
+		})
+	}
+}
+
+func TestOfficialAIReasoningRequiresOptInAndPrecedesOutput(t *testing.T) {
+	for _, op := range []struct{ name, content, result string }{
+		{"write", "正文", "delta"}, {"format", "[]", "layout"}, {"review", "[]", "review"},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `data: {"choices":[{"delta":{"reasoning_content":"先检查"}}]}
+
+data: {"choices":[{"delta":{"content":"\n"}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"最后核对","content":%q}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"迟到的思考"}}]}
+
+data: [DONE]
+
+`, op.content)
+			}))
+			defer upstream.Close()
+			model := oaedit.NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
+			router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+			for _, mode := range []string{"ndjson", "sse", "reasoning"} {
+				req := aiRequest(t.Context(), "", cookie)
+				req.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"operation":%q,"title":"标题","instruction":"检查正文","blocks":[{"id":0,"kind":"paragraph","text":"一段正文"}]}`, op.name)))
+				if mode != "ndjson" {
+					req.Header.Set("Accept", "text/event-stream")
+				}
+				if mode != "sse" {
+					req.Header.Set("X-AI-Reasoning", "1")
+				}
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				body := w.Body.String()
+				first := strings.Index(body, `"type":"reasoning","text":"先检查"`)
+				last := strings.Index(body, `"type":"reasoning","text":"最后核对"`)
+				if mode == "reasoning" && (first < 0 || last <= first || !strings.Contains(body[last:], `"type":"`+op.result+`"`)) ||
+					mode != "reasoning" && strings.Contains(body, `"type":"reasoning"`) || strings.Contains(body, "迟到的思考") || !strings.Contains(body, `"type":"done"`) {
+					t.Fatalf("%s: unexpected %s stream: %s", op.name, mode, body)
+				}
+			}
+		})
+	}
+}
+
 func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 	cancelled := make(chan struct{})
-	agent := oaedit.NewAgent(aiTestModel(func(ctx context.Context, _, _ string, _ func(string) error) error {
+	agent := oaedit.NewAgent(aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
+		if err := emit("第"); err != nil {
+			return err
+		}
 		<-ctx.Done()
 		close(cancelled)
 		return ctx.Err()
@@ -246,6 +350,7 @@ func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("Accept", "text/event-stream")
 	client := server.Client()
 	client.Timeout = 2 * time.Second
 	res, err := client.Do(req)
@@ -253,15 +358,22 @@ func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close() //nolint:errcheck // Test response.
-	decoder := json.NewDecoder(res.Body)
-	for {
+	reader := bufio.NewScanner(res.Body)
+	gotDelta, gotHeartbeat := false, false
+	for (!gotDelta || !gotHeartbeat) && reader.Scan() {
+		data, ok := strings.CutPrefix(reader.Text(), "data: ")
+		if !ok {
+			continue
+		}
 		var event oaedit.Event
-		if err := decoder.Decode(&event); err != nil {
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			t.Fatal(err)
 		}
-		if event.Type == "heartbeat" {
-			break
-		}
+		gotDelta = gotDelta || event.Type == "delta" && event.Text == "第"
+		gotHeartbeat = gotHeartbeat || event.Type == "heartbeat"
+	}
+	if !gotDelta || !gotHeartbeat {
+		t.Fatalf("missing stream events: delta=%t heartbeat=%t err=%v", gotDelta, gotHeartbeat, reader.Err())
 	}
 	cancel()
 	select {
