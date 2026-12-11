@@ -128,14 +128,14 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 	if err != nil || unchangedPair.Version != updated.Version+1 {
 		t.Fatalf("same provider/model prompt update after catalog outage = %+v, %v", unchangedPair, err)
 	}
-	if _, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, RuleNamesPresent: true, RuleNames: []string{}, ExpectedActiveIDPresent: false}, intPtr(int64(updated.Version))); err != nil {
+	if _, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, RuleNamesPresent: true, RuleNames: []string{}, ExpectedActiveIDPresent: false}, intPtr(unchangedPair.Version)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true}, intPtr(int64(updated.Version+1))); !errors.Is(err, ErrAgentInput) {
+	if _, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true}, intPtr(unchangedPair.Version+1)); !errors.Is(err, ErrAgentInput) {
 		t.Fatalf("missing expected active id = %v", err)
 	}
 	activeID := first.ID
-	enabled, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true, ExpectedActiveIDPresent: true, ExpectedActiveID: &activeID}, intPtr(updated.Version+1))
+	enabled, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true, ExpectedActiveIDPresent: true, ExpectedActiveID: &activeID}, intPtr(unchangedPair.Version+2))
 	if err != nil || !enabled.Enabled {
 		t.Fatalf("enable Agent = %+v, %v", enabled, err)
 	}
