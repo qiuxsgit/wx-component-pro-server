@@ -270,7 +270,9 @@ func openDisposableBaselineDB(t *testing.T) (*sql.DB, string) {
 		t.Fatalf("create disposable database: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = adminDB.Exec("DROP DATABASE `" + databaseName + "`")
+		if _, err := adminDB.Exec("DROP DATABASE `" + databaseName + "`"); err != nil {
+			t.Errorf("drop disposable database %s: %v", databaseName, err)
+		}
 	})
 	dbCfg := *cfg
 	dbCfg.DBName = databaseName
@@ -645,13 +647,37 @@ func readMarkdownResource(path string) (map[string]string, error) {
 	}
 	end += len("---\n")
 	out := map[string]string{"body": text[end+len("\n---\n"):]}
+	seen := make(map[string]bool, 2)
 	for _, line := range strings.Split(text[len("---\n"):end], "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if ok {
-			out[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		if line == "" || strings.TrimSpace(line) != line {
+			return nil, fmt.Errorf("%s has malformed front matter line %q", path, line)
 		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || key == "" || value == "" || strings.TrimSpace(key) != key || strings.TrimSpace(value) != value || strings.Contains(value, ":") {
+			return nil, fmt.Errorf("%s has malformed front matter line %q", path, line)
+		}
+		if key != "name" && key != "kind" {
+			return nil, fmt.Errorf("%s has unknown front matter key %q", path, key)
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("%s repeats front matter key %q", path, key)
+		}
+		seen[key] = true
+		out[key] = value
+	}
+	if len(seen) != 2 || out["name"] == "" || !validBaselineKind(out["kind"]) {
+		return nil, fmt.Errorf("%s requires valid name and kind front matter", path)
 	}
 	return out, nil
+}
+
+func validBaselineKind(kind string) bool {
+	switch kind {
+	case "persona", "work", "rule", "skill":
+		return true
+	default:
+		return false
+	}
 }
 
 func readAgentYAML(path string) (documentBaselineAgentFile, error) {
@@ -663,19 +689,23 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 	var list *[]string
 	seen := make(map[string]bool)
 	for _, raw := range strings.Split(strings.ReplaceAll(string(source), "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if raw == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "- ") && list != nil {
-			*list = append(*list, strings.TrimSpace(strings.TrimPrefix(line, "- ")))
+		if strings.HasPrefix(raw, "  - ") {
+			if list == nil || strings.TrimSpace(strings.TrimPrefix(raw, "  - ")) == "" || strings.TrimSpace(strings.TrimPrefix(raw, "  - ")) != strings.TrimPrefix(raw, "  - ") {
+				return out, fmt.Errorf("invalid YAML list line %q", raw)
+			}
+			*list = append(*list, strings.TrimPrefix(raw, "  - "))
 			continue
 		}
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			return out, fmt.Errorf("invalid YAML line %q", line)
+		if strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") || strings.HasPrefix(raw, "#") {
+			return out, fmt.Errorf("invalid YAML indentation or comment line %q", raw)
 		}
-		key = strings.TrimSpace(key)
+		key, value, ok := strings.Cut(raw, ":")
+		if !ok || key == "" || strings.TrimSpace(key) != key {
+			return out, fmt.Errorf("invalid YAML line %q", raw)
+		}
 		if !isAgentYAMLKey(key) {
 			return out, fmt.Errorf("unknown YAML field %q", key)
 		}
@@ -685,6 +715,9 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 		seen[key] = true
 		list = nil
 		value = strings.TrimSpace(value)
+		if key != "rule_names" && key != "skill_names" && value == "" {
+			return out, fmt.Errorf("empty YAML field %q", key)
+		}
 		switch key {
 		case "name":
 			out.Name = value
@@ -705,10 +738,14 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 		case "skill_names":
 			list = &out.SkillNames
 		case "enabled":
+			if value != "true" && value != "false" {
+				return out, fmt.Errorf("invalid YAML boolean %q", value)
+			}
 			out.Enabled = value == "true"
-		default:
-			return out, fmt.Errorf("unknown YAML field %q", key)
 		}
+	}
+	if len(seen) != 10 || !out.Enabled || out.Name == "" || out.Role == "" || out.ProviderName == "" || out.Model == "" || out.ModelName == "" || out.PersonaName == "" || out.WorkName == "" || len(out.RuleNames) == 0 || len(out.SkillNames) == 0 {
+		return out, fmt.Errorf("incomplete Agent YAML")
 	}
 	return out, nil
 }
