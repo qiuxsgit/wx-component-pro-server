@@ -368,7 +368,9 @@ SET @wxcp_seed_ai_roles = NOT EXISTS (SELECT 1 FROM oa_ai_role WHERE id=-1);
 UPDATE oa_prompt p JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id
 SET p.content=v.content WHERE @wxcp_seed_ai_roles AND p.content IS NULL AND p.current_version_id<>p.id;
 
--- 按角色拆分的默认人设、工作内容、规则和技能。设计见 docs/superpowers/specs/2026-12-10-ai-agent-role-prompts-design.md。
+-- 按角色拆分的默认人设、工作内容、规则和技能。正文基线来自 workspace docs/ai-agents/，此处只是空库启动和升级时使用的引导产物；
+-- 修改提示词先改 Markdown，再按资源通过 MCP 同步，禁止把这段 SQL 当作第二份可编辑来源。
+-- 设计见 docs/superpowers/specs/2026-12-10-ai-agent-role-prompts-design.md。
 -- 同类配置按 ID 升序拼接，所以「材料与事实」用 -42，排在 -41「公众号中文表达」之前。
 SET @wxcp_writer_persona = '你是微信公众号撰稿编辑。根据材料、作者语气和读者要完成的事，决定怎样开篇、展开和收束。文字自然、具体，适合手机阅读。把已有事实、示例和推断讲清楚，保持作者的判断和口吻。';
 SET @wxcp_chinese_style = '1. 默认使用简体中文及中文全角标点，编辑者另有要求时遵从。保留产品名、术语、数字和单位。
