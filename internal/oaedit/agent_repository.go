@@ -403,42 +403,40 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 	var expectedProviderFound bool
 	var oldProviderID sql.NullInt64
 	var oldModel sql.NullString
-	lookupProviderName := strings.TrimSpace(patch.ProviderName)
-	if !patch.ProviderNamePresent || !patch.ModelPresent {
-		var scanErr error
-		scanErr = r.models.db.QueryRowContext(ctx, `SELECT a.provider_id,a.model FROM oa_ai_agent a WHERE a.name=?`, name).Scan(&oldProviderID, &oldModel)
-		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
-			return out, scanErr
-		}
+	if err := r.models.db.QueryRowContext(ctx, `SELECT a.provider_id,a.model FROM oa_ai_agent a WHERE a.name=?`, name).Scan(&oldProviderID, &oldModel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
 	}
-	if !patch.ProviderNamePresent && oldProviderID.Valid {
-		if err := r.models.db.QueryRowContext(ctx, `SELECT name FROM oa_ai_provider WHERE id=?`, oldProviderID.Int64).Scan(&lookupProviderName); err != nil {
-			return out, err
-		}
+	finalProviderID := int64(0)
+	if oldProviderID.Valid {
+		finalProviderID = oldProviderID.Int64
 	}
-	expectedModel = strings.TrimSpace(patch.Model)
-	if !patch.ModelPresent && oldModel.Valid {
-		expectedModel = oldModel.String
-	}
-	pairChanges := !oldProviderID.Valid || !oldModel.Valid || patch.ProviderNamePresent || patch.ModelPresent
-	if lookupProviderName != "" && pairChanges {
-		if err := r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, lookupProviderName).Scan(&patch.ExpectedProviderID); err != nil {
+	if patch.ProviderNamePresent {
+		if err := r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, strings.TrimSpace(patch.ProviderName)).Scan(&finalProviderID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return out, ErrProviderNotFound
 			}
 			return out, err
 		}
+	}
+	expectedModel = oldModel.String
+	if patch.ModelPresent {
+		expectedModel = strings.TrimSpace(patch.Model)
+	}
+	pairChanges := !oldProviderID.Valid || !oldModel.Valid || finalProviderID != oldProviderID.Int64 || expectedModel != oldModel.String
+	if pairChanges {
+		if finalProviderID == 0 {
+			return out, ErrProviderNotFound
+		}
 		var providerErr error
-		expectedProvider, providerErr = readProvider(ctx, r.models.db, patch.ExpectedProviderID)
+		expectedProvider, providerErr = readProvider(ctx, r.models.db, finalProviderID)
 		if providerErr != nil {
 			return out, providerErr
 		}
+		patch.ExpectedProviderID = finalProviderID
 		patch.ExpectedProviderName = expectedProvider.Name
 		patch.ExpectedProviderBaseURL = expectedProvider.BaseURL
 		patch.ExpectedProviderProtocol = expectedProvider.Protocol
 		expectedProviderFound = true
-	}
-	if expectedProviderFound {
 		catalog, err := r.models.providerModels(ctx, expectedProvider)
 		if err != nil {
 			return out, err
@@ -508,7 +506,7 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 				if err != nil {
 					return err
 				}
-				if current.ID != expectedProvider.ID || current.Name != expectedProvider.Name || current.BaseURL != expectedProvider.BaseURL || current.Protocol != expectedProvider.Protocol {
+				if current.ID != expectedProvider.ID || current.Name != expectedProvider.Name || current.BaseURL != expectedProvider.BaseURL || current.Protocol != expectedProvider.Protocol || current.key != expectedProvider.key || current.legacyEndpoint != expectedProvider.legacyEndpoint {
 					return ErrAgentChanged
 				}
 			}

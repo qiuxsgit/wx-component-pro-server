@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
@@ -62,7 +63,12 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var unavailable atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.URL.Path == "/v1/models" {
 			_, _ = w.Write([]byte(`{"data":[{"id":"model1","display_name":"Model One"}]}`))
 			return
@@ -116,6 +122,11 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 	updated, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, WorkNamePresent: true, WorkName: "Task2 Agent Work", ExpectedActiveIDPresent: false}, intPtr(first.Version))
 	if err != nil || updated.Version != first.Version+1 || updated.RuleIDs == nil {
 		t.Fatalf("partial Agent update = %+v, %v", updated, err)
+	}
+	unavailable.Store(true)
+	unchangedPair, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, ProviderNamePresent: true, ProviderName: provider.Name, ModelPresent: true, Model: "model1", WorkNamePresent: true, WorkName: "Task2 Agent Work"}, intPtr(updated.Version))
+	if err != nil || unchangedPair.Version != updated.Version+1 {
+		t.Fatalf("same provider/model prompt update after catalog outage = %+v, %v", unchangedPair, err)
 	}
 	if _, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, RuleNamesPresent: true, RuleNames: []string{}, ExpectedActiveIDPresent: false}, intPtr(int64(updated.Version))); err != nil {
 		t.Fatal(err)
