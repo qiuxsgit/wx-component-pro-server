@@ -91,28 +91,32 @@ type AssetUpsertResult struct {
 }
 
 type AgentPatch struct {
-	NamePresent             bool
-	Name                    string
-	RolePresent             bool
-	Role                    string
-	ProviderNamePresent     bool
-	ProviderName            string
-	ModelPresent            bool
-	Model                   string
-	ModelNamePresent        bool
-	ModelName               string
-	PersonaNamePresent      bool
-	PersonaName             string
-	WorkNamePresent         bool
-	WorkName                string
-	RuleNamesPresent        bool
-	RuleNames               []string
-	SkillNamesPresent       bool
-	SkillNames              []string
-	EnabledPresent          bool
-	Enabled                 bool
-	ExpectedActiveIDPresent bool
-	ExpectedActiveID        *int64
+	NamePresent              bool
+	Name                     string
+	RolePresent              bool
+	Role                     string
+	ProviderNamePresent      bool
+	ProviderName             string
+	ModelPresent             bool
+	Model                    string
+	ModelNamePresent         bool
+	ModelName                string
+	PersonaNamePresent       bool
+	PersonaName              string
+	WorkNamePresent          bool
+	WorkName                 string
+	RuleNamesPresent         bool
+	RuleNames                []string
+	SkillNamesPresent        bool
+	SkillNames               []string
+	EnabledPresent           bool
+	Enabled                  bool
+	ExpectedActiveIDPresent  bool
+	ExpectedActiveID         *int64
+	ExpectedProviderID       int64
+	ExpectedProviderName     string
+	ExpectedProviderBaseURL  string
+	ExpectedProviderProtocol string
 }
 
 type StageError struct {

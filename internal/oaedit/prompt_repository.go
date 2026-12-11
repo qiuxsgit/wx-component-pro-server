@@ -56,8 +56,10 @@ type promptQueryer interface {
 
 func listPrompts(ctx context.Context, db promptQueryer) ([]Prompt, error) {
 	rows, err := db.QueryContext(ctx, `SELECT p.id, p.kind, p.stage, p.name,
-		v.id, v.version, v.content, v.operator_id, v.created_at
-		FROM oa_prompt p JOIN oa_prompt_version v ON v.id = p.current_version_id AND v.prompt_id = p.id
+		latest.id, latest.version, COALESCE(p.content,latest.content), latest.operator_id, latest.created_at
+		FROM oa_prompt p
+		LEFT JOIN oa_prompt_version latest ON latest.prompt_id=p.id AND latest.version=(SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
+		WHERE p.content IS NOT NULL OR latest.id IS NOT NULL
 		ORDER BY p.id`)
 	if err != nil {
 		return nil, err
@@ -66,8 +68,20 @@ func listPrompts(ctx context.Context, db promptQueryer) ([]Prompt, error) {
 	items := make([]Prompt, 0)
 	for rows.Next() {
 		var p Prompt
-		if err := rows.Scan(&p.ID, &p.Kind, &p.Stage, &p.Name, &p.VersionID, &p.Version, &p.Content, &p.OperatorID, &p.UpdatedAt); err != nil {
+		var operator sql.NullInt64
+		var updated sql.NullTime
+		var version sql.NullInt64
+		var versionID sql.NullInt64
+		var content sql.NullString
+		if err := rows.Scan(&p.ID, &p.Kind, &p.Stage, &p.Name, &versionID, &version, &content, &operator, &updated); err != nil {
 			return nil, err
+		}
+		if !content.Valid {
+			continue
+		}
+		p.VersionID, p.Version, p.Content, p.UpdatedAt = versionID.Int64, int(version.Int64), content.String, updated.Time
+		if operator.Valid {
+			p.OperatorID = &operator.Int64
 		}
 		items = append(items, p)
 	}

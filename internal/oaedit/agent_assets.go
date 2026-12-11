@@ -42,8 +42,9 @@ func (r *AgentRepository) ListAssets(ctx context.Context, kind string) ([]AgentA
 	}
 	rows, err := r.models.db.QueryContext(ctx, `SELECT p.id,p.kind,p.name,p.content,
 		(SELECT COUNT(*) FROM oa_ai_agent a WHERE `+assetReferences+`),
-		COALESCE(v.version,(SELECT MAX(version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),v.created_at
-		FROM oa_prompt p LEFT JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id
+		COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),
+		(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
+		FROM oa_prompt p
 		WHERE p.kind=? AND p.content IS NOT NULL ORDER BY p.id`, kind)
 	if err != nil {
 		return nil, err
@@ -97,9 +98,9 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 		var version int
 		var updated sql.NullTime
 		var references int
-		if err := tx.QueryRowContext(ctx, `SELECT p.content,COALESCE(v.version,(SELECT MAX(version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),v.created_at,
+		if err := tx.QueryRowContext(ctx, `SELECT p.content,COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),
 			(SELECT COUNT(*) FROM oa_ai_agent a WHERE `+assetReferences+`)
-			FROM oa_prompt p LEFT JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id WHERE p.id=? AND p.kind=? FOR UPDATE`, id, kind).
+			FROM oa_prompt p WHERE p.id=? AND p.kind=? FOR UPDATE`, id, kind).
 			Scan(&currentContent, &version, &updated, &references); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrPromptNotFound
@@ -159,19 +160,31 @@ func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64
 			if item.WorkID == id {
 				prompts.Work = replacement
 			}
-			rules, _ := parseAIIDs(item.RuleIDs)
+			rules, err := stringsToIDs(item.RuleIDs)
+			if err != nil {
+				return err
+			}
 			for index, ruleID := range rules {
 				if ruleID == id && index < len(prompts.Rules) {
 					prompts.Rules[index] = replacement
 				}
 			}
-			skills, _ := parseAIIDs(item.SkillIDs)
-			for index, skillID := range skills {
-				if skillID == id {
-					prompts.Skills[item.Role] = replacement
-				}
-				_ = index
+			skills, err := stringsToIDs(item.SkillIDs)
+			if err != nil {
+				return err
 			}
+			skillBodies := make([]string, 0, len(skills))
+			for _, skillID := range skills {
+				var skillBody string
+				if err := tx.QueryRowContext(ctx, `SELECT content FROM oa_prompt WHERE id=? AND content IS NOT NULL`, skillID).Scan(&skillBody); err != nil {
+					return err
+				}
+				if skillID == id {
+					skillBody = replacement
+				}
+				skillBodies = append(skillBodies, skillBody)
+			}
+			prompts.Skills[item.Role] = strings.Join(skillBodies, "\n\n")
 		}
 		if err := validateAgentLength(prompts, item.Role); err != nil {
 			return err
@@ -192,9 +205,9 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 		var updated sql.NullTime
 		err := tx.QueryRowContext(ctx, `SELECT p.id,p.kind,p.name,p.content,
 			(SELECT COUNT(*) FROM oa_ai_agent a WHERE `+assetReferences+`),
-			COALESCE(v.version,(SELECT MAX(version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),v.created_at
-			FROM oa_prompt p LEFT JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id
-			WHERE p.kind=? AND p.name=? FOR UPDATE`, kind, name).Scan(&item.ID, &item.Kind, &item.Name, &content, &item.References, &out.Version, &updated)
+			COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),
+			(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
+			FROM oa_prompt p WHERE p.kind=? AND p.name=? FOR UPDATE`, kind, name).Scan(&item.ID, &item.Kind, &item.Name, &content, &item.References, &out.Version, &updated)
 		if errors.Is(err, sql.ErrNoRows) {
 			if expected != nil || !patch.ContentPresent {
 				return ErrPromptConflict
@@ -229,6 +242,9 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 		item.Content = content.String
 		item.UpdatedAt = updated.Time
 		if !content.Valid {
+			if expected == nil || *expected != out.Version {
+				return ErrPromptConflict
+			}
 			if !patch.ContentPresent {
 				return ErrPromptNotFound
 			}
@@ -294,7 +310,7 @@ func (r *AgentRepository) DeleteAssetByName(ctx context.Context, kind, name stri
 		var id int64
 		var version int
 		var content sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT p.id,COALESCE(v.version,(SELECT MAX(version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),p.content FROM oa_prompt p LEFT JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id WHERE p.kind=? AND p.name=? FOR UPDATE`, kind, strings.TrimSpace(name)).Scan(&id, &version, &content); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT p.id,COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),p.content FROM oa_prompt p WHERE p.kind=? AND p.name=? FOR UPDATE`, kind, strings.TrimSpace(name)).Scan(&id, &version, &content); errors.Is(err, sql.ErrNoRows) {
 			return ErrPromptNotFound
 		} else if err != nil {
 			return err
@@ -305,7 +321,14 @@ func (r *AgentRepository) DeleteAssetByName(ctx context.Context, kind, name stri
 		if version != expected {
 			return ErrPromptConflict
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE oa_prompt SET content=NULL,current_version_id=0 WHERE id=?`, id)
+		refs, err := assetRefCount(ctx, tx, id, kind)
+		if err != nil {
+			return err
+		}
+		if refs != 0 {
+			return ErrAIReferenced
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE oa_prompt SET content=NULL,current_version_id=0 WHERE id=?`, id)
 		return err
 	})
 }

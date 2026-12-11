@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -407,38 +406,48 @@ func (r *AgentRepository) Resolve(ctx context.Context, role AgentRole) (AgentRun
 
 func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatch, expected *int) (AgentSummary, error) {
 	var out AgentSummary
-	if !patch.NamePresent || strings.TrimSpace(patch.Name) == "" {
+	if !patch.NamePresent || strings.TrimSpace(patch.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(patch.Name)) > 80 {
 		return out, ErrAgentInput
 	}
 	name := strings.TrimSpace(patch.Name)
-	if patch.ProviderNamePresent || patch.ModelPresent {
-		providerName := strings.TrimSpace(patch.ProviderName)
-		if !patch.ProviderNamePresent {
-			providerName = ""
-		}
-		var providerID int64
-		var err error
-		if providerName != "" {
-			err = r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, providerName).Scan(&providerID)
-		} else {
-			err = sql.ErrNoRows
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var expectedProvider providerConnection
+	var expectedModel string
+	var expectedProviderFound bool
+	var lookupProviderName string
+	if patch.ProviderNamePresent {
+		lookupProviderName = strings.TrimSpace(patch.ProviderName)
+	} else {
+		_ = r.models.db.QueryRowContext(ctx, `SELECT provider.name FROM oa_ai_agent a JOIN oa_ai_provider provider ON provider.id=a.provider_id WHERE a.name=?`, name).Scan(&lookupProviderName)
+	}
+	if lookupProviderName != "" {
+		if err := r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, lookupProviderName).Scan(&patch.ExpectedProviderID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return out, ErrProviderNotFound
+			}
 			return out, err
 		}
-		if providerID != 0 {
-			provider, err := readProvider(ctx, r.models.db, providerID)
-			if err != nil {
-				return out, err
-			}
-			catalog, err := r.models.providerModels(ctx, provider)
-			if err != nil {
-				return out, err
-			}
-			model := strings.TrimSpace(patch.Model)
-			if patch.ModelPresent && !containsUpstreamModel(catalog, model) {
-				return out, ErrModelNotFound
-			}
+		var providerErr error
+		expectedProvider, providerErr = readProvider(ctx, r.models.db, patch.ExpectedProviderID)
+		if providerErr != nil {
+			return out, providerErr
+		}
+		patch.ExpectedProviderName = expectedProvider.Name
+		patch.ExpectedProviderBaseURL = expectedProvider.BaseURL
+		patch.ExpectedProviderProtocol = expectedProvider.Protocol
+		expectedProviderFound = true
+	}
+	if patch.ModelPresent {
+		expectedModel = strings.TrimSpace(patch.Model)
+	} else {
+		_ = r.models.db.QueryRowContext(ctx, `SELECT model FROM oa_ai_agent WHERE name=?`, name).Scan(&expectedModel)
+	}
+	if expectedProviderFound {
+		catalog, err := r.models.providerModels(ctx, expectedProvider)
+		if err != nil {
+			return out, err
+		}
+		if !containsUpstreamModel(catalog, expectedModel) {
+			return out, ErrModelNotFound
 		}
 	}
 	err := r.models.aiWrite(ctx, func(tx *sql.Tx) error {
@@ -506,6 +515,9 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 		}
 		if modelName == "" {
 			modelName = model
+		}
+		if utf8.RuneCountInString(modelName) > 160 {
+			return ErrAgentInput
 		}
 		personaID, err := resolveAssetID(ctx, tx, "persona", old.PersonaID, patch.PersonaNamePresent, patch.PersonaName)
 		if err != nil {
@@ -576,6 +588,12 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 			if nullableID(active) != nullableID(patch.ExpectedActiveID) {
 				return ErrAgentChanged
 			}
+			if expectedProviderFound {
+				current, err := readProvider(ctx, tx, patch.ExpectedProviderID)
+				if err != nil || current.Name != patch.ExpectedProviderName || current.BaseURL != patch.ExpectedProviderBaseURL || current.Protocol != patch.ExpectedProviderProtocol {
+					return ErrAgentChanged
+				}
+			}
 			if candidate.Enabled {
 				if active != nil && *active != candidate.ID {
 					if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, *active); err != nil {
@@ -620,7 +638,7 @@ func resolveAssetID(ctx context.Context, tx *sql.Tx, kind string, current int64,
 
 func resolveAssetIDs(ctx context.Context, tx *sql.Tx, kind string, current []string, present bool, names []string) ([]int64, error) {
 	if !present {
-		return parseAIIDs(current)
+		return stringsToIDs(current)
 	}
 	ids := make([]int64, 0, len(names))
 	for _, name := range names {
@@ -630,7 +648,20 @@ func resolveAssetIDs(ctx context.Context, tx *sql.Tx, kind string, current []str
 		}
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
+	return ids, nil
+}
+
+func stringsToIDs(values []string) ([]int64, error) {
+	ids := make([]int64, 0, len(values))
+	seen := make(map[int64]bool, len(values))
+	for _, value := range values {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id == 0 || seen[id] {
+			return nil, ErrAgentInput
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
 	return ids, nil
 }
 
@@ -674,46 +705,58 @@ func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (Promp
 	if len(wanted) != 2+len(rules)+len(skills) {
 		return PromptSnapshot{}, ErrAgentInput
 	}
-	ids := slices.Sorted(maps.Keys(wanted))
+	ids := make([]int64, 0, len(wanted))
+	ids = append(ids, item.PersonaID, item.WorkID)
+	ids = append(ids, rules...)
+	ids = append(ids, skills...)
 	args := make([]any, 0, len(ids))
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	placeholders := strings.Repeat("?,", len(ids)-1) + "?"
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,content FROM oa_prompt WHERE content IS NOT NULL AND id IN (`+placeholders+`) ORDER BY id`, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,content FROM oa_prompt WHERE content IS NOT NULL AND id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return PromptSnapshot{}, err
 	}
 	defer rows.Close() //nolint:errcheck // Read-only cursor.
-	var out PromptSnapshot
-	var skillText []string
+	var ruleText = make(map[int64]string, len(rules))
+	var skillText = make(map[int64]string, len(skills))
+	var personaText, workText string
 	for rows.Next() {
 		var id int64
 		var kind, content string
 		if err := rows.Scan(&id, &kind, &content); err != nil {
-			return out, err
+			return PromptSnapshot{}, err
 		}
 		if wanted[id] != kind {
-			return out, ErrAgentInput
+			return PromptSnapshot{}, ErrAgentInput
 		}
 		delete(wanted, id)
 		switch kind {
 		case "persona":
-			out.Persona = content
+			personaText = content
 		case "work":
-			out.Work = content
+			workText = content
 		case "rule":
-			out.Rules = append(out.Rules, content)
+			ruleText[id] = content
 		case "skill":
-			skillText = append(skillText, content)
+			skillText[id] = content
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return out, err
+		return PromptSnapshot{}, err
 	}
 	if len(wanted) != 0 {
-		return out, ErrAgentInput
+		return PromptSnapshot{}, ErrAgentInput
 	}
-	out.Skills = map[string]string{item.Role: strings.Join(skillText, "\n\n")}
+	out := PromptSnapshot{Persona: personaText, Work: workText, Skills: map[string]string{}}
+	for _, id := range rules {
+		out.Rules = append(out.Rules, ruleText[id])
+	}
+	var skillsBody []string
+	for _, id := range skills {
+		skillsBody = append(skillsBody, skillText[id])
+	}
+	out.Skills[item.Role] = strings.Join(skillsBody, "\n\n")
 	return out, nil
 }
