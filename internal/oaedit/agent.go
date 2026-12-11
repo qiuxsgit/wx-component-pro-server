@@ -79,10 +79,11 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 	}
 	count := 0
 	startedContent := false
-	system := a.prompts.systemPrompt(stage)
-	if req.Operation == "compose" {
-		system += "\n本次为成稿任务。第一行只输出紧凑 JSON 对象，字段为 title、digest、image_hint，值均为中文字符串。紧接着换行输出纯文本正文，段落之间用空行。不要在正文里重复标题或摘要，不要编造产品事实。"
+	promptStage := stage
+	if stage == "write" && req.Operation == "compose" {
+		promptStage = "compose"
 	}
+	system := a.prompts.systemPrompt(promptStage)
 	err = a.model.Stream(stageCtx, system, string(input), func(delta ModelDelta) error {
 		if !startedContent && delta.Reasoning != "" {
 			if err := emit(Event{Type: "reasoning", Text: reasoningTail(delta.Reasoning)}); err != nil {

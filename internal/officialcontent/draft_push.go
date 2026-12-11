@@ -183,7 +183,7 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 
 	articles := make([]wxopen.OfficialArticle, len(draft.Articles))
 	for i, local := range draft.Articles {
-		value, err := s.preparePushArticle(ctx, scope, local)
+		value, err := s.preparePushArticle(ctx, scope, id, local)
 		if err != nil {
 			var input InputError
 			message := "图片或草稿准备失败，请核对后重试"
@@ -219,7 +219,7 @@ func canUpdatePlatformWechat(current []string, prior pushAttempt) bool {
 	return true
 }
 
-func (s *Service) preparePushArticle(ctx context.Context, scope Scope, local PlatformArticle) (wxopen.OfficialArticle, error) {
+func (s *Service) preparePushArticle(ctx context.Context, scope Scope, draftID int64, local PlatformArticle) (wxopen.OfficialArticle, error) {
 	check := local
 	if check.CoverAssetID != "" {
 		check.ThumbMediaID = "local-cover"
@@ -233,7 +233,7 @@ func (s *Service) preparePushArticle(ctx context.Context, scope Scope, local Pla
 		if id == 0 {
 			return nil
 		}
-		mapping, err := s.platformAssetMedia(ctx, scope, id, "")
+		mapping, err := s.platformBodyImage(ctx, scope, id)
 		if err != nil {
 			return err
 		}
@@ -246,7 +246,7 @@ func (s *Service) preparePushArticle(ctx context.Context, scope Scope, local Pla
 	local.Content = renderPlatformHTML(root)
 	if local.CoverAssetID != "" {
 		id, _ := strconv.ParseInt(local.CoverAssetID, 10, 64)
-		mapping, err := s.platformAssetMedia(ctx, scope, id, local.ID)
+		mapping, err := s.platformCoverMedia(ctx, scope, draftID, local.ID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -256,56 +256,90 @@ func (s *Service) preparePushArticle(ctx context.Context, scope Scope, local Pla
 	return out, validateArticle(out)
 }
 
-func (s *Service) platformAssetMedia(ctx context.Context, scope Scope, id int64, articleID string) (string, error) {
+func (s *Service) platformBodyImage(ctx context.Context, scope Scope, id int64) (string, error) {
 	asset, err := s.DraftAsset(ctx, scope, id)
 	if err != nil {
 		return "", err
 	}
-	mapped, err := s.Jobs.platformAssetMapping(ctx, scope.AppID, asset, articleID)
+	mapped, err := s.Jobs.platformAssetMapping(ctx, scope.AppID, asset, "")
 	if err == nil {
 		return mapped, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	lock, err := s.lockDraft(ctx, scope.AppID, "media:"+revision([]any{asset.GFSOrigin, asset.GFSFileID, articleID}))
+	lock, err := s.lockDraft(ctx, scope.AppID, "media:"+revision([]any{asset.GFSOrigin, asset.GFSFileID, ""}))
 	if err != nil {
 		return "", err
 	}
 	defer lock()
-	mapped, err = s.Jobs.platformAssetMapping(ctx, scope.AppID, asset, articleID)
+	mapped, err = s.Jobs.platformAssetMapping(ctx, scope.AppID, asset, "")
 	if !errors.Is(err, sql.ErrNoRows) {
 		return mapped, err
 	}
-	data, kind, err := s.ReadDraftAsset(ctx, scope, id)
+	uploaded, err := s.uploadWechatDraftImage(ctx, scope, id, true)
 	if err != nil {
 		return "", err
+	}
+	if !wechatContentImage(uploaded.URL) {
+		return "", errors.New("微信未返回图片素材")
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return uploaded.URL, s.Jobs.savePlatformBodyMapping(saveCtx, scope.AppID, asset, uploaded.URL)
+}
+
+func (s *Service) platformCoverMedia(ctx context.Context, scope Scope, draftID int64, articleID string, id int64) (string, error) {
+	asset, err := s.DraftAsset(ctx, scope, id)
+	if err != nil {
+		return "", err
+	}
+	previous, err := s.Jobs.platformCoverUpload(ctx, scope, draftID, articleID)
+	if err != nil {
+		return "", err
+	}
+	if previous.GFSOrigin == asset.GFSOrigin && previous.GFSFileID == asset.GFSFileID && previous.MediaID != "" {
+		return previous.MediaID, nil
+	}
+	var mediaID string
+	if previous.MediaID == "" {
+		// Older versions recorded covers in the shared mapping table. Carry the current cover forward on first use.
+		mediaID, err = s.Jobs.platformAssetMapping(ctx, scope.AppID, asset, articleID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	if mediaID == "" {
+		uploaded, err := s.uploadWechatDraftImage(ctx, scope, id, false)
+		if err != nil {
+			return "", err
+		}
+		mediaID = uploaded.MediaID
+	}
+	if mediaID == "" {
+		return "", errors.New("微信未返回封面素材")
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return mediaID, s.Jobs.savePlatformCoverUpload(saveCtx, scope, draftID, articleID, asset, mediaID)
+}
+
+func (s *Service) uploadWechatDraftImage(ctx context.Context, scope Scope, id int64, inline bool) (wxopen.OfficialUpload, error) {
+	data, kind, err := s.ReadDraftAsset(ctx, scope, id)
+	if err != nil {
+		return wxopen.OfficialUpload{}, err
 	}
 	name := "draft.jpg"
 	if kind == "image/png" {
 		name = "draft.png"
 	}
-	inline := articleID == ""
 	if inline {
 		data, name, err = inlineWechatImage(data, name)
 		if err != nil {
-			return "", err
+			return wxopen.OfficialUpload{}, err
 		}
 	}
-	uploaded, err := s.UploadMaterial(ctx, scope, MaterialUpload{Kind: "image", Name: name, Size: int64(len(data)), File: bytes.NewReader(data)}, inline)
-	if err != nil {
-		return "", err
-	}
-	mapped = uploaded.MediaID
-	if inline {
-		mapped = uploaded.URL
-	}
-	if mapped == "" || inline && !wechatContentImage(mapped) {
-		return "", errors.New("微信未返回图片素材")
-	}
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	return mapped, s.Jobs.savePlatformAssetMapping(saveCtx, scope.AppID, asset, articleID, mapped)
+	return s.UploadMaterial(ctx, scope, MaterialUpload{Kind: "image", Name: name, Size: int64(len(data)), File: bytes.NewReader(data)}, inline)
 }
 
 func inlineWechatImage(data []byte, name string) ([]byte, string, error) {

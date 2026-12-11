@@ -384,6 +384,9 @@ func validateAgentLength(prompts PromptSnapshot, stage string) error {
 	if utf8.RuneCountInString(prompts.systemPrompt(stage)) > 16000 {
 		return ErrPromptTooLong
 	}
+	if stage == "write" && utf8.RuneCountInString(prompts.systemPrompt("compose")) > 16000 {
+		return ErrPromptTooLong
+	}
 	return nil
 }
 

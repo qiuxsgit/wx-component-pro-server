@@ -1,6 +1,7 @@
 package oaedit
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,33 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestComposeUsesSeparateOutputContract(t *testing.T) {
+	for _, operation := range []string{"compose", "write"} {
+		t.Run(operation, func(t *testing.T) {
+			writer := NewAgent(modelFunc(func(_ context.Context, system, _ string, emit func(string) error) error {
+				oldContract := strings.Contains(system, outputContracts["write"])
+				if oldContract != (operation == "write") {
+					t.Fatalf("ordinary write contract present=%v in %s", oldContract, operation)
+				}
+				if operation == "compose" {
+					if !strings.Contains(system, "image_hint") || !strings.Contains(system, "读者") {
+						t.Fatal("compose prompt did not include metadata and reader guidance")
+					}
+					return emit("{\"title\":\"第一笔怎么记\",\"digest\":\"打开记账页\",\"image_hint\":\"现有记账页截图\"}\n正文")
+				}
+				return emit("正文")
+			}))
+			formatter := NewAgent(modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+				return emit("[]")
+			}))
+			req := Request{Operation: operation, Instruction: "介绍一句话记账"}
+			if err := NewComposeAgent(writer, formatter).Run(t.Context(), req, func(Event) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestPromptOrderOnWire(t *testing.T) {
 	type message struct {

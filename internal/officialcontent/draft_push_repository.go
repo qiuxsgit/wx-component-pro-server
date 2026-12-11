@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 )
 
 const pushColumns = "id,draft_version,media_id,state,started_at,articles,baseline"
@@ -154,12 +155,39 @@ func (r *Repository) platformAssetMapping(ctx context.Context, appID string, ass
 	return media, err
 }
 
-func (r *Repository) savePlatformAssetMapping(ctx context.Context, appID string, asset DraftAsset, articleID, media string) error {
+func (r *Repository) savePlatformBodyMapping(ctx context.Context, appID string, asset DraftAsset, media string) error {
 	return r.ids.Insert(ctx, "official_draft_media", func(id int64) error {
 		_, err := r.db.ExecContext(ctx, `INSERT INTO official_draft_media (id,appid,gfs_origin,gfs_file_id,article_id,media_value)
-			VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE media_value=media_value`, id, appID, asset.GFSOrigin, asset.GFSFileID, articleID, media)
+			VALUES (?,?,?,?,'',?)`, id, appID, asset.GFSOrigin, asset.GFSFileID, media)
 		return err
 	})
+}
+
+type platformCoverUpload struct {
+	GFSOrigin string `json:"gfs_origin"`
+	GFSFileID int64  `json:"gfs_file_id"`
+	MediaID   string `json:"media_id"`
+}
+
+func (r *Repository) platformCoverUpload(ctx context.Context, scope Scope, draftID int64, articleID string) (platformCoverUpload, error) {
+	var upload platformCoverUpload
+	var raw []byte
+	err := r.db.QueryRowContext(ctx, `SELECT JSON_EXTRACT(cover_uploads, ?) FROM official_platform_draft
+		WHERE tenant_id=? AND appid=? AND id=?`, `$."`+articleID+`"`, scope.TenantID, scope.AppID, draftID).Scan(&raw)
+	if err != nil || len(raw) == 0 {
+		return upload, err
+	}
+	return upload, json.Unmarshal(raw, &upload)
+}
+
+func (r *Repository) savePlatformCoverUpload(ctx context.Context, scope Scope, draftID int64, articleID string, asset DraftAsset, mediaID string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE official_platform_draft
+		SET cover_uploads=JSON_SET(COALESCE(cover_uploads, JSON_OBJECT()), ?,
+			JSON_OBJECT('gfs_origin', ?, 'gfs_file_id', ?, 'media_id', ?))
+		WHERE tenant_id=? AND appid=? AND id=?
+			AND JSON_CONTAINS(articles, JSON_OBJECT('id', ?, 'cover_asset_id', ?))`,
+		`$."`+articleID+`"`, asset.GFSOrigin, asset.GFSFileID, mediaID, scope.TenantID, scope.AppID, draftID, articleID, strconv.FormatInt(asset.ID, 10))
+	return err
 }
 
 func (s *Service) PlatformDraftLink(ctx context.Context, scope Scope, mediaID string) (int64, error) {
