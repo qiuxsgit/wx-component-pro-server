@@ -1,18 +1,24 @@
+//go:build acceptance
+
 package oaedit
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
+
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sqlscript"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
 type documentBaselineResource struct {
@@ -46,15 +52,13 @@ type documentBaselineAgentFile struct {
 }
 
 func TestDocumentBaseline(t *testing.T) {
-	root := os.Getenv("WXCP_WORKSPACE_ROOT")
-	if root == "" {
-		t.Skip("workspace baseline acceptance requires WXCP_WORKSPACE_ROOT")
-	}
+	root := acceptanceWorkspaceRoot(t)
 	docsDir := filepath.Join(root, "docs", "ai-agents")
 	sqlPath := filepath.Join(root, "wx-component-pro-server", "sqls", "develop", "develop.sql")
 	if _, err := os.Stat(docsDir); err != nil {
 		t.Fatalf("workspace Agent documents unavailable: %v", err)
 	}
+	assertBaselineInventory(t, docsDir)
 	seed, err := parsePromptSeed(sqlPath)
 	if err != nil {
 		t.Fatal(err)
@@ -62,14 +66,15 @@ func TestDocumentBaseline(t *testing.T) {
 	if len(seed) != 14 {
 		t.Fatalf("parsed %d prompt seed rows, want 14", len(seed))
 	}
+	assertSeedPromptIDs(t, seed)
 	for _, resource := range seed {
 		path := filepath.Join(docsDir, resourcePath(resource))
 		doc, err := readMarkdownResource(path)
 		if err != nil {
 			t.Fatalf("read %s (id=%d kind=%q name=%q): %v", path, resource.ID, resource.Kind, resource.Name, err)
 		}
-		if doc["name"] != resource.Name || doc["kind"] != resource.Kind {
-			t.Errorf("%s front matter = name %q kind %q, want name %q kind %q", path, doc["name"], doc["kind"], resource.Name, resource.Kind)
+		if doc["name"] != resource.Name || doc["kind"] != resource.Kind || len(doc) != 3 || doc["name"] == "" || doc["kind"] == "" {
+			t.Errorf("%s has invalid front matter: %#v", path, doc)
 		}
 		if normalizeDocumentBody(doc["body"]) != normalizeDocumentBody(resource.Content) {
 			t.Errorf("%s body differs from SQL seed", path)
@@ -83,6 +88,7 @@ func TestDocumentBaseline(t *testing.T) {
 	if len(agents) != 4 {
 		t.Fatalf("parsed %d Agent seed rows, want 4", len(agents))
 	}
+	assertSeedAgents(t, agents)
 	byResource := make(map[string]documentBaselineResource, len(seed))
 	for _, resource := range seed {
 		byResource[resource.Kind+"/"+resource.Name] = resource
@@ -91,6 +97,9 @@ func TestDocumentBaseline(t *testing.T) {
 		doc, err := readAgentYAML(filepath.Join(docsDir, "agents", path))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !doc.Enabled || doc.Name == "" || doc.Role == "" || doc.PersonaName == "" || doc.WorkName == "" || len(doc.RuleNames) == 0 || len(doc.SkillNames) == 0 {
+			t.Errorf("%s has incomplete Agent YAML: %+v", path, doc)
 		}
 		if doc.ProviderName != "${AI_PROVIDER_NAME}" || doc.Model != "${AI_MODEL_ID}" || doc.ModelName != "${AI_MODEL_ID}" {
 			t.Errorf("%s deployment placeholders are not preserved: provider=%q model=%q model_name=%q", path, doc.ProviderName, doc.Model, doc.ModelName)
@@ -123,7 +132,17 @@ func TestDocumentBaseline(t *testing.T) {
 	}
 
 	t.Run("isolated MySQL seed", func(t *testing.T) {
-		db := testdb.Open(t)
+		db, databaseName := openDisposableBaselineDB(t)
+		statements, err := agentBaselineMigrationStatements(t, sqlPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sqlscript.Execute(t.Context(), db, databaseName, statements, io.Discard); err != nil {
+			t.Fatalf("Agent migration: %v", err)
+		}
+		if err := assertDatabaseSeed(t, db); err != nil {
+			t.Fatal(err)
+		}
 		for _, resource := range seed {
 			var kind, name, content string
 			if err := db.QueryRowContext(t.Context(), `SELECT kind,name,COALESCE(content,'') FROM oa_prompt WHERE id=?`, resource.ID).Scan(&kind, &name, &content); err != nil {
@@ -155,15 +174,8 @@ func TestDocumentBaseline(t *testing.T) {
 }
 
 func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
-	root := os.Getenv("WXCP_WORKSPACE_ROOT")
-	if root == "" || os.Getenv(testdb.DSNEnv) == "" {
-		t.Skip("workspace baseline acceptance requires WXCP_WORKSPACE_ROOT and WXC_TEST_DSN")
-	}
-	db := testdb.Open(t)
-	var databaseName string
-	if err := db.QueryRowContext(t.Context(), `SELECT DATABASE()`).Scan(&databaseName); err != nil {
-		t.Fatal(err)
-	}
+	root := acceptanceWorkspaceRoot(t)
+	db, databaseName := openDisposableBaselineDB(t)
 	statements, err := agentBaselineMigrationStatements(t, filepath.Join(root, "wx-component-pro-server", "sqls", "develop", "develop.sql"))
 	if err != nil {
 		t.Fatal(err)
@@ -173,9 +185,18 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	}
 	const customPrompt = "测试环境的自定义材料规则"
 	const customAgent = "测试环境自定义 Agent"
-	testdb.Exec(t, db, `UPDATE oa_prompt SET content=? WHERE id=-42`, customPrompt)
-	testdb.Exec(t, db, `UPDATE oa_prompt SET content=NULL WHERE id=-22`)
-	testdb.Exec(t, db, `UPDATE oa_ai_agent SET name=? WHERE id=-11`, customAgent)
+	if err := execBaseline(t, db, `UPDATE oa_prompt SET content=? WHERE id=-42`, customPrompt); err != nil {
+		t.Fatal(err)
+	}
+	if err := execBaseline(t, db, `UPDATE oa_ai_agent SET persona_id=-21 WHERE id=-12`); err != nil {
+		t.Fatal(err)
+	}
+	if err := execBaseline(t, db, `UPDATE oa_prompt SET content=NULL WHERE id=-22`); err != nil {
+		t.Fatal(err)
+	}
+	if err := execBaseline(t, db, `UPDATE oa_ai_agent SET name=? WHERE id=-11`, customAgent); err != nil {
+		t.Fatal(err)
+	}
 	var customRoleID, activeAgentID sql.NullInt64
 	if err := db.QueryRowContext(t.Context(), `SELECT role_id,active_agent_id FROM oa_ai_agent a JOIN oa_ai_role r ON r.id=a.role_id WHERE a.id=-11`).Scan(&customRoleID, &activeAgentID); err != nil {
 		t.Fatal(err)
@@ -208,6 +229,78 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	}
 }
 
+func acceptanceWorkspaceRoot(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("WXCP_WORKSPACE_ROOT")
+	if root == "" {
+		t.Fatal("acceptance prerequisite missing: set WXCP_WORKSPACE_ROOT to the parent workspace")
+	}
+	if _, err := os.Stat(filepath.Join(root, "docs", "ai-agents")); err != nil {
+		t.Fatalf("acceptance prerequisite invalid WXCP_WORKSPACE_ROOT=%q: %v", root, err)
+	}
+	if os.Getenv("WXC_TEST_DSN") == "" {
+		t.Fatal("acceptance prerequisite missing: set WXC_TEST_DSN to a disposable MySQL server DSN")
+	}
+	return root
+}
+
+func openDisposableBaselineDB(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	baseDSN := os.Getenv("WXC_TEST_DSN")
+	cfg, err := mysql.ParseDSN(baseDSN)
+	if err != nil {
+		t.Fatalf("parse WXC_TEST_DSN: %v", err)
+	}
+	if cfg.DBName == "" {
+		t.Fatal("WXC_TEST_DSN must include a database name for disposable schema creation")
+	}
+	adminCfg := *cfg
+	adminCfg.DBName = ""
+	adminDB, err := sql.Open("mysql", adminCfg.FormatDSN())
+	if err != nil {
+		t.Fatalf("open MySQL admin connection: %v", err)
+	}
+	t.Cleanup(func() { _ = adminDB.Close() })
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		t.Fatal(err)
+	}
+	databaseName := "wxcp_accept_" + hex.EncodeToString(suffix[:])
+	if _, err := adminDB.Exec("CREATE DATABASE `" + databaseName + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		t.Fatalf("create disposable database: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = adminDB.Exec("DROP DATABASE `" + databaseName + "`")
+	})
+	dbCfg := *cfg
+	dbCfg.DBName = databaseName
+	db, err := sql.Open("mysql", dbCfg.FormatDSN())
+	if err != nil {
+		t.Fatalf("open disposable database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, statement := range []string{
+		`CREATE TABLE oa_prompt (id BIGINT NOT NULL, kind VARCHAR(12) NOT NULL, stage VARCHAR(12) NOT NULL DEFAULT '', name VARCHAR(40) NOT NULL, current_version_id BIGINT NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE oa_prompt_version (id BIGINT NOT NULL, prompt_id BIGINT NOT NULL, version INT NOT NULL, content TEXT NOT NULL, operator_id BIGINT NULL, created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), PRIMARY KEY (id), UNIQUE KEY uk_oa_prompt_version (prompt_id, version)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE oa_model (id BIGINT NOT NULL, name VARCHAR(40) NOT NULL, endpoint VARCHAR(1024) NOT NULL, model VARCHAR(128) NOT NULL, input_cost DECIMAL(18,8) NOT NULL, output_cost DECIMAL(18,8) NOT NULL, markup DECIMAL(18,8) NOT NULL, key_enc TEXT NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE oa_model_selection (id BIGINT NOT NULL, model_id BIGINT NULL, PRIMARY KEY (id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE oa_credit_config (id BIGINT NOT NULL, enabled TINYINT NOT NULL DEFAULT 0, point_value DECIMAL(18,8) NOT NULL, model_id BIGINT NOT NULL DEFAULT 0, input_limit BIGINT NOT NULL DEFAULT 0, output_limit BIGINT NOT NULL DEFAULT 0, output_field VARCHAR(24) NOT NULL DEFAULT '', PRIMARY KEY (id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`INSERT INTO oa_model (id,name,endpoint,model,input_cost,output_cost,markup,key_enc) VALUES (-101,'测试模型','http://model.invalid/v1/chat/completions','test-model',0,0,1,'test-key')`,
+		`INSERT INTO oa_model_selection (id,model_id) VALUES (-1,-101)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("create migration fixture: %v", err)
+		}
+	}
+	return db, databaseName
+}
+
+func execBaseline(t *testing.T, db *sql.DB, query string, args ...any) error {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), query, args...)
+	return err
+}
+
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -226,6 +319,122 @@ func agentBaselineMigrationStatements(t *testing.T, path string) ([]sqlscript.St
 		return nil, fmt.Errorf("Agent migration transaction not found")
 	}
 	return sqlscript.Split([]byte(section + "COMMIT;"))
+}
+
+func assertSeedPromptIDs(t *testing.T, seed map[int64]documentBaselineResource) {
+	t.Helper()
+	for _, id := range []int64{-21, -22, -23, -24, -31, -32, -33, -34, -41, -42, -51, -52, -53, -54} {
+		if _, ok := seed[id]; !ok {
+			t.Errorf("missing required seeded prompt ID %d", id)
+		}
+	}
+}
+
+func assertSeedAgents(t *testing.T, agents []documentBaselineAgent) {
+	t.Helper()
+	expected := map[int64]struct {
+		roleID, persona, work int64
+		rules, skills         []int64
+	}{
+		-11: {-1, -21, -31, []int64{-42, -41}, []int64{-51}},
+		-12: {-2, -22, -32, []int64{-42}, []int64{-52}},
+		-13: {-3, -23, -33, []int64{-42, -41}, []int64{-53}},
+		-14: {-4, -24, -34, []int64{-42}, []int64{-54}},
+	}
+	for _, agent := range agents {
+		want, ok := expected[agent.ID]
+		if !ok || agent.RoleID != want.roleID || agent.Persona != want.persona || agent.Work != want.work || !equalInt64s(agent.Rules, want.rules) || !equalInt64s(agent.Skills, want.skills) {
+			t.Errorf("Agent seed invariant failed for %d: %+v", agent.ID, agent)
+		}
+		delete(expected, agent.ID)
+	}
+	for id := range expected {
+		t.Errorf("missing required Agent seed ID %d", id)
+	}
+}
+
+func assertDatabaseSeed(t *testing.T, db *sql.DB) error {
+	t.Helper()
+	var promptCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM oa_prompt WHERE id IN (-21,-22,-23,-24,-31,-32,-33,-34,-41,-42,-51,-52,-53,-54)`).Scan(&promptCount); err != nil {
+		return err
+	}
+	if promptCount != 14 {
+		return fmt.Errorf("prompt seed IDs count=%d, want 14", promptCount)
+	}
+	var agentCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM oa_ai_agent WHERE id IN (-11,-12,-13,-14)`).Scan(&agentCount); err != nil {
+		return err
+	}
+	if agentCount != 4 {
+		return fmt.Errorf("Agent seed IDs count=%d, want 4", agentCount)
+	}
+	var roleCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM oa_ai_role WHERE id IN (-1,-2,-3,-4)`).Scan(&roleCount); err != nil {
+		return err
+	}
+	if roleCount != 4 {
+		return fmt.Errorf("role seed IDs count=%d, want 4", roleCount)
+	}
+	rows, err := db.QueryContext(t.Context(), `SELECT id,active_agent_id,legacy_seed_done FROM oa_ai_role WHERE id IN (-1,-2,-3,-4) ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, active int64
+		var done bool
+		if err := rows.Scan(&id, &active, &done); err != nil {
+			return err
+		}
+		if active != id-10 || !done {
+			return fmt.Errorf("role %d pointer=%d legacy_seed_done=%v", id, active, done)
+		}
+	}
+	return rows.Err()
+}
+
+func assertBaselineInventory(t *testing.T, docsDir string) {
+	t.Helper()
+	expected := map[string]bool{
+		"agents/continuer.yaml": true, "agents/formatter.yaml": true, "agents/reviewer.yaml": true, "agents/writer.yaml": true,
+		"personas/continuer.md": true, "personas/formatter.md": true, "personas/reviewer.md": true, "personas/writer.md": true,
+		"works/continuer.md": true, "works/formatter.md": true, "works/reviewer.md": true, "works/writer.md": true,
+		"rules/chinese-expression.md": true, "rules/material-and-facts.md": true,
+		"skills/continuing.md": true, "skills/formatting.md": true, "skills/reviewing.md": true, "skills/writing.md": true,
+		"workflow.md": true,
+	}
+	actual := make(map[string]bool)
+	err := filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || path == docsDir {
+			return nil
+		}
+		rel, err := filepath.Rel(docsDir, path)
+		if err != nil {
+			return err
+		}
+		actual[filepath.ToSlash(rel)] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actual) != len(expected) {
+		t.Fatalf("Agent document inventory has %d files, want %d: got=%v", len(actual), len(expected), actual)
+	}
+	for path := range expected {
+		if !actual[path] {
+			t.Errorf("missing expected Agent document %s", path)
+		}
+	}
+	for path := range actual {
+		if !expected[path] {
+			t.Errorf("unexpected Agent document %s", path)
+		}
+	}
 }
 
 func resourcePath(resource documentBaselineResource) string {
@@ -452,6 +661,7 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 	}
 	var out documentBaselineAgentFile
 	var list *[]string
+	seen := make(map[string]bool)
 	for _, raw := range strings.Split(strings.ReplaceAll(string(source), "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -465,9 +675,17 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 		if !ok {
 			return out, fmt.Errorf("invalid YAML line %q", line)
 		}
+		key = strings.TrimSpace(key)
+		if !isAgentYAMLKey(key) {
+			return out, fmt.Errorf("unknown YAML field %q", key)
+		}
+		if seen[key] {
+			return out, fmt.Errorf("duplicate YAML field %q", key)
+		}
+		seen[key] = true
 		list = nil
 		value = strings.TrimSpace(value)
-		switch strings.TrimSpace(key) {
+		switch key {
 		case "name":
 			out.Name = value
 		case "role":
@@ -493,6 +711,15 @@ func readAgentYAML(path string) (documentBaselineAgentFile, error) {
 		}
 	}
 	return out, nil
+}
+
+func isAgentYAMLKey(key string) bool {
+	switch key {
+	case "name", "role", "provider_name", "model", "model_name", "persona_name", "work_name", "rule_names", "skill_names", "enabled":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeDocumentBody(body string) string {
