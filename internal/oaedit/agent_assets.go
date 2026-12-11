@@ -71,35 +71,66 @@ func assetRefCount(ctx context.Context, tx *sql.Tx, id int64, kind string) (int,
 }
 
 func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, content string) (AgentAsset, error) {
-	item := AgentAsset{ID: id, Kind: kind, Name: strings.TrimSpace(name), Content: strings.TrimSpace(content)}
-	if !validAssetKind(kind) || item.Name == "" || utf8.RuneCountInString(item.Name) > 40 || item.Content == "" || utf8.RuneCountInString(item.Content) > 4000 {
-		return item, ErrAssetInput
+	name = strings.TrimSpace(name)
+	body, err := normalizeAssetContent(content)
+	if !validAssetKind(kind) || name == "" || utf8.RuneCountInString(name) > 40 || err != nil {
+		return AgentAsset{ID: id, Kind: kind, Name: name}, ErrAssetInput
 	}
-	err := r.models.aiWrite(ctx, func(tx *sql.Tx) error {
+	var out AgentAsset
+	err = r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		if id == 0 {
-			return r.models.ids.Insert(ctx, "oa_prompt", func(id int64) error {
-				item.ID = id
-				_, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt (id,kind,name,content,current_version_id) VALUES (?,?,?,?,0)`, id, kind, item.Name, item.Content)
+			out = AgentAsset{Kind: kind, Name: name, Content: body, Version: 1, UpdatedAt: time.Now()}
+			return r.models.ids.Insert(ctx, "oa_prompt", func(newID int64) error {
+				out.ID = newID
+				versionID, err := r.models.ids.Next(ctx, "oa_prompt_version")
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt_version(id,prompt_id,version,content) VALUES(?,?,1,?)`, versionID, newID, body); err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `INSERT INTO oa_prompt(id,kind,name,content,current_version_id) VALUES(?,?,?,?,?)`, newID, kind, name, body, versionID)
 				return err
 			})
 		}
-		refs, err := assetRefCount(ctx, tx, id, kind)
+		var currentContent sql.NullString
+		var version int
+		var updated sql.NullTime
+		var references int
+		if err := tx.QueryRowContext(ctx, `SELECT p.content,COALESCE(v.version,(SELECT MAX(version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),v.created_at,
+			(SELECT COUNT(*) FROM oa_ai_agent a WHERE `+assetReferences+`)
+			FROM oa_prompt p LEFT JOIN oa_prompt_version v ON v.id=p.current_version_id AND v.prompt_id=p.id WHERE p.id=? AND p.kind=? FOR UPDATE`, id, kind).
+			Scan(&currentContent, &version, &updated, &references); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPromptNotFound
+			}
+			return err
+		}
+		if err := checkSharedAssetLengthWithContent(ctx, tx, id, body); err != nil {
+			return err
+		}
+		versionID, err := r.models.ids.Next(ctx, "oa_prompt_version")
 		if err != nil {
 			return err
 		}
-		item.References = refs
-		if _, err := tx.ExecContext(ctx, `UPDATE oa_prompt SET name=?,content=? WHERE id=?`, item.Name, item.Content, id); err != nil {
+		next := version + 1
+		if _, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt_version(id,prompt_id,version,content) VALUES(?,?,?,?)`, versionID, id, next, body); err != nil {
 			return err
 		}
-		if refs == 0 {
-			return nil
+		if _, err := tx.ExecContext(ctx, `UPDATE oa_prompt SET name=?,content=?,current_version_id=? WHERE id=?`, name, body, versionID, id); err != nil {
+			return err
 		}
-		return checkSharedAssetLength(ctx, tx, id)
+		out = AgentAsset{ID: id, Kind: kind, Name: name, Content: body, References: references, Version: next, UpdatedAt: time.Now()}
+		return nil
 	})
-	return item, err
+	return out, err
 }
 
 func checkSharedAssetLength(ctx context.Context, tx *sql.Tx, id int64) error {
+	return checkSharedAssetLengthWithContent(ctx, tx, id, "")
+}
+
+func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64, replacement string) error {
 	rows, err := tx.QueryContext(ctx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE r.active_agent_id=a.id AND (`+assetReferences+`)`, id)
 	if err != nil {
 		return err
@@ -120,6 +151,27 @@ func checkSharedAssetLength(ctx context.Context, tx *sql.Tx, id int64) error {
 		prompts, err := readAgentPrompts(ctx, tx, item)
 		if err != nil {
 			return err
+		}
+		if replacement != "" {
+			if item.PersonaID == id {
+				prompts.Persona = replacement
+			}
+			if item.WorkID == id {
+				prompts.Work = replacement
+			}
+			rules, _ := parseAIIDs(item.RuleIDs)
+			for index, ruleID := range rules {
+				if ruleID == id && index < len(prompts.Rules) {
+					prompts.Rules[index] = replacement
+				}
+			}
+			skills, _ := parseAIIDs(item.SkillIDs)
+			for index, skillID := range skills {
+				if skillID == id {
+					prompts.Skills[item.Role] = replacement
+				}
+				_ = index
+			}
 		}
 		if err := validateAgentLength(prompts, item.Role); err != nil {
 			return err
@@ -197,7 +249,7 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 			item.Content = content.String
 		}
 		if patch.ContentPresent || !content.Valid {
-			if err := checkSharedAssetLength(ctx, tx, item.ID); err != nil {
+			if err := checkSharedAssetLengthWithContent(ctx, tx, item.ID, item.Content); err != nil {
 				return err
 			}
 		}

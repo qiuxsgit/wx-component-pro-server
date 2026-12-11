@@ -31,6 +31,13 @@ func operation(t []token) Operation {
 	if words(0, "CREATE", "TABLE") {
 		return CreateTable
 	}
+	if words(0, "SELECT") {
+		for _, tok := range t {
+			if tok.kind == 'i' && tok.word == "COLLIDING_IDS" {
+				return CollisionCheck
+			}
+		}
+	}
 	if words(0, "UPDATE") {
 		return UpdateRows
 	}

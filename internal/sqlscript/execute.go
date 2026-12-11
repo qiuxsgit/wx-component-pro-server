@@ -47,6 +47,24 @@ func Execute(ctx context.Context, db *sql.DB, expectedDatabase string, statement
 	}()
 
 	for _, stmt := range statements {
+		if stmt.Operation == CollisionCheck {
+			rows, queryErr := conn.QueryContext(ctx, stmt.raw)
+			if queryErr != nil {
+				return summary, fmt.Errorf("SQL collision preflight failed: line=%d: %w", stmt.StartLine, queryErr)
+			}
+			hasCollision := rows.Next()
+			rowsErr := rows.Err()
+			_ = rows.Close() //nolint:errcheck // The connection is closed after the migration.
+			if rowsErr != nil {
+				return summary, fmt.Errorf("SQL collision preflight failed: line=%d: %w", stmt.StartLine, rowsErr)
+			}
+			if hasCollision {
+				return summary, fmt.Errorf("SQL collision preflight found duplicate names: line=%d", stmt.StartLine)
+			}
+			summary.Executed++
+			_, _ = fmt.Fprintf(out, "operation=%s line=%d mysql_code=0\n", stmt.Operation, stmt.StartLine)
+			continue
+		}
 		_, execErr := conn.ExecContext(ctx, stmt.raw)
 		var mysqlErr *mysql.MySQLError
 		var code uint16

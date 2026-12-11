@@ -5,12 +5,13 @@ import "fmt"
 type Operation string
 
 const (
-	OtherSQL    Operation = "SQL"
-	CreateTable Operation = "CREATE_TABLE"
-	AddColumn   Operation = "ADD_COLUMN"
-	AddIndex    Operation = "ADD_INDEX"
-	UpdateRows  Operation = "UPDATE_ROWS"
-	InsertRows  Operation = "INSERT_ROWS"
+	OtherSQL       Operation = "SQL"
+	CreateTable    Operation = "CREATE_TABLE"
+	AddColumn      Operation = "ADD_COLUMN"
+	AddIndex       Operation = "ADD_INDEX"
+	UpdateRows     Operation = "UPDATE_ROWS"
+	InsertRows     Operation = "INSERT_ROWS"
+	CollisionCheck Operation = "COLLISION_CHECK"
 )
 
 type Statement struct {

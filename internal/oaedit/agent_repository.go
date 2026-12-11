@@ -266,7 +266,7 @@ func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (Ag
 		}
 		args := []any{in.Name, in.ProviderID, in.Model, in.ModelName, in.PersonaID, in.WorkID, rulesJSON, skillsJSON}
 		if id != 0 {
-			_, err = tx.ExecContext(ctx, `UPDATE oa_ai_agent SET name=?,provider_id=?,model=?,model_name=?,persona_id=?,work_id=?,rule_ids=?,skill_ids=? WHERE id=?`, append(args, id)...)
+			_, err = tx.ExecContext(ctx, `UPDATE oa_ai_agent SET name=?,provider_id=?,model=?,model_name=?,persona_id=?,work_id=?,rule_ids=?,skill_ids=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, append(args, id)...)
 			return err
 		}
 		return r.models.ids.Insert(ctx, "oa_ai_agent", func(id int64) error {
@@ -318,7 +318,24 @@ func (r *AgentRepository) SetActive(ctx context.Context, id int64, enabled bool,
 			next = &id
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE oa_ai_role SET active_agent_id=? WHERE id=?`, next, role)
-		return err
+		if err != nil {
+			return err
+		}
+		if enabled {
+			if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, id); err != nil {
+				return err
+			}
+			if previous != nil && *previous != id {
+				if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, *previous); err != nil {
+					return err
+				}
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return previous, err
 }
@@ -394,6 +411,36 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 		return out, ErrAgentInput
 	}
 	name := strings.TrimSpace(patch.Name)
+	if patch.ProviderNamePresent || patch.ModelPresent {
+		providerName := strings.TrimSpace(patch.ProviderName)
+		if !patch.ProviderNamePresent {
+			providerName = ""
+		}
+		var providerID int64
+		var err error
+		if providerName != "" {
+			err = r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, providerName).Scan(&providerID)
+		} else {
+			err = sql.ErrNoRows
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+		if providerID != 0 {
+			provider, err := readProvider(ctx, r.models.db, providerID)
+			if err != nil {
+				return out, err
+			}
+			catalog, err := r.models.providerModels(ctx, provider)
+			if err != nil {
+				return out, err
+			}
+			model := strings.TrimSpace(patch.Model)
+			if patch.ModelPresent && !containsUpstreamModel(catalog, model) {
+				return out, ErrModelNotFound
+			}
+		}
+	}
 	err := r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		var old AgentSummary
 		var err error
@@ -491,6 +538,13 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 			if err := validateAgentLength(prompts, candidate.Role); err != nil {
 				return err
 			}
+			provider, err := readProvider(ctx, tx, providerID)
+			if err != nil {
+				return err
+			}
+			if _, err := r.models.providerModel(provider, model); err != nil {
+				return err
+			}
 			if err := checkAgentBilling(ctx, tx, providerID, model); err != nil {
 				return err
 			}
@@ -512,6 +566,9 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 			candidate.ID = old.ID
 		}
 		if patch.EnabledPresent {
+			if !patch.ExpectedActiveIDPresent {
+				return ErrAgentInput
+			}
 			var active *int64
 			if err := tx.QueryRowContext(ctx, `SELECT active_agent_id FROM oa_ai_role WHERE id=? FOR UPDATE`, role).Scan(&active); err != nil {
 				return err
@@ -541,6 +598,14 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 	return out, err
 }
 
+func containsUpstreamModel(models []UpstreamModel, wanted string) bool {
+	for _, model := range models {
+		if model.ID == wanted {
+			return true
+		}
+	}
+	return false
+}
 func resolveAssetID(ctx context.Context, tx *sql.Tx, kind string, current int64, present bool, name string) (int64, error) {
 	if !present {
 		return current, nil
