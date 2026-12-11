@@ -18,8 +18,8 @@ func TestDocumentBaselineAcceptanceIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(source), "//go:build acceptance\n") {
+	if !strings.HasPrefix(string(source), "//go:build acceptance && integration\n") {
 		t.Fatal("document baseline acceptance must remain explicitly build-tagged")
 	}
-	t.Log("document baseline acceptance is build-tagged; run: go test -tags acceptance ./internal/oaedit -run 'TestDocumentBaseline'")
+	t.Log("document baseline acceptance is build-tagged; run: go test -tags 'acceptance integration' ./internal/oaedit -run 'TestDocumentBaseline'")
 }

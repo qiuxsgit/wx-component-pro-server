@@ -1,4 +1,4 @@
-//go:build acceptance
+//go:build acceptance && integration
 
 package oaedit
 
@@ -227,6 +227,14 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	if gotName != customAgent || !customRoleID.Valid || gotRoleID != customRoleID.Int64 || gotActiveAgentID.Valid != activeAgentID.Valid || gotActiveAgentID.Int64 != activeAgentID.Int64 {
 		t.Fatalf("custom Agent changed: name=%q role=%d", gotName, gotRoleID)
 	}
+	var preservedPersona, providerID int64
+	var upstreamModel, modelName, providerName string
+	if err := db.QueryRowContext(t.Context(), `SELECT a.persona_id,a.provider_id,a.model,a.model_name,p.name FROM oa_ai_agent a JOIN oa_ai_provider p ON p.id=a.provider_id WHERE a.id=-12`).Scan(&preservedPersona, &providerID, &upstreamModel, &modelName, &providerName); err != nil {
+		t.Fatal(err)
+	}
+	if preservedPersona != -21 || providerID != 101 || upstreamModel != "test-model" || modelName != "test-model" || providerName != "测试模型 #101" {
+		t.Fatalf("Agent -12 mapping changed: persona=%d provider=%d model=%q model_name=%q provider_name=%q", preservedPersona, providerID, upstreamModel, modelName, providerName)
+	}
 }
 
 func acceptanceWorkspaceRoot(t *testing.T) string {
@@ -239,7 +247,7 @@ func acceptanceWorkspaceRoot(t *testing.T) string {
 		t.Fatalf("acceptance prerequisite invalid WXCP_WORKSPACE_ROOT=%q: %v", root, err)
 	}
 	if os.Getenv("WXC_TEST_DSN") == "" {
-		t.Fatal("acceptance prerequisite missing: set WXC_TEST_DSN to a disposable MySQL server DSN")
+		t.Fatal("acceptance prerequisite missing: set WXC_TEST_DSN to a disposable MySQL server DSN; the account must have CREATE and DROP DATABASE privileges")
 	}
 	return root
 }
