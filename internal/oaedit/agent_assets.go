@@ -53,8 +53,12 @@ func (r *AgentRepository) ListAssets(ctx context.Context, kind string) ([]AgentA
 	items := []AgentAsset{}
 	for rows.Next() {
 		var item AgentAsset
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Content, &item.References, &item.Version, &item.UpdatedAt); err != nil {
+		var updated sql.NullTime
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Content, &item.References, &item.Version, &updated); err != nil {
 			return nil, err
+		}
+		if updated.Valid {
+			item.UpdatedAt = updated.Time
 		}
 		items = append(items, item)
 	}
@@ -164,11 +168,18 @@ func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64
 			if err != nil {
 				return err
 			}
-			for index, ruleID := range rules {
-				if ruleID == id && index < len(prompts.Rules) {
-					prompts.Rules[index] = replacement
+			ruleBodies := make([]string, 0, len(rules))
+			for _, ruleID := range rules {
+				var ruleBody string
+				if err := tx.QueryRowContext(ctx, `SELECT content FROM oa_prompt WHERE id=? AND kind='rule' AND content IS NOT NULL`, ruleID).Scan(&ruleBody); err != nil {
+					return err
 				}
+				if ruleID == id {
+					ruleBody = replacement
+				}
+				ruleBodies = append(ruleBodies, ruleBody)
 			}
+			prompts.Rules = ruleBodies
 			skills, err := stringsToIDs(item.SkillIDs)
 			if err != nil {
 				return err

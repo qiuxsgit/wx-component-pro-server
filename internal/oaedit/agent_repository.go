@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -191,18 +190,7 @@ func decodeAIIDs(raw []byte) ([]string, error) {
 }
 
 func parseAIIDs(values []string) ([]int64, error) {
-	ids := make([]int64, 0, len(values))
-	seen := make(map[int64]bool, len(values))
-	for _, value := range values {
-		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || id == 0 || seen[id] {
-			return nil, ErrAgentInput
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids, nil
+	return stringsToIDs(values)
 }
 
 func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (AgentSummary, error) {
@@ -413,13 +401,27 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 	var expectedProvider providerConnection
 	var expectedModel string
 	var expectedProviderFound bool
-	var lookupProviderName string
-	if patch.ProviderNamePresent {
-		lookupProviderName = strings.TrimSpace(patch.ProviderName)
-	} else {
-		_ = r.models.db.QueryRowContext(ctx, `SELECT provider.name FROM oa_ai_agent a JOIN oa_ai_provider provider ON provider.id=a.provider_id WHERE a.name=?`, name).Scan(&lookupProviderName)
+	var oldProviderID sql.NullInt64
+	var oldModel sql.NullString
+	lookupProviderName := strings.TrimSpace(patch.ProviderName)
+	if !patch.ProviderNamePresent || !patch.ModelPresent {
+		var scanErr error
+		scanErr = r.models.db.QueryRowContext(ctx, `SELECT a.provider_id,a.model FROM oa_ai_agent a WHERE a.name=?`, name).Scan(&oldProviderID, &oldModel)
+		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return out, scanErr
+		}
 	}
-	if lookupProviderName != "" {
+	if !patch.ProviderNamePresent && oldProviderID.Valid {
+		if err := r.models.db.QueryRowContext(ctx, `SELECT name FROM oa_ai_provider WHERE id=?`, oldProviderID.Int64).Scan(&lookupProviderName); err != nil {
+			return out, err
+		}
+	}
+	expectedModel = strings.TrimSpace(patch.Model)
+	if !patch.ModelPresent && oldModel.Valid {
+		expectedModel = oldModel.String
+	}
+	pairChanges := !oldProviderID.Valid || !oldModel.Valid || patch.ProviderNamePresent || patch.ModelPresent
+	if lookupProviderName != "" && pairChanges {
 		if err := r.models.db.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, lookupProviderName).Scan(&patch.ExpectedProviderID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return out, ErrProviderNotFound
@@ -435,11 +437,6 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 		patch.ExpectedProviderBaseURL = expectedProvider.BaseURL
 		patch.ExpectedProviderProtocol = expectedProvider.Protocol
 		expectedProviderFound = true
-	}
-	if patch.ModelPresent {
-		expectedModel = strings.TrimSpace(patch.Model)
-	} else {
-		_ = r.models.db.QueryRowContext(ctx, `SELECT model FROM oa_ai_agent WHERE name=?`, name).Scan(&expectedModel)
 	}
 	if expectedProviderFound {
 		catalog, err := r.models.providerModels(ctx, expectedProvider)
@@ -505,6 +502,15 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 			}
 			if !exists {
 				return ErrModelNotFound
+			}
+			if expectedProviderFound {
+				current, err := readProvider(ctx, tx, providerID)
+				if err != nil {
+					return err
+				}
+				if current.ID != expectedProvider.ID || current.Name != expectedProvider.Name || current.BaseURL != expectedProvider.BaseURL || current.Protocol != expectedProvider.Protocol {
+					return ErrAgentChanged
+				}
 			}
 		}
 		modelName := old.ModelName

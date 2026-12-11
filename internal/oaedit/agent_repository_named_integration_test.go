@@ -110,7 +110,7 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 		PersonaNamePresent: true, PersonaName: "Task2 Agent Persona", WorkNamePresent: true, WorkName: "Task2 Agent Work",
 		RuleNamesPresent: true, RuleNames: []string{"Task2 Agent Rule B", "Task2 Agent Rule A"}, SkillNamesPresent: true, SkillNames: []string{"Task2 Agent Skill"},
 	}, nil)
-	if err != nil || first.Version != 1 || first.Enabled || !reflect.DeepEqual(first.RuleIDs, []string{strconv.FormatInt(assets["Task2 Agent Rule A"].ID, 10), strconv.FormatInt(assets["Task2 Agent Rule B"].ID, 10)}) {
+	if err != nil || first.Version != 1 || first.Enabled || !reflect.DeepEqual(first.RuleIDs, []string{strconv.FormatInt(assets["Task2 Agent Rule B"].ID, 10), strconv.FormatInt(assets["Task2 Agent Rule A"].ID, 10)}) {
 		t.Fatalf("create Agent = %+v, %v", first, err)
 	}
 	updated, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, WorkNamePresent: true, WorkName: "Task2 Agent Work", ExpectedActiveIDPresent: false}, intPtr(first.Version))
