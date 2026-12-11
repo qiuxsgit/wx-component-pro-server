@@ -228,19 +228,16 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 				return err
 			}
 			item = AgentAsset{Kind: kind, Name: name, Content: body, Version: 1}
-			item.ID, err = r.models.ids.Next(ctx, "oa_prompt")
-			if err != nil {
-				return err
-			}
-			var versionID int64
-			if err := r.models.ids.Insert(ctx, "oa_prompt_version", func(id int64) error {
-				versionID = id
-				_, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt_version(id,prompt_id,version,content) VALUES(?,?,1,?)`, id, item.ID, body)
-				return err
+			if err := r.models.ids.Insert(ctx, "oa_prompt", func(id int64) error {
+				item.ID = id
+				return r.models.ids.Insert(ctx, "oa_prompt_version", func(versionID int64) error {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt_version(id,prompt_id,version,content) VALUES(?,?,1,?)`, versionID, item.ID, body); err != nil {
+						return err
+					}
+					_, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) VALUES(?,?, '',?,?,?)`, item.ID, kind, name, versionID, body)
+					return err
+				})
 			}); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) VALUES(?,?, '',?,?,?)`, item.ID, kind, name, versionID, body); err != nil {
 				return err
 			}
 			item.UpdatedAt = time.Now()
