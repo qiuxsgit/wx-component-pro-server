@@ -135,7 +135,7 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 		t.Fatalf("missing expected active id = %v", err)
 	}
 	activeID := first.ID
-	enabled, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true, ExpectedActiveIDPresent: true, ExpectedActiveID: &activeID}, intPtr(unchangedPair.Version+2))
+	enabled, err := repo.UpsertAgentByName(ctx, AgentPatch{NamePresent: true, Name: first.Name, EnabledPresent: true, Enabled: true, ExpectedActiveIDPresent: true, ExpectedActiveID: &activeID}, intPtr(unchangedPair.Version+1))
 	if err != nil || !enabled.Enabled {
 		t.Fatalf("enable Agent = %+v, %v", enabled, err)
 	}
