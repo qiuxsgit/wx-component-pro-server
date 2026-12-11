@@ -56,10 +56,10 @@ type promptQueryer interface {
 
 func listPrompts(ctx context.Context, db promptQueryer) ([]Prompt, error) {
 	rows, err := db.QueryContext(ctx, `SELECT p.id, p.kind, p.stage, p.name,
-		latest.id, latest.version, COALESCE(p.content,latest.content), latest.operator_id, latest.created_at
+		latest.id, latest.version, p.content, latest.operator_id, latest.created_at
 		FROM oa_prompt p
 		LEFT JOIN oa_prompt_version latest ON latest.prompt_id=p.id AND latest.version=(SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
-		WHERE p.content IS NOT NULL OR latest.id IS NOT NULL
+		WHERE p.content IS NOT NULL
 		ORDER BY p.id`)
 	if err != nil {
 		return nil, err

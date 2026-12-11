@@ -254,7 +254,10 @@ func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (Ag
 		args := []any{in.Name, in.ProviderID, in.Model, in.ModelName, in.PersonaID, in.WorkID, rulesJSON, skillsJSON}
 		if id != 0 {
 			_, err = tx.ExecContext(ctx, `UPDATE oa_ai_agent SET name=?,provider_id=?,model=?,model_name=?,persona_id=?,work_id=?,rule_ids=?,skill_ids=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, append(args, id)...)
-			return err
+			if err != nil {
+				return err
+			}
+			return tx.QueryRowContext(ctx, `SELECT updated_at FROM oa_ai_agent WHERE id=?`, id).Scan(&out.UpdatedAt)
 		}
 		return r.models.ids.Insert(ctx, "oa_ai_agent", func(id int64) error {
 			out.ID = id
@@ -262,8 +265,10 @@ func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (Ag
 				(name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids,id,role_id) VALUES (?,?,?,?,?,?,?,?,?,?)`, append(args, id, role)...); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE oa_ai_role SET legacy_seed_done=1 WHERE id=?`, OfficialEditor)
-			return err
+			if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_role SET legacy_seed_done=1 WHERE id=?`, OfficialEditor); err != nil {
+				return err
+			}
+			return tx.QueryRowContext(ctx, `SELECT updated_at FROM oa_ai_agent WHERE id=?`, id).Scan(&out.UpdatedAt)
 		})
 	})
 	return out, err
