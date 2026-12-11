@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	oa "gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
@@ -23,13 +24,17 @@ import (
 
 const officialContentPath = "/tenants/:tid/authorizers/:appid/content"
 
+type contentAction func(*gin.Context, oa.Scope) (any, error)
+type contentRegister func(method, path string, permission tenantperm.Key, audit string, handle contentAction)
+
 type contentPageItem struct {
-	MediaID   string                   `json:"media_id,omitempty"`
-	ArticleID string                   `json:"article_id,omitempty"`
-	Name      string                   `json:"name,omitempty"`
-	Update    int64                    `json:"update_time,omitempty"`
-	ViewURL   string                   `json:"view_url,omitempty"`
-	Articles  []wxopen.OfficialArticle `json:"articles,omitempty"`
+	MediaID         string                   `json:"media_id,omitempty"`
+	ArticleID       string                   `json:"article_id,omitempty"`
+	Name            string                   `json:"name,omitempty"`
+	Update          int64                    `json:"update_time,omitempty"`
+	ViewURL         string                   `json:"view_url,omitempty"`
+	Articles        []wxopen.OfficialArticle `json:"articles,omitempty"`
+	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
 }
 
 func (a *API) registerOfficialContent(g *gin.RouterGroup) {
@@ -37,8 +42,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	if svc == nil {
 		return
 	}
-	type action func(*gin.Context, oa.Scope) (any, error)
-	register := func(method, path string, permission tenantperm.Key, audit string, handle action) {
+	register := func(method, path string, permission tenantperm.Key, audit string, handle contentAction) {
 		a.reg(g, method, officialContentPath+path, permission, audit, func(c *gin.Context) {
 			if method != "GET" && c.GetHeader("X-Workspace-Request") != "1" {
 				contentError(c, oa.InputError("请在工作台内操作"))
@@ -62,8 +66,8 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 			}
 		})
 	}
-	read := func(path string, handle action) { register("GET", path, PermMember, "", handle) }
-	write := func(method, path, audit string, handle action) {
+	read := func(path string, handle contentAction) { register("GET", path, PermMember, "", handle) }
+	write := func(method, path, audit string, handle contentAction) {
 		register(method, path, tenantperm.OfficialContentManage, audit, handle)
 	}
 	read("/capabilities", func(c *gin.Context, scope oa.Scope) (any, error) {
@@ -71,11 +75,13 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		return struct {
 			oa.Capabilities
 			AI oa.Capability `json:"ai"`
-		}{caps, a.aiCapability(c.Request.Context(), caps.Draft)}, err
+		}{caps, a.aiCapability(c.Request.Context())}, err
 	})
 	a.registerOfficialAI(g)
+	a.registerPlatformDrafts(register)
+	a.registerOfficialImages(register)
 	type listContent func(context.Context, string, int, int) (wxopen.OfficialPage, error)
-	list := func(c *gin.Context, scope oa.Scope, fetch listContent) (any, error) {
+	list := func(c *gin.Context, scope oa.Scope, fetch listContent) (gin.H, error) {
 		offset, count := contentPagination(c)
 		page, err := fetch(c.Request.Context(), scope.AppID, offset, count)
 		if err != nil {
@@ -120,7 +126,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(body))
 		return nil, nil
 	})
-	upload := func(inline bool) action {
+	upload := func(inline bool) contentAction {
 		return func(c *gin.Context, scope oa.Scope) (any, error) {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 11<<20)
 			if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
@@ -151,9 +157,28 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	write("DELETE", "/materials", "oa.material.delete", func(c *gin.Context, scope oa.Scope) (any, error) {
 		return nil, svc.DeleteMaterial(c.Request.Context(), scope, c.Query("type"), c.Query("media_id"))
 	})
-	read("/drafts", func(c *gin.Context, scope oa.Scope) (any, error) { return list(c, scope, svc.ListDrafts) })
+	read("/drafts", func(c *gin.Context, scope oa.Scope) (any, error) {
+		data, err := list(c, scope, svc.ListDrafts)
+		if err != nil {
+			return nil, err
+		}
+		items, _ := data["items"].([]contentPageItem)
+		for i, item := range items {
+			id, err := svc.PlatformDraftLink(c.Request.Context(), scope, item.MediaID)
+			if err != nil {
+				return nil, err
+			}
+			items[i].PlatformDraftID = id
+		}
+		return data, nil
+	})
 	read("/drafts/detail", func(c *gin.Context, scope oa.Scope) (any, error) {
-		return svc.GetDraft(c.Request.Context(), scope.AppID, c.Query("media_id"))
+		result, err := svc.GetDraft(c.Request.Context(), scope.AppID, c.Query("media_id"))
+		if err != nil {
+			return result, err
+		}
+		result.PlatformDraftID, err = svc.PlatformDraftLink(c.Request.Context(), scope, result.MediaID)
+		return result, err
 	})
 	write("POST", "/drafts", "oa.draft.create", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input oa.DraftInput
@@ -194,7 +219,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		return gin.H{"items": items, "total": total}, err
 	})
 	type jobAction func(context.Context, oa.Scope, int64) (oa.PublishJob, error)
-	job := func(run jobAction) action {
+	job := func(run jobAction) contentAction {
 		return func(c *gin.Context, scope oa.Scope) (any, error) {
 			id, ok := positiveID(c.Param("job_id"))
 			if !ok {
@@ -213,7 +238,24 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	}
 	read("/publish-jobs/:job_id", job(svc.GetPublishJob))
 	register("POST", "/publish-jobs/:job_id/refresh", PermMember, "oa.publish.refresh", job(svc.RefreshPublishJob))
-	register("POST", "/publish-jobs/:job_id/resolve", tenantperm.OfficialPublish, "oa.publish.resolve", job(svc.ResolvePublishJob))
+	resolveJob := job(svc.ResolvePublishJob)
+	register("POST", "/publish-jobs/:job_id/resolve", tenantperm.OfficialPublish, "oa.publish.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
+		if c.Request.ContentLength == 0 {
+			return resolveJob(c, scope)
+		}
+		var input struct {
+			ArticleID string `json:"article_id"`
+		}
+		if err := bindContent(c, &input); err != nil {
+			return nil, err
+		}
+		if input.ArticleID == "" {
+			return resolveJob(c, scope)
+		}
+		return job(func(ctx context.Context, scope oa.Scope, id int64) (oa.PublishJob, error) {
+			return svc.ConfirmPlatformPublish(ctx, scope, id, input.ArticleID)
+		})(c, scope)
+	})
 	register("POST", "/publish-block/resolve", tenantperm.OfficialPublish, "oa.publish.block.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input struct {
 			MediaID string `json:"media_id"`
@@ -262,9 +304,13 @@ func contentError(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusBadRequest, input.Error())
 	case errors.Is(err, oa.ErrNotFound):
 		httpx.ErrorS(c, httpx.SubNotFound, "记录不存在")
+	case errors.Is(err, gfs.ErrNotConfigured):
+		httpx.ErrorL(c, http.StatusServiceUnavailable, "图片存储尚未配置，请联系管理员")
+	case errors.Is(err, gfs.ErrObjectUnavailable):
+		httpx.ErrorL(c, http.StatusServiceUnavailable, "图片存储暂不可用，请稍后重试")
 	case errors.Is(err, authorizer.ErrNeedReauth), errors.Is(err, oa.ErrReauthorize), errors.Is(err, oa.ErrPermission), errors.Is(err, oa.ErrAccountType):
 		httpx.ErrorL(c, http.StatusForbidden, err.Error())
-	case errors.Is(err, oa.ErrRevision), errors.Is(err, oa.ErrDraftBusy), errors.Is(err, oa.ErrPublishResolve), errors.Is(err, oa.ErrPublishRace):
+	case errors.Is(err, oa.ErrRevision), errors.Is(err, oa.ErrDraftBusy), errors.Is(err, oa.ErrPublishResolve), errors.Is(err, oa.ErrPublishRace), errors.Is(err, oa.ErrManagedDraft):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
 	case errors.Is(err, tenant.ErrForbidden), errors.Is(err, tenant.ErrNotFound), errors.Is(err, errTenantDisabled), errors.Is(err, tenant.ErrNotMember):
 		fail(c, err)

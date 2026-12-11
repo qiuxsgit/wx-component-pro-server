@@ -10,11 +10,16 @@ import (
 )
 
 type Agent struct {
-	model   Model
-	prompts PromptSnapshot
+	model     Model
+	prompts   PromptSnapshot
+	formatter *Agent
 }
 
 func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPrompts()) }
+
+func NewComposeAgent(writer, formatter *Agent) *Agent {
+	return &Agent{model: writer.model, prompts: writer.prompts, formatter: formatter}
+}
 
 var paragraphBreak = regexp.MustCompile(`\r?\n[ \t]*\r?\n`)
 
@@ -23,6 +28,8 @@ func (a *Agent) Run(ctx context.Context, req Request, emit func(Event) error) er
 		return err
 	}
 	switch req.Operation {
+	case "compose":
+		return a.compose(ctx, req, emit)
 	case "write", "continue", "draft":
 		blocks, err := a.write(ctx, req, emit)
 		if err != nil || req.Operation != "draft" {
@@ -72,7 +79,11 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 	}
 	count := 0
 	startedContent := false
-	err = a.model.Stream(stageCtx, a.prompts.systemPrompt(stage), string(input), func(delta ModelDelta) error {
+	system := a.prompts.systemPrompt(stage)
+	if req.Operation == "compose" {
+		system += "\n本次为成稿任务。第一行只输出紧凑 JSON 对象，字段为 title、digest、image_hint，值均为中文字符串。紧接着换行输出纯文本正文，段落之间用空行。不要在正文里重复标题或摘要，不要编造产品事实。"
+	}
+	err = a.model.Stream(stageCtx, system, string(input), func(delta ModelDelta) error {
 		if !startedContent && delta.Reasoning != "" {
 			if err := emit(Event{Type: "reasoning", Text: reasoningTail(delta.Reasoning)}); err != nil {
 				return err

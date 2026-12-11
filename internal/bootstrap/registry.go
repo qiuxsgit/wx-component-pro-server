@@ -26,6 +26,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
@@ -85,6 +86,7 @@ type Deps struct {
 	// TokenAudit 收「本服务向微信取号」的留痕。为 nil 时装 tokenaudit.Nop，
 	// 装配代码因此不必各处判空（admin-cli 与单测正是走这条路）。
 	TokenAudit tokenaudit.Recorder
+	GFS        func(context.Context) (*gfs.Client, error)
 }
 
 // Registry 持有当前组件与不依赖凭据的仓储。
@@ -149,7 +151,7 @@ func New(d Deps) *Registry {
 	}
 	r.officialContent = officialcontent.New(officialcontent.Deps{
 		Wx: r.wx, Tokens: authorizerTokenAdapter{reg: r}, Profiles: r.authorizerRepo, Cache: r.mc,
-		Jobs: officialcontent.NewRepository(d.DB, d.IDs),
+		Jobs: officialcontent.NewRepository(d.DB, d.IDs), GFS: d.GFS,
 	})
 	return r
 }

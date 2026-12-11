@@ -13,12 +13,14 @@ type UsageLimits struct {
 	OutputTokens    int64
 	OutputField     string
 	ClientRequestID string
+	ServiceTier     string
 }
 
 type UsageResult struct {
-	Started   bool
-	RequestID string
-	Usage     *TokenUsage
+	Started     bool
+	RequestID   string
+	Usage       *TokenUsage
+	ServiceTier string
 }
 
 // decodeUsage leaves uncertain amounts unset. Omitting cache details is distinct

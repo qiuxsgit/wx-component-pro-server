@@ -16,10 +16,39 @@ func (a *API) registerOfficialAIPrices(g *gin.RouterGroup) {
 	prices := g.Group("/platform/ai-model-prices", requireAIOperator)
 	prices.GET("", a.listOfficialAIPrices)
 	prices.GET("/billing", a.listAIModelBilling)
+	prices.GET("/image-model", a.getAIImageModel)
+	a.write(prices, http.MethodPut, "/image-model", oplog.ActionOfficialAIPriceUpdate, a.saveAIImageModel)
 	a.write(prices, http.MethodPut, "/billing", oplog.ActionOfficialAIPriceUpdate, a.saveAIModelBilling)
 	a.write(prices, http.MethodPost, "", oplog.ActionOfficialAIPriceUpdate, a.saveOfficialAIPrice)
 	a.write(prices, http.MethodPut, "/:id", oplog.ActionOfficialAIPriceUpdate, a.saveOfficialAIPrice)
 	a.write(prices, http.MethodDelete, "/:id", oplog.ActionOfficialAIPriceUpdate, a.deleteOfficialAIPrice)
+}
+
+func (a *API) getAIImageModel(c *gin.Context) {
+	id, err := a.d.OfficialAIModels.ImageModelID(c.Request.Context())
+	if err != nil {
+		officialAIPriceError(c, err)
+		return
+	}
+	httpx.OK(c, struct {
+		ModelID *int64 `json:"model_id,string"`
+	}{id})
+}
+
+func (a *API) saveAIImageModel(c *gin.Context) {
+	var input struct {
+		ModelID *int64 `json:"model_id,string"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.ModelID != nil && *input.ModelID <= 0 {
+		officialAIPriceError(c, oaedit.ErrModelInput)
+		return
+	}
+	if err := a.d.OfficialAIModels.SaveImageModel(c.Request.Context(), input.ModelID); err != nil {
+		officialAIPriceError(c, err)
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"model_id": input.ModelID})
+	httpx.OK(c, input)
 }
 
 func (a *API) listAIModelBilling(c *gin.Context) {
@@ -108,7 +137,8 @@ func officialAIPriceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, oaedit.ErrPriceNotFound), errors.Is(err, oaedit.ErrModelNotFound):
 		httpx.ErrorL(c, http.StatusNotFound, err.Error())
-	case errors.Is(err, oaedit.ErrPriceInput), errors.Is(err, oaedit.ErrPriceOverlap):
+	case errors.Is(err, oaedit.ErrPriceInput), errors.Is(err, oaedit.ErrPriceOverlap), errors.Is(err, oaedit.ErrModelInput),
+		errors.Is(err, oaedit.ErrPriceUnavailable), errors.Is(err, oaedit.ErrProviderNotFound):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, oaedit.ErrPriceConflict):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())

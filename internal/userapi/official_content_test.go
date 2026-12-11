@@ -56,7 +56,7 @@ func TestOfficialContentAccountScopeAndPermissions(t *testing.T) {
 	if result.Code != 200 || !strings.Contains(string(result.Data), `"publish":{"available":false,"reason":"permission"}`) {
 		t.Fatalf("capabilities=%+v", result)
 	}
-	for _, endpoint := range []string{"/drafts", "/publish-jobs"} {
+	for _, endpoint := range []string{"/drafts", "/publish-jobs", "/platform-drafts"} {
 		result, _ = f.request(t, "POST", base+endpoint, "{}", sid)
 		if result.SubCode != 40301 {
 			t.Fatalf("mutation %s without permission: %+v", endpoint, result)

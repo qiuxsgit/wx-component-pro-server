@@ -58,6 +58,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 
 		OfficialAI:          agents.Resolve,
 		OfficialAIAvailable: agents.Available,
+		OfficialImageModel:  models.ImageModel,
 		OfficialAICredits:   aicredit.NewService(credits, models),
 		WorkspaceCredits:    credits,
 	}), nil

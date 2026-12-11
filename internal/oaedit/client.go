@@ -52,7 +52,8 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 		StreamOptions       map[string]bool `json:"stream_options,omitempty"`
 		MaxTokens           int64           `json:"max_tokens,omitempty"`
 		MaxCompletionTokens int64           `json:"max_completion_tokens,omitempty"`
-	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true}
+		ServiceTier         string          `json:"service_tier,omitempty"`
+	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true, ServiceTier: limits.ServiceTier}
 	if metered {
 		input.StreamOptions = map[string]bool{"include_usage": true}
 		if limits.OutputField == "max_tokens" {
@@ -94,6 +95,7 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 	}
 	defer res.Body.Close() //nolint:errcheck // Read-only upstream response.
 	result.RequestID = res.Header.Get("X-Request-Id")
+	result.ServiceTier = res.Header.Get("X-Service-Tier")
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return result, errors.New("AI provider rejected request")
 	}
@@ -112,10 +114,11 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 			return result, nil
 		}
 		var event struct {
-			ID      json.RawMessage `json:"id"`
-			Usage   json.RawMessage `json:"usage"`
-			Error   json.RawMessage `json:"error"`
-			Choices []struct {
+			ID          json.RawMessage `json:"id"`
+			Usage       json.RawMessage `json:"usage"`
+			Error       json.RawMessage `json:"error"`
+			ServiceTier string          `json:"service_tier"`
+			Choices     []struct {
 				Delta ModelDelta `json:"delta"`
 			} `json:"choices"`
 		}
@@ -123,6 +126,9 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 			return result, errors.New("invalid AI provider event")
 		}
 		if metered {
+			if event.ServiceTier != "" {
+				result.ServiceTier = event.ServiceTier
+			}
 			if result.RequestID == "" {
 				_ = json.Unmarshal(event.ID, &result.RequestID)
 			}

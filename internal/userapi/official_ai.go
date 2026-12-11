@@ -18,18 +18,15 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) aiCapability(ctx context.Context, draft officialcontent.Capability) officialcontent.Capability {
+func (a *API) aiCapability(ctx context.Context) officialcontent.Capability {
 	if a.deps.OfficialAIAvailable == nil {
 		return officialcontent.Capability{Reason: "not_configured"}
-	}
-	if !draft.Available {
-		return draft
 	}
 	available, err := a.deps.OfficialAIAvailable(ctx)
 	if err != nil || !available {
 		return officialcontent.Capability{Reason: "not_configured"}
 	}
-	return draft
+	return officialcontent.Capability{Available: true}
 }
 
 func (a *API) registerOfficialAI(g *gin.RouterGroup) {
@@ -43,13 +40,13 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			contentError(c, err)
 			return
 		}
-		if !caps.Draft.Available {
-			httpx.ErrorL(c, http.StatusForbidden, "公众号草稿权限不可用")
-			return
-		}
 		var request oaedit.Request
 		if err := bindContent(c, &request); err != nil {
 			contentError(c, err)
+			return
+		}
+		if !caps.Draft.Available && !request.Platform && request.Operation != "compose" {
+			httpx.ErrorL(c, http.StatusForbidden, "公众号草稿权限不可用")
 			return
 		}
 		if request.Operation == "draft" {
@@ -60,7 +57,11 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		role, ok := oaedit.RoleForOperation(request.Operation)
+		operation := request.Operation
+		if operation == "compose" {
+			operation = "write"
+		}
+		role, ok := oaedit.RoleForOperation(operation)
 		if !ok {
 			httpx.ErrorL(c, http.StatusBadRequest, "不支持的 AI 编辑操作")
 			return
@@ -80,9 +81,19 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			return
 		}
 		var run *aicredit.Run
+		var formatter *oaedit.AgentRuntime
+		var stages map[string]oaedit.SelectedModel
+		if request.Operation == "compose" {
+			formatRole, _ := oaedit.RoleForOperation("format")
+			stages = map[string]oaedit.SelectedModel{"write": agent.Selected}
+			if resolved, err := a.deps.OfficialAI(ctx, formatRole); err == nil {
+				formatter = &resolved
+				stages["format"] = resolved.Selected
+			}
+		}
 		if a.deps.OfficialAICredits != nil {
 			run, err = a.deps.OfficialAICredits.Prepare(ctx, aicredit.RunRequest{
-				Selected:    &agent.Selected,
+				Selected: &agent.Selected, StageModels: stages,
 				WorkspaceID: tenantID(c), ActorID: currentUser(c).ID, AppID: c.Param("appid"),
 				Key: c.GetHeader("X-AI-Run-ID"), Request: request,
 			})
@@ -95,7 +106,19 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		if run != nil {
 			model = run
 		}
-		streamOfficialAI(c, oaedit.NewAgentWithPrompts(model, agent.Prompts), request, &agent, 15*time.Second, run)
+		writer := oaedit.NewAgentWithPrompts(model, agent.Prompts)
+		if request.Operation == "compose" {
+			var formatAgent *oaedit.Agent
+			if formatter != nil {
+				formatModel := formatter.Model
+				if run != nil {
+					formatModel = run
+				}
+				formatAgent = oaedit.NewAgentWithPrompts(formatModel, formatter.Prompts)
+			}
+			writer = oaedit.NewComposeAgent(writer, formatAgent)
+		}
+		streamOfficialAI(c, writer, request, &agent, 15*time.Second, run)
 	})
 }
 

@@ -1,0 +1,106 @@
+package gfs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+var ErrObjectUnavailable = errors.New("文件服务暂时无法上传或读取图片，请稍后重试")
+
+// UploadObject saves bytes using the same signed multipart protocol as a browser upload.
+func (c *Client) UploadObject(ctx context.Context, savePath, name string, data []byte) (int64, error) {
+	p := c.UploadPolicy(savePath).PolicyData
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	fields := map[string]string{
+		"appId": p.AppID, "policy": p.Policy, "signature": p.Signature, "nonce": p.Nonce,
+		"timestamp": strconv.FormatInt(p.Timestamp, 10), "expire": strconv.Itoa(p.Expire),
+	}
+	for key, value := range fields {
+		if err := form.WriteField(key, value); err != nil {
+			return 0, err
+		}
+	}
+	file, err := form.CreateFormFile("file", name)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := file.Write(data); err != nil {
+		return 0, err
+	}
+	if err := form.Close(); err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL+"/v1/upload", &body)
+	if err != nil {
+		return 0, ErrObjectUnavailable
+	}
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	client := *c.http
+	client.Timeout = 30 * time.Second
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, ErrObjectUnavailable
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only response
+	var reply struct {
+		Code *int `json:"code"`
+		Data struct {
+			ID json.Number `json:"val"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply) != nil ||
+		reply.Code == nil || *reply.Code != 0 {
+		return 0, ErrObjectUnavailable
+	}
+	id, err := reply.Data.ID.Int64()
+	if err != nil || id <= 0 {
+		return 0, ErrObjectUnavailable
+	}
+	return id, nil
+}
+
+// ReadObject resolves and reads the signed object address on the server side.
+func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
+	var address struct {
+		Value string `json:"val"`
+	}
+	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire), "", &address); err != nil {
+		return nil, ErrObjectUnavailable
+	}
+	object, err := url.Parse(address.Value)
+	if err != nil || object.Host == "" || object.User != nil {
+		return nil, ErrObjectUnavailable
+	}
+	if object.Scheme != "https" {
+		origin, err := url.Parse(c.config.URL)
+		if err != nil || object.Scheme != "http" || origin.Scheme != "http" || object.Host != origin.Host {
+			return nil, ErrObjectUnavailable
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, object.String(), nil)
+	if err != nil {
+		return nil, ErrObjectUnavailable
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, ErrObjectUnavailable
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only response
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
+		return nil, ErrObjectUnavailable
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, ErrObjectUnavailable
+	}
+	return data, nil
+}

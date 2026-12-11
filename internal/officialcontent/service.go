@@ -13,6 +13,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
@@ -50,6 +51,7 @@ type Deps struct {
 	Profiles ProfileStore
 	Cache    cache.Cache
 	Jobs     *Repository
+	GFS      func(context.Context) (*gfs.Client, error)
 }
 
 type Service struct{ Deps }

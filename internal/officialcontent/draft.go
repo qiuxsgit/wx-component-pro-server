@@ -16,9 +16,10 @@ import (
 )
 
 type Draft struct {
-	MediaID  string                   `json:"media_id"`
-	Revision string                   `json:"revision,omitempty"`
-	Articles []wxopen.OfficialArticle `json:"articles"`
+	MediaID         string                   `json:"media_id"`
+	Revision        string                   `json:"revision,omitempty"`
+	Articles        []wxopen.OfficialArticle `json:"articles"`
+	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
 }
 
 type DraftInput struct {
@@ -170,6 +171,9 @@ func (s *Service) CreateDraft(ctx context.Context, scope Scope, input DraftInput
 			return Draft{}, err
 		}
 		defer release()
+		if err := s.rejectManagedWechatDraft(ctx, scope.AppID, input.SourceMediaID); err != nil {
+			return Draft{}, err
+		}
 		original, err = s.GetDraft(ctx, scope.AppID, input.SourceMediaID)
 		if err != nil {
 			return Draft{}, err
@@ -217,6 +221,9 @@ func (s *Service) UpdateDraft(ctx context.Context, scope Scope, input DraftUpdat
 		return Draft{}, err
 	}
 	defer release()
+	if err := s.rejectManagedWechatDraft(ctx, scope.AppID, input.MediaID); err != nil {
+		return Draft{}, err
+	}
 	if err := s.checkDraftIdle(ctx, scope.AppID, input.MediaID); err != nil {
 		return Draft{}, err
 	}
@@ -251,6 +258,9 @@ func (s *Service) DeleteDraft(ctx context.Context, scope Scope, id, version stri
 		return err
 	}
 	defer release()
+	if err := s.rejectManagedWechatDraft(ctx, scope.AppID, id); err != nil {
+		return err
+	}
 	if err := s.checkDraftIdle(ctx, scope.AppID, id); err != nil {
 		return err
 	}

@@ -127,6 +127,39 @@ func TestOfficialAIRoles(t *testing.T) {
 	}
 }
 
+func TestComposeWithoutWechatDraftCapability(t *testing.T) {
+	var roles []oaedit.AgentRole
+	router, cookie, _, profile, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
+		roles = append(roles, role)
+		model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
+			if role == -2 {
+				return emit(`[]`)
+			}
+			if err := emit(`{"title":"产品推广","digest":"简要导语","image_hint":"简洁桌面"}` + "\n第一段"); err != nil {
+				return err
+			}
+			return emit("\n\n第二段")
+		})
+		return oaedit.AgentRuntime{Model: model}, nil
+	})
+	profile.profile.AuthStatus = 0
+	profile.profile.FuncIDs = []int{7}
+	req := aiRequest(t.Context(), "", cookie)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Body = io.NopCloser(strings.NewReader(`{"operation":"compose","instruction":"推广小程序"}`))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	body := w.Body.String()
+	for _, want := range []string{`"type":"compose"`, `"title":"产品推广"`, `"type":"delta"`, "第一段", "第二段", `"type":"layout"`, `"type":"done"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s in %s", want, body)
+		}
+	}
+	if len(roles) != 2 || roles[0] != -1 || roles[1] != -2 {
+		t.Fatalf("roles %v", roles)
+	}
+}
+
 func aiRequest(ctx context.Context, base string, cookie *http.Cookie) *http.Request {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+aiTestPath+"/ai", strings.NewReader(`{"operation":"write","instruction":"写一段"}`))
 	req.AddCookie(cookie)

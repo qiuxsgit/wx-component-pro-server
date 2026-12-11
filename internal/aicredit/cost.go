@@ -13,29 +13,39 @@ const decimalScale int64 = 100_000_000
 var ErrAmount = errors.New("AI 用量或计费金额无效")
 
 type Charge struct {
-	Price oaedit.PriceRates
-	Usage *oaedit.TokenUsage
+	Price      oaedit.PriceRates
+	Usage      *oaedit.TokenUsage
+	ImageUsage *oaedit.ImageUsage
+	Meter      oaedit.PriceMeter
+	Markup     string
 }
 
 // Points rounds the sum of rated calls once and skips calls without final usage.
 func Points(calls []Charge, markup, pointValue string) (int64, error) {
-	multiplier, valid := oaedit.DecimalUnits(markup)
+	defaultMultiplier, valid := oaedit.DecimalUnits(markup)
 	point, validPoint := oaedit.DecimalUnits(pointValue)
-	if !valid || !validPoint || multiplier < decimalScale || point <= 0 {
+	if !valid || !validPoint || defaultMultiplier < decimalScale || point <= 0 {
 		return 0, ErrAmount
 	}
 	total := new(big.Int)
 	for _, call := range calls {
-		if call.Usage == nil {
+		if call.Usage == nil && call.ImageUsage == nil {
 			continue
 		}
 		units, err := rateUsage(call)
 		if err != nil {
 			return 0, err
 		}
-		total.Add(total, units)
+		multiplier := defaultMultiplier
+		if call.Markup != "" {
+			value, ok := oaedit.DecimalUnits(call.Markup)
+			if !ok || value < decimalScale {
+				return 0, ErrAmount
+			}
+			multiplier = value
+		}
+		total.Add(total, units.Mul(units, big.NewInt(multiplier)))
 	}
-	total.Mul(total, big.NewInt(multiplier))
 	denominator := new(big.Int).Mul(big.NewInt(point), big.NewInt(1_000_000*decimalScale))
 	points, remainder := new(big.Int), new(big.Int)
 	points.QuoRem(total, denominator, remainder)
@@ -49,6 +59,9 @@ func Points(calls []Charge, markup, pointValue string) (int64, error) {
 }
 
 func rateUsage(call Charge) (*big.Int, error) {
+	if call.ImageUsage != nil {
+		return rateImageUsage(call)
+	}
 	if call.Usage.CacheUnknown {
 		hit, validHit := oaedit.DecimalUnits(call.Price.InputHitCost)
 		miss, validMiss := oaedit.DecimalUnits(call.Price.InputMissCost)
@@ -59,15 +72,24 @@ func rateUsage(call Charge) (*big.Int, error) {
 			call.Price.InputMissCost = call.Price.InputHitCost
 		}
 	}
-	amount := new(big.Int)
-	for _, part := range []struct {
-		rate string
-		used int64
-	}{
+	return rateParts([]ratePart{
 		{call.Price.InputHitCost, call.Usage.InputHit},
 		{call.Price.InputMissCost, call.Usage.InputMiss},
 		{call.Price.OutputCost, call.Usage.Output},
-	} {
+	})
+}
+
+type ratePart struct {
+	rate string
+	used int64
+}
+
+func rateParts(parts []ratePart) (*big.Int, error) {
+	amount := new(big.Int)
+	for _, part := range parts {
+		if part.used == 0 {
+			continue
+		}
 		units, valid := oaedit.DecimalUnits(part.rate)
 		if !valid || part.used < 0 {
 			return nil, ErrAmount
@@ -75,4 +97,30 @@ func rateUsage(call Charge) (*big.Int, error) {
 		amount.Add(amount, new(big.Int).Mul(big.NewInt(units), big.NewInt(part.used)))
 	}
 	return amount, nil
+}
+
+func rateImageUsage(call Charge) (*big.Int, error) {
+	p, u := call.Price, call.ImageUsage
+	switch call.Meter {
+	case oaedit.ImageCount:
+		first := p.FirstImageCost
+		if first == "" {
+			first = p.InputImageCost
+		}
+		count, err := rateParts([]ratePart{
+			{first, min(u.InputImages, 1)}, {p.InputImageCost, max(0, u.InputImages-1)}, {p.OutputImageCost, u.OutputImages},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return count.Mul(count, big.NewInt(1_000_000)), nil
+	case oaedit.ImageToken:
+		return rateParts([]ratePart{
+			{p.TextInputCost, u.TextInput}, {p.ImageInputCost, u.ImageInput},
+			{p.CachedTextInputCost, u.CachedTextInput}, {p.CachedImageInputCost, u.CachedImageInput},
+			{p.TextOutputCost, u.TextOutput}, {p.ImageOutputCost, u.ImageOutput},
+		})
+	default:
+		return nil, ErrAmount
+	}
 }

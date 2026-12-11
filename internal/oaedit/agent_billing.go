@@ -14,6 +14,7 @@ type ModelBillingInput struct {
 	Name       string        `json:"model_name"`
 	Markup     string        `json:"markup"`
 	Limits     BillingLimits `json:"billing_limits"`
+	Image      bool          `json:"image,omitempty"`
 }
 
 type ModelBilling struct {
@@ -37,6 +38,7 @@ func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling,
 			&item.Limits.InputLimit, &item.Limits.OutputLimit, &item.Limits.OutputField); err != nil {
 			return nil, err
 		}
+		item.Image = item.Limits == (BillingLimits{})
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -55,7 +57,7 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 	if !validModelDecimal(in.Markup) || strings.HasPrefix(in.Markup, "0") {
 		return out, ErrModelPrice
 	}
-	if !in.Limits.Configured() {
+	if in.Image && in.Limits != (BillingLimits{}) || !in.Image && !in.Limits.Configured() {
 		return out, ErrModelBilling
 	}
 	err := r.aiWrite(ctx, func(tx *sql.Tx) error {
@@ -111,13 +113,14 @@ func checkAgentBilling(ctx context.Context, tx *sql.Tx, providerID int64, model 
 	if !selected.BillingLimits.Configured() {
 		return ErrAgentBilling
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM oa_model_price WHERE model_id=? AND effective_at<=?
-		ORDER BY effective_at DESC LIMIT 1`, selected.ID, time.Now().Unix()).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
+	price, err := readPriceVersion(ctx, tx, selected.ID, time.Now())
+	if errors.Is(err, ErrPriceUnavailable) {
 		return ErrAgentBilling
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
 	}
-	if !enabled {
+	if price.IsImage() {
 		return ErrAgentBilling
 	}
 	return nil

@@ -33,6 +33,7 @@ type Block struct {
 
 type Request struct {
 	Operation      string  `json:"operation"`
+	Platform       bool    `json:"platform,omitempty"`
 	Title          string  `json:"title,omitempty"`
 	Blocks         []Block `json:"blocks,omitempty"`
 	Selection      string  `json:"selection,omitempty"`
@@ -58,13 +59,16 @@ type Issue struct {
 }
 
 type Event struct {
-	Type    string    `json:"type"`
-	Stage   string    `json:"stage,omitempty"`
-	Text    string    `json:"text,omitempty"`
-	Changes *[]Change `json:"changes,omitempty"`
-	Issues  *[]Issue  `json:"issues,omitempty"`
-	Code    string    `json:"code,omitempty"`
-	Message string    `json:"message,omitempty"`
+	Type      string    `json:"type"`
+	Stage     string    `json:"stage,omitempty"`
+	Text      string    `json:"text,omitempty"`
+	Changes   *[]Change `json:"changes,omitempty"`
+	Issues    *[]Issue  `json:"issues,omitempty"`
+	Code      string    `json:"code,omitempty"`
+	Message   string    `json:"message,omitempty"`
+	Title     *string   `json:"title,omitempty"`
+	Digest    *string   `json:"digest,omitempty"`
+	ImageHint *string   `json:"image_hint,omitempty"`
 }
 
 type StageError struct {
@@ -93,7 +97,7 @@ func (e *StageError) Error() string {
 
 func Validate(req Request) error {
 	switch req.Operation {
-	case "write", "continue", "draft":
+	case "write", "continue", "draft", "compose":
 		if strings.TrimSpace(req.Instruction) == "" {
 			return errors.New("请填写写作或续写要求")
 		}
@@ -104,7 +108,7 @@ func Validate(req Request) error {
 	default:
 		return errors.New("不支持的 AI 编辑操作")
 	}
-	if req.Operation == "draft" && (len(req.Blocks) > 0 || req.Selection != "") {
+	if (req.Operation == "draft" || req.Operation == "compose") && (len(req.Blocks) > 0 || req.Selection != "") {
 		return errors.New("请在空白正文中生成初稿")
 	}
 	if req.Operation == "continue" && strings.TrimSpace(req.Title+req.ContextHeading) == "" && len(req.Blocks) == 0 {

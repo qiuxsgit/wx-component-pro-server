@@ -56,6 +56,7 @@ type BeginInput struct {
 	Markup      string
 	Budget      int64
 	Deadline    time.Time
+	Stage       *Stage
 }
 
 type Entry struct {
@@ -85,16 +86,26 @@ type Entry struct {
 }
 
 type Stage struct {
-	Operation       string             `json:"operation"`
-	StartedAt       time.Time          `json:"started_at"`
-	Quote           oaedit.PriceQuote  `json:"quote"`
-	ClientRequestID string             `json:"client_request_id,omitempty"`
-	RequestID       string             `json:"request_id,omitempty"`
-	Usage           *oaedit.TokenUsage `json:"usage"`
-	NeedsReview     bool               `json:"needs_review,omitempty"`
+	Operation       string               `json:"operation"`
+	StartedAt       time.Time            `json:"started_at"`
+	FinishedAt      *time.Time           `json:"finished_at,omitempty"`
+	PriceVersion    *oaedit.PriceVersion `json:"price_snapshot,omitempty"`
+	Quote           oaedit.PriceQuote    `json:"quote"`
+	ModelID         int64                `json:"model_id,string,omitempty"`
+	ModelName       string               `json:"model_name,omitempty"`
+	Markup          string               `json:"markup,omitempty"`
+	ServiceTier     string               `json:"service_tier,omitempty"`
+	ClientRequestID string               `json:"client_request_id,omitempty"`
+	RequestID       string               `json:"request_id,omitempty"`
+	Usage           *oaedit.TokenUsage   `json:"usage"`
+	ImageSpec       *oaedit.ImageSpec    `json:"image_spec,omitempty"`
+	ImageUsage      *oaedit.ImageUsage   `json:"image_usage,omitempty"`
+	NeedsReview     bool                 `json:"needs_review,omitempty"`
 }
 
 type StageUsage struct {
-	Index int               `json:"index"`
-	Usage oaedit.TokenUsage `json:"usage"`
+	Index       int                `json:"index"`
+	Usage       oaedit.TokenUsage  `json:"usage"`
+	ImageUsage  *oaedit.ImageUsage `json:"image_usage,omitempty"`
+	ServiceTier string             `json:"service_tier,omitempty"`
 }

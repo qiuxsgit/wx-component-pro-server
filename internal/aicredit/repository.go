@@ -107,14 +107,20 @@ func (r *Repository) insertEntry(ctx context.Context, tx *sql.Tx, entry *Entry) 
 		entry.ID = id
 		now := time.Now().Unix()
 		entry.CreatedAt, entry.UpdatedAt = now, now
-		entry.Stages = []Stage{}
-		_, err := tx.ExecContext(ctx, `INSERT INTO oa_credit_entry
+		if entry.Stages == nil {
+			entry.Stages = []Stage{}
+		}
+		stages, err := json.Marshal(entry.Stages)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO oa_credit_entry
 			(id,tenant_id,actor_id,request_key,fingerprint,kind,operation,appid,model_id,model_name,markup,point_value,
 			state,held,points,available_after,stages,reason,deadline_at,created_at,updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,JSON_ARRAY(),?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			id, entry.WorkspaceID, entry.ActorID, entry.requestKey, entry.fingerprint, entry.Kind, entry.Operation,
 			entry.AppID, entry.ModelID, entry.ModelName, entry.Markup, entry.PointValue, entry.State, entry.Held, entry.Points,
-			entry.AvailableAfter, entry.Reason, entry.DeadlineAt, now, now)
+			entry.AvailableAfter, stages, entry.Reason, entry.DeadlineAt, now, now)
 		return err
 	})
 }
@@ -182,12 +188,16 @@ func (r *Repository) Begin(ctx context.Context, in BeginInput) (Entry, error) {
 			ModelID: in.ModelID, ModelName: in.ModelName, Markup: in.Markup, PointValue: in.PointValue,
 			State: Running, Held: in.Budget, AvailableAfter: wallet.Available, DeadlineAt: in.Deadline.Unix(),
 			requestKey: in.RequestKey, fingerprint: in.Fingerprint}
+		if in.Stage != nil {
+			entry.Stages = []Stage{*in.Stage}
+		}
 		return r.insertEntry(ctx, tx, &entry)
 	})
 	return entry, err
 }
 
 var ErrAlreadyStarted = errors.New("该 AI 操作已提交")
+var errEntryUnchanged = errors.New("AI 额度记录未变更")
 
 func (r *Repository) changeEntry(ctx context.Context, workspaceID, entryID int64, change func(*Entry, *Balance) error) error {
 	return r.walletWrite(ctx, workspaceID, false, func(tx *sql.Tx, wallet *Balance) error {
@@ -195,7 +205,9 @@ func (r *Repository) changeEntry(ctx context.Context, workspaceID, entryID int64
 		if err != nil {
 			return err
 		}
-		if err = change(&entry, wallet); err != nil {
+		if err = change(&entry, wallet); errors.Is(err, errEntryUnchanged) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		stages, err := json.Marshal(entry.Stages)
@@ -223,6 +235,10 @@ func (r *Repository) Stage(ctx context.Context, workspaceID, entryID int64, stag
 }
 
 func (r *Repository) SaveUsage(ctx context.Context, workspaceID, entryID int64, index int, result oaedit.UsageResult, needsReview bool) error {
+	return r.savePricedUsage(ctx, workspaceID, entryID, index, result, needsReview, time.Time{}, nil)
+}
+
+func (r *Repository) savePricedUsage(ctx context.Context, workspaceID, entryID int64, index int, result oaedit.UsageResult, needsReview bool, finished time.Time, quote *oaedit.PriceQuote) error {
 	return r.changeEntry(ctx, workspaceID, entryID, func(entry *Entry, _ *Balance) error {
 		if entry.State != Running || index < 0 || index >= len(entry.Stages) {
 			return ErrState
@@ -230,6 +246,13 @@ func (r *Repository) SaveUsage(ctx context.Context, workspaceID, entryID int64, 
 		stage := &entry.Stages[index]
 		stage.RequestID = result.RequestID
 		stage.Usage = result.Usage
+		stage.ServiceTier = result.ServiceTier
+		if !finished.IsZero() {
+			stage.FinishedAt = &finished
+		}
+		if quote != nil && quote.VersionID != 0 {
+			stage.Quote = *quote
+		}
 		stage.NeedsReview = needsReview
 		if !result.Started {
 			stage.Usage = &oaedit.TokenUsage{}
@@ -262,7 +285,8 @@ func entryPoints(entry *Entry) (int64, error) {
 		if stage.NeedsReview {
 			return 0, ErrState
 		}
-		calls = append(calls, Charge{Price: stage.Quote.PriceRates, Usage: stage.Usage})
+		calls = append(calls, Charge{Price: stage.Quote.PriceRates, Usage: stage.Usage,
+			ImageUsage: stage.ImageUsage, Meter: stage.Quote.Meter, Markup: stage.Markup})
 	}
 	return Points(calls, entry.Markup, entry.PointValue)
 }
@@ -270,7 +294,7 @@ func entryPoints(entry *Entry) (int64, error) {
 func (r *Repository) Finish(ctx context.Context, workspaceID, entryID int64) error {
 	return r.changeEntry(ctx, workspaceID, entryID, func(entry *Entry, wallet *Balance) error {
 		if entry.State != Running {
-			return nil
+			return errEntryUnchanged
 		}
 		points, err := entryPoints(entry)
 		if err != nil || points > entry.Held || points > math.MaxInt64-wallet.Charged {
@@ -295,12 +319,39 @@ func (r *Repository) Reconcile(ctx context.Context, workspaceID, entryID, adminI
 			if i < 0 || i >= len(entry.Stages) || !entry.Stages[i].NeedsReview {
 				return ErrInput
 			}
-			entry.Stages[i].Usage = &verified.Usage
-			entry.Stages[i].NeedsReview = false
+			stage := &entry.Stages[i]
+			stage.Usage = &verified.Usage
+			if verified.ServiceTier != "" {
+				stage.ServiceTier = verified.ServiceTier
+			}
+			if stage.PriceVersion != nil {
+				finished := stage.StartedAt
+				if stage.FinishedAt != nil {
+					finished = *stage.FinishedAt
+				}
+				var err error
+				if stage.ImageSpec != nil {
+					stage.Usage, stage.ImageUsage = nil, verified.ImageUsage
+					if stage.ImageUsage == nil {
+						return ErrInput
+					}
+					stage.Quote, err = imageUsageQuote(*stage.PriceVersion, *stage.ImageSpec, stage.StartedAt, finished, stage.ServiceTier, stage.ImageUsage)
+				} else {
+					stage.Quote, err = actualTextQuote(*stage.PriceVersion, stage.StartedAt, finished,
+						oaedit.UsageResult{Usage: stage.Usage, ServiceTier: stage.ServiceTier})
+				}
+				if err != nil {
+					return err
+				}
+			}
+			stage.NeedsReview = false
 		}
 		points, err := entryPoints(entry)
 		if err != nil {
 			return err
+		}
+		if len(entry.Stages) == 1 && entry.Stages[0].ImageSpec != nil {
+			points = min(points, entry.Held)
 		}
 		entry.Reason, entry.ReconciledBy = reason, adminID
 		return settle(entry, wallet, points)

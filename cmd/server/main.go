@@ -95,11 +95,12 @@ func run() error {
 	// 关闭时必须 drain + flush，那件事只有拿着 srv 的这里做得了（见下方 shutdown 段）。
 	auditRepo := tokenaudit.NewRepository(db, ids)
 	auditRecorder, stopAudit := newTokenAuditRecorder(cfg.Audit, auditRepo, logger)
+	settings := platformsetting.NewRepository(db, box)
 
 	registry := bootstrap.New(bootstrap.Deps{
 		DB: db, MC: mc, IDs: ids, Logger: logger, SysConfig: sysCfgSvc,
 		Box: box, DispatchTimeout: cfg.Dispatch.Timeout,
-		TokenAudit: auditRecorder,
+		TokenAudit: auditRecorder, GFS: settings.GFSConfig,
 	})
 
 	setupSvc := setup.NewService(setup.Deps{
@@ -130,7 +131,6 @@ func run() error {
 
 	templatePolicies := mpdev.NewTemplateProjectRepository(db, ids)
 	smsProviders := sms.NewProviderStore(db, box)
-	settings := platformsetting.NewRepository(db, box)
 	models := oaedit.NewModelRepository(db, ids, box, cfg.OfficialAI.Endpoint, nil, "")
 	agents := oaedit.NewAgentRepository(models)
 	credits := aicredit.NewRepository(db, ids)

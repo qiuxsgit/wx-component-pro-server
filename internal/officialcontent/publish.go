@@ -13,21 +13,24 @@ import (
 )
 
 type PublishJob struct {
-	ID                int64                    `json:"id,string"`
-	MediaID           string                   `json:"media_id"`
-	PublishID         string                   `json:"publish_id,omitempty"`
-	MessageDataID     string                   `json:"msg_data_id,omitempty"`
-	ArticleID         string                   `json:"article_id,omitempty"`
-	Status            string                   `json:"status"`
-	WechatStatus      *int                     `json:"wechat_status,omitempty"`
-	SubmitCode        int                      `json:"submit_code,omitempty"`
-	SubmitMessage     string                   `json:"submit_message,omitempty"`
-	FailureReason     string                   `json:"failure_reason,omitempty"`
-	Failed            []int                    `json:"fail_idx,omitempty"`
-	Articles          []wxopen.OfficialArticle `json:"articles"`
-	SubmittedAt       time.Time                `json:"submitted_at"`
-	ResultConfirmedAt *time.Time               `json:"result_confirmed_at,omitempty"`
-	ResolvedAt        *time.Time               `json:"resolved_at,omitempty"`
+	ID                   int64                    `json:"id,string"`
+	MediaID              string                   `json:"media_id"`
+	PlatformDraftID      int64                    `json:"platform_draft_id,string,omitempty"`
+	PlatformRevision     string                   `json:"platform_revision,omitempty"`
+	PublishID            string                   `json:"publish_id,omitempty"`
+	MessageDataID        string                   `json:"msg_data_id,omitempty"`
+	ArticleID            string                   `json:"article_id,omitempty"`
+	Status               string                   `json:"status"`
+	WechatStatus         *int                     `json:"wechat_status,omitempty"`
+	SubmitCode           int                      `json:"submit_code,omitempty"`
+	SubmitMessage        string                   `json:"submit_message,omitempty"`
+	FailureReason        string                   `json:"failure_reason,omitempty"`
+	Failed               []int                    `json:"fail_idx,omitempty"`
+	Articles             []wxopen.OfficialArticle `json:"articles"`
+	PublicationNotBefore *time.Time               `json:"publication_not_before,omitempty"`
+	SubmittedAt          time.Time                `json:"submitted_at"`
+	ResultConfirmedAt    *time.Time               `json:"result_confirmed_at,omitempty"`
+	ResolvedAt           *time.Time               `json:"resolved_at,omitempty"`
 
 	tenantID        int64
 	appID, revision string
@@ -37,11 +40,16 @@ type PublishJob struct {
 var (
 	ErrPublishResolve = errors.New("只有待核对的发布任务可以解除")
 	ErrPublishRace    = errors.New("发布状态已有更新，请重试")
+	ErrManagedDraft   = errors.New("请在关联的平台草稿处理这篇微信图文")
 )
 
 const publishLease = time.Minute
 
 func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version string) (PublishJob, error) {
+	return s.submitPublish(ctx, scope, id, version, nil)
+}
+
+func (s *Service) submitPublish(ctx context.Context, scope Scope, id, version string, platform *PlatformDraft) (PublishJob, error) {
 	if id == "" || version == "" {
 		return PublishJob{}, InputError("缺少草稿标识或版本")
 	}
@@ -57,6 +65,11 @@ func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version st
 		return PublishJob{}, err
 	}
 	defer unlock()
+	if platform == nil {
+		if err := s.rejectManagedWechatDraft(ctx, scope.AppID, id); err != nil {
+			return PublishJob{}, err
+		}
+	}
 	active, err := s.Jobs.active(ctx, scope.AppID, id)
 	if err == nil {
 		if active.tenantID != scope.TenantID {
@@ -76,10 +89,21 @@ func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version st
 	}
 	draft, err := s.GetDraft(ctx, scope.AppID, id)
 	if err != nil {
+		if platform != nil && isMissingWechatDraft(err) {
+			return s.startMissingPlatformPublishReview(ctx, scope, *platform)
+		}
 		return PublishJob{}, err
 	}
-	if draft.Revision != version {
+	if platform == nil && draft.Revision != version {
 		return PublishJob{}, ErrRevision
+	}
+	if platform != nil && revision(wechatDraftFingerprints(draft.Articles)) != platform.wechatRevision {
+		return PublishJob{}, ErrRevision
+	}
+	if platform == nil {
+		if err := s.rejectUnlinkedPush(ctx, scope, draft); err != nil {
+			return PublishJob{}, err
+		}
 	}
 	token, err := s.token(ctx, scope.AppID, true)
 	if err != nil {
@@ -90,7 +114,10 @@ func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version st
 	}
 
 	job := PublishJob{MediaID: id, Status: "submitting", Articles: draft.Articles, SubmittedAt: time.Now().UTC(),
-		tenantID: scope.TenantID, appID: scope.AppID, revision: version}
+		tenantID: scope.TenantID, appID: scope.AppID, revision: draft.Revision}
+	if platform != nil {
+		job.PlatformDraftID, job.PlatformRevision = platform.ID, platform.Revision
+	}
 	if err := s.Jobs.create(ctx, &job); err != nil {
 		return PublishJob{}, err
 	}

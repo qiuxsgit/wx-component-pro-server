@@ -66,7 +66,8 @@ func validUpstreamModel(model string) bool {
 func readProvider(ctx context.Context, reader sqlRowReader, id int64) (providerConnection, error) {
 	var p providerConnection
 	err := reader.QueryRowContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc,p.legacy_endpoint,p.key_enc<>'',
-		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id) FROM oa_ai_provider p WHERE p.id=?`, id).
+		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id)+(SELECT COUNT(*) FROM oa_model_selection s
+		JOIN oa_model m ON m.id=s.model_id WHERE s.id=? AND m.provider_id=p.id) FROM oa_ai_provider p WHERE p.id=?`, imageModelSlot, id).
 		Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.key, &p.legacyEndpoint, &p.KeyConfigured, &p.References)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrProviderNotFound
@@ -76,7 +77,8 @@ func readProvider(ctx context.Context, reader sqlRowReader, id int64) (providerC
 
 func (r *ModelRepository) Providers(ctx context.Context) ([]Provider, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc<>'',
-		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id) FROM oa_ai_provider p ORDER BY p.name,p.id`)
+		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id)+(SELECT COUNT(*) FROM oa_model_selection s
+		JOIN oa_model m ON m.id=s.model_id WHERE s.id=? AND m.provider_id=p.id) FROM oa_ai_provider p ORDER BY p.name,p.id`, imageModelSlot)
 	if err != nil {
 		return nil, err
 	}

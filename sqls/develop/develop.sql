@@ -528,3 +528,98 @@ FROM (SELECT -1 AS id UNION ALL SELECT -2 UNION ALL SELECT -3 UNION ALL SELECT -
 LEFT JOIN oa_ai_agent a ON a.id=r.id-10 WHERE @wxcp_seed_ai_roles;
 
 COMMIT;
+
+CREATE TABLE IF NOT EXISTS official_platform_draft (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1,
+    articles JSON NOT NULL,
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    pushed_version BIGINT NOT NULL DEFAULT 0,
+    pushed_at DATETIME(3) DEFAULT NULL,
+    wechat_media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    wechat_revision CHAR(64) NOT NULL DEFAULT '',
+    wechat_state VARCHAR(32) NOT NULL DEFAULT '',
+    publish_job_id BIGINT NOT NULL DEFAULT 0,
+    locked TINYINT NOT NULL DEFAULT 0,
+    push_error VARCHAR(255) NOT NULL DEFAULT '',
+    failed_article_id VARCHAR(64) NOT NULL DEFAULT '',
+    PRIMARY KEY (id),
+    KEY idx_platform_draft_scope (tenant_id, appid, updated_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_asset (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    gfs_file_id BIGINT NOT NULL,
+    gfs_origin CHAR(64) NOT NULL,
+    content_type VARCHAR(32) NOT NULL,
+    byte_size BIGINT NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE oa_model_price ADD COLUMN online_config JSON DEFAULT NULL;
+
+CREATE TABLE IF NOT EXISTS official_draft_push (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    draft_id BIGINT NOT NULL,
+    draft_version BIGINT NOT NULL,
+    media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    state VARCHAR(32) NOT NULL,
+    started_at DATETIME(3) NOT NULL,
+    articles JSON NOT NULL,
+    baseline JSON NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_push_draft (tenant_id, appid, draft_id, started_at, id),
+    KEY idx_push_uncertain (appid, started_at, state)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_push_link (
+    id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    draft_id BIGINT NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_push_link (appid, media_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_media (
+    id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    gfs_origin CHAR(64) NOT NULL,
+    gfs_file_id BIGINT NOT NULL,
+    article_id VARCHAR(64) NOT NULL,
+    media_value VARCHAR(1024) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_draft_media (appid, gfs_origin, gfs_file_id, article_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor_id BIGINT NOT NULL,
+    draft_id BIGINT NOT NULL,
+    article_id VARCHAR(64) NOT NULL,
+    purpose VARCHAR(16) NOT NULL,
+    request_key CHAR(36) NOT NULL,
+    fingerprint CHAR(64) NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    credit_id BIGINT NOT NULL DEFAULT 0,
+    asset_id BIGINT NOT NULL DEFAULT 0,
+    frozen_points BIGINT NOT NULL DEFAULT 0,
+    charged_points BIGINT NOT NULL DEFAULT 0,
+    billing_pending TINYINT NOT NULL DEFAULT 0,
+    failure VARCHAR(255) NOT NULL DEFAULT '',
+    deadline_at DATETIME(3) NOT NULL,
+    settlement JSON DEFAULT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_request (tenant_id, actor_id, request_key),
+    KEY idx_official_image_job_article (tenant_id, appid, draft_id, article_id, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"regexp"
 	"time"
 
@@ -34,6 +35,7 @@ func NewService(repo *Repository, models *oaedit.ModelRepository) *Service {
 
 type RunRequest struct {
 	Selected    *oaedit.SelectedModel
+	StageModels map[string]oaedit.SelectedModel
 	WorkspaceID int64
 	ActorID     int64
 	AppID       string
@@ -44,10 +46,14 @@ type RunRequest struct {
 type Run struct {
 	service *Service
 	entry   Entry
-	model   *oaedit.Client
-	limits  oaedit.BillingLimits
-	steps   []string
-	calls   []Charge
+	steps   []pricedStep
+	next    int
+}
+
+type pricedStep struct {
+	name    string
+	model   oaedit.SelectedModel
+	version oaedit.PriceVersion
 }
 
 func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
@@ -70,26 +76,13 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	if _, err := s.repo.checkRequest(ctx, in.WorkspaceID, in.ActorID, in.AppID, in.Key, fingerprint); !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	selected := in.Selected
-	if selected == nil || selected.ID == 0 || selected.Client == nil || !selected.BillingLimits.Configured() {
-		return nil, ErrUnavailable
-	}
-
 	now := time.Now()
 	deadline := now.Add(oaedit.TotalTimeout + 15*time.Second)
-	versions, err := s.models.PricesDuring(ctx, selected.ID, now, deadline)
+	steps, upper, err := s.priceSteps(ctx, in, now, deadline)
 	if err != nil {
 		return nil, err
 	}
-	steps := []string{in.Request.Operation}
-	if in.Request.Operation == "draft" {
-		steps = []string{"write", "format", "review"}
-	}
-	rates := ceilingRates(versions)
-	upper := make([]Charge, len(steps))
-	for i := range upper {
-		upper[i] = upperCharge(rates, selected.BillingLimits)
-	}
+	selected := steps[0].model
 	budget, err := Points(upper, selected.Markup, config.PointValue)
 	if err != nil {
 		return nil, err
@@ -103,21 +96,96 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Run{service: s, entry: entry, model: selected.Client, limits: selected.BillingLimits, steps: steps}, nil
+	return &Run{service: s, entry: entry, steps: steps}, nil
 }
 
-func ceilingRates(versions []oaedit.PriceVersion) oaedit.PriceRates {
-	result := oaedit.PriceRates{InputHitCost: "0", InputMissCost: "0", OutputCost: "0"}
-	for _, version := range versions {
-		if !version.Enabled {
+func (s *Service) priceSteps(ctx context.Context, in RunRequest, now, deadline time.Time) ([]pricedStep, []Charge, error) {
+	names := []string{in.Request.Operation}
+	if in.Request.Operation == "draft" || in.Request.Operation == "compose" {
+		names = []string{"write", "format", "review"}
+	}
+	var steps []pricedStep
+	var upper []Charge
+	versions := make(map[int64]oaedit.PriceVersion)
+	for _, stage := range names {
+		selected := in.Selected
+		if len(in.StageModels) > 0 {
+			model, ok := in.StageModels[stage]
+			if !ok {
+				continue
+			}
+			selected = &model
+		}
+		if selected == nil || selected.ID <= 0 || selected.Client == nil || !selected.BillingLimits.Configured() {
+			return nil, nil, ErrUnavailable
+		}
+		version, ok := versions[selected.ID]
+		if !ok {
+			var err error
+			version, err = s.models.PriceVersionAt(ctx, selected.ID, now)
+			if err != nil {
+				return nil, nil, err
+			}
+			versions[selected.ID] = version
+		}
+		if version.IsImage() {
+			return nil, nil, oaedit.ErrPriceUnavailable
+		}
+		charge, err := ceilingTextCharge(version, *selected, now, deadline)
+		if err != nil {
+			return nil, nil, err
+		}
+		steps = append(steps, pricedStep{name: stage, model: *selected, version: version})
+		upper = append(upper, charge)
+	}
+	if len(steps) == 0 {
+		return nil, nil, ErrUnavailable
+	}
+	return steps, upper, nil
+}
+
+func ceilingTextCharge(version oaedit.PriceVersion, model oaedit.SelectedModel, now, deadline time.Time) (Charge, error) {
+	limits := model.BillingLimits
+	if len(version.Tiers) == 0 {
+		result := version.PriceRates
+		for _, window := range version.Windows {
+			for at := now.Truncate(time.Minute); !at.After(deadline); at = at.Add(time.Minute) {
+				if window.Matches(at) {
+					result = maxRates(result, window.PriceRates)
+					break
+				}
+			}
+		}
+		charge := upperCharge(result, limits)
+		charge.Markup = model.Markup
+		return charge, nil
+	}
+	var highest *big.Int
+	var result Charge
+	for _, tier := range version.Tiers {
+		if !tier.ActiveDuring(now, deadline) || !tier.Input.Contains(tier.Input.Cap(limits.InputLimit)) ||
+			!tier.Output.Contains(tier.Output.Cap(limits.OutputLimit)) || !tier.Pixels.Contains(0) ||
+			tier.ServiceTier != "" && !serviceTierReachable(version.ServiceTier, tier.ServiceTier) {
 			continue
 		}
-		result = maxRates(result, version.PriceRates)
-		for _, window := range version.Windows {
-			result = maxRates(result, window.PriceRates)
+		charge := upperCharge(tier.PriceRates, oaedit.BillingLimits{InputLimit: tier.Input.Cap(limits.InputLimit), OutputLimit: tier.Output.Cap(limits.OutputLimit)})
+		amount, err := rateUsage(charge)
+		if err != nil {
+			return Charge{}, err
+		}
+		if highest == nil || amount.Cmp(highest) > 0 {
+			highest, result = amount, charge
 		}
 	}
-	return result
+	if highest == nil {
+		return Charge{}, oaedit.ErrPriceUnavailable
+	}
+	result.Markup = model.Markup
+	return result, nil
+}
+
+func serviceTierReachable(requested, tier string) bool {
+	return requested == "" || requested == tier || tier == "default" && (requested == "fast" || requested == "priority")
 }
 
 func maxRates(a, b oaedit.PriceRates) oaedit.PriceRates {
@@ -144,48 +212,48 @@ func exceedsLimits(usage *oaedit.TokenUsage, limits oaedit.BillingLimits) bool {
 }
 
 func (r *Run) Stream(ctx context.Context, system, user string, emit func(oaedit.ModelDelta) error) error {
-	index := len(r.calls)
-	if index >= len(r.steps) {
+	if r.next >= len(r.steps) {
 		return ErrState
 	}
-	stage := r.steps[index]
+	return r.StreamStage(ctx, r.steps[r.next].name, system, user, emit)
+}
+
+func (r *Run) StreamStage(ctx context.Context, stage, system, user string, emit func(oaedit.ModelDelta) error) error {
+	if r.next >= len(r.steps) || r.steps[r.next].name != stage {
+		return ErrState
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	step := r.steps[r.next]
 	at := time.Now()
-	quote, err := r.service.models.PriceAt(ctx, r.entry.ModelID, at)
-	if errors.Is(err, oaedit.ErrPriceUnavailable) {
-		return &oaedit.StageError{Stage: stage, Code: "price_unavailable"}
+	if len(step.version.Tiers) > 0 && step.version.RatedAt != oaedit.RateFinish {
+		if _, err := ceilingTextCharge(step.version, step.model, at, at); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	budget, err := Points(append(r.calls, upperCharge(quote.PriceRates, r.limits)), r.entry.Markup, r.entry.PointValue)
-	if err != nil {
-		return &oaedit.StageError{Stage: stage, Code: "credits_pending"}
-	}
-	if budget > r.entry.Held {
-		return &oaedit.StageError{Stage: stage, Code: "price_changed"}
-	}
+	r.next++
 	entryID, workspaceID := r.entry.ID, r.entry.WorkspaceID
 	clientID := rand.Text()
 	stageIndex, err := r.service.repo.Stage(ctx, workspaceID, entryID, Stage{
-		Operation: stage, StartedAt: at, Quote: quote, ClientRequestID: clientID,
+		Operation: stage, StartedAt: at, PriceVersion: &step.version, ClientRequestID: clientID,
+		ModelID: step.model.ID, ModelName: step.model.Name, Markup: step.model.Markup,
+		Quote: oaedit.PriceQuote{VersionID: step.version.ID, EffectiveAt: step.version.EffectiveAt, Meter: step.version.Meter},
 	})
 	if err != nil {
 		return err
 	}
-	result, streamErr := r.model.StreamUsage(ctx, system, user, oaedit.UsageLimits{
-		OutputTokens: r.limits.OutputLimit, OutputField: r.limits.OutputField, ClientRequestID: clientID,
+	limits := step.model.BillingLimits
+	result, streamErr := step.model.Client.StreamUsage(ctx, system, user, oaedit.UsageLimits{
+		OutputTokens: limits.OutputLimit, OutputField: limits.OutputField, ClientRequestID: clientID, ServiceTier: step.version.ServiceTier,
 	}, emit)
+	finished := time.Now()
+	quote, quoteErr := actualTextQuote(step.version, at, finished, result)
+	over := exceedsLimits(result.Usage, limits) || quoteErr != nil && result.Usage != nil
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settlementWriteTimeout)
 	defer cancel()
-	over := exceedsLimits(result.Usage, r.limits)
-	if err := r.service.repo.SaveUsage(saveCtx, workspaceID, entryID, stageIndex, result, over); err != nil {
+	if err := r.service.repo.savePricedUsage(saveCtx, workspaceID, entryID, stageIndex, result, over, finished, &quote); err != nil {
 		return err
-	}
-	if !over {
-		r.calls = append(r.calls, Charge{Price: quote.PriceRates, Usage: result.Usage})
 	}
 	if streamErr != nil {
 		return streamErr
@@ -194,6 +262,47 @@ func (r *Run) Stream(ctx context.Context, system, user string, emit func(oaedit.
 		return &oaedit.StageError{Stage: stage, Code: "credits_pending"}
 	}
 	return nil
+}
+
+func actualTextQuote(version oaedit.PriceVersion, started, finished time.Time, result oaedit.UsageResult) (oaedit.PriceQuote, error) {
+	var in oaedit.PriceRequest
+	in.StartedAt, in.FinishedAt, in.ServiceTier = started, finished, result.ServiceTier
+	if result.Usage != nil {
+		in.InputTokens = result.Usage.InputHit + result.Usage.InputMiss
+		if in.InputTokens < 0 {
+			return oaedit.PriceQuote{}, ErrAmount
+		}
+		in.OutputTokens = result.Usage.Output
+	}
+	return actualUsageQuote(version, in, version.ServiceTier)
+}
+
+func actualUsageQuote(version oaedit.PriceVersion, in oaedit.PriceRequest, requestedTier string) (oaedit.PriceQuote, error) {
+	if in.ServiceTier != "" || len(version.Tiers) == 0 {
+		return version.Quote(in)
+	}
+	if requestedTier == "default" || requestedTier == "flex" {
+		in.ServiceTier = requestedTier
+		return version.Quote(in)
+	}
+	var chosen oaedit.PriceQuote
+	var candidates = map[string]struct{}{"default": {}}
+	for _, tier := range version.Tiers {
+		if serviceTierReachable(requestedTier, tier.ServiceTier) && tier.ServiceTier != "" {
+			candidates[tier.ServiceTier] = struct{}{}
+		}
+	}
+	for tier := range candidates {
+		in.ServiceTier = tier
+		quote, err := version.Quote(in)
+		if err != nil || chosen.VersionID != 0 && chosen.PriceRates != quote.PriceRates {
+			return oaedit.PriceQuote{}, oaedit.ErrPriceUnavailable
+		}
+		if chosen.VersionID == 0 || tier == "default" {
+			chosen = quote
+		}
+	}
+	return chosen, nil
 }
 
 func (r *Run) Finish(ctx context.Context) error {

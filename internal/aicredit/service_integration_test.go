@@ -19,6 +19,21 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
+func TestTextStageChecksStartWindowBeforeCall(t *testing.T) {
+	now := time.Now()
+	v := oaedit.PriceVersion{ID: 17, PriceInput: oaedit.PriceInput{ModelID: 3, Enabled: true, EffectiveAt: now.Add(-time.Minute),
+		Meter: oaedit.TextToken, RatedAt: oaedit.RateStart, Tiers: []oaedit.PriceTier{
+			{PriceRates: oaedit.PriceRates{InputMissCost: "1", InputHitCost: "1", OutputCost: "1"}, Date: "2000-01-01"},
+		}}}
+	model := oaedit.SelectedModel{ID: 3, Markup: "1", BillingLimits: oaedit.BillingLimits{InputLimit: 1000, OutputLimit: 1000}}
+	run := &Run{service: NewService(NewRepository(testdb.Open(t), nil), nil), entry: Entry{WorkspaceID: 940123},
+		steps: []pricedStep{{name: "write", model: model, version: v}}}
+	err := run.StreamStage(t.Context(), "write", "", "", nil)
+	if !errors.Is(err, oaedit.ErrPriceUnavailable) || run.next != 0 {
+		t.Fatalf("unpriced stage advanced to %d: %v", run.next, err)
+	}
+}
+
 func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	ctx := t.Context()
 	db := testdb.Open(t)
@@ -136,11 +151,17 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if _, err = models.SavePrice(ctx, price.ID, risingPrice); err != nil {
 		t.Fatal(err)
 	}
-	var stageErr *oaedit.StageError
-	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); !errors.As(err, &stageErr) || stageErr.Code != "price_changed" || calls.Load() != 1 {
-		t.Fatalf("price changed after reservation: %v, %d", err, calls.Load())
+	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil || calls.Load() != 2 {
+		t.Fatalf("the running task must use its pinned price: %v, %d", err, calls.Load())
 	}
 	if err = run.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = credits.Balance(ctx, workspace)
+	if err != nil || got != (Balance{Available: 4, Charged: 6}) {
+		t.Fatalf("wallet after a pinned price change = %+v, %v", got, err)
+	}
+	if _, err = credits.Adjust(ctx, Adjustment{WorkspaceID: workspace, ActorID: 3, RequestKey: "top-up", Points: 6, Reason: "测试"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = models.SavePrice(ctx, price.ID, priceInput); err != nil {
@@ -189,7 +210,89 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		t.Fatalf("interrupted request must release the hold and preserve missing usage: %+v, %v", entry, err)
 	}
 	got, err = credits.Balance(ctx, workspace)
-	if err != nil || got != (Balance{Available: 7, Charged: 3}) {
+	if err != nil || got != (Balance{Available: 10, Charged: 6}) {
 		t.Fatalf("released wallet = %+v, %v", got, err)
+	}
+}
+
+func TestImageQuoteAndSettlementAtomicallyUsePinnedPrice(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.Open(t)
+	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry")
+	const workspaceID = 940106
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:42672/v1"
+	models := oaedit.NewModelRepository(db, ids, box, endpoint, nil, "")
+	model, err := models.Create(ctx, oaedit.ModelSettingsInput{Name: "图片计费", Model: "image-billing-test", Endpoint: endpoint, Markup: "1.5", APIKey: "test-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1,point_value=0.01 WHERE id=-1")
+	t.Cleanup(func() {
+		testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0 WHERE id=-1")
+		testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE model_id=?", model.ID)
+		testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", model.ID)
+		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id=?", workspaceID)
+		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id=?", workspaceID)
+	})
+	spec := oaedit.ImageSpec{Width: 1024, Height: 1024, Quality: "medium"}
+	input := oaedit.PriceInput{ModelID: model.ID, EffectiveAt: time.Now().Add(-time.Minute), Enabled: true,
+		Meter: oaedit.ImageCount, PriceRates: oaedit.PriceRates{OutputImageCost: "0.20"}}
+	version, err := models.SavePrice(ctx, 0, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewRepository(db, ids)
+	service := NewService(repo, models)
+	if _, err := repo.Adjust(ctx, Adjustment{WorkspaceID: workspaceID, ActorID: 3, RequestKey: "image-credit", Points: 100, Reason: "测试"}); err != nil {
+		t.Fatal(err)
+	}
+	quote, err := service.QuoteImage(ctx, model.ID, spec)
+	if err != nil || quote.Points != 30 || !quote.Exact {
+		t.Fatalf("quote = %+v, %v", quote, err)
+	}
+	request := ImageBegin{Spec: spec, ConfirmedPoints: quote.Points, BeginInput: BeginInput{
+		WorkspaceID: workspaceID, ActorID: 2, ModelID: model.ID, AppID: "wx-test", ModelName: model.Name,
+		Deadline: time.Now().Add(time.Minute), RequestKey: "image-job-1", Fingerprint: "same-image", Operation: "generate_cover",
+	}}
+	entry, err := service.BeginImage(ctx, request)
+	if err != nil || len(entry.Stages) != 1 || entry.Held != 30 {
+		t.Fatalf("hold = %+v, %v", entry, err)
+	}
+	input.OutputImageCost = "0.30"
+	if _, err := models.SavePrice(ctx, version.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if duplicate, err := service.BeginImage(ctx, request); !errors.Is(err, ErrAlreadyStarted) || duplicate.ID != entry.ID {
+		t.Fatalf("duplicate = %+v, %v", duplicate, err)
+	}
+	finish := ImageFinish{WorkspaceID: workspaceID, EntryID: entry.ID, Usage: &oaedit.ImageUsage{OutputImages: 1}, RequestID: "sample-req"}
+	for range 2 {
+		if err := service.FinishImage(ctx, finish); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := service.ImageCreditEntry(ctx, workspaceID, entry.ID)
+	if err != nil || ledger.Points != 30 || ledger.State != Settled || ledger.Stages[0].Quote.OutputImageCost != "0.20" {
+		t.Fatalf("settlement = %+v, %v", ledger, err)
+	}
+	request.RequestKey = "image-job-2"
+	if _, err := service.BeginImage(ctx, request); !errors.Is(err, ErrQuoteChanged) {
+		t.Fatalf("changed quote = %v", err)
+	}
+	request.ConfirmedPoints = 45
+	entry, err = service.BeginImage(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.FinishImage(ctx, ImageFinish{WorkspaceID: workspaceID, EntryID: entry.ID}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := repo.Balance(ctx, workspaceID)
+	if err != nil || wallet != (Balance{Available: 70, Charged: 30}) {
+		t.Fatalf("wallet = %+v, %v", wallet, err)
 	}
 }

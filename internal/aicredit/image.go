@@ -1,0 +1,204 @@
+package aicredit
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+)
+
+var ErrQuoteChanged = errors.New("图片生成的点数已变化，请重新确认")
+
+type ImageQuote struct {
+	Points  int64             `json:"points,string"`
+	Exact   bool              `json:"exact"`
+	Enabled bool              `json:"enabled"`
+	PriceID int64             `json:"price_id,string"`
+	Meter   oaedit.PriceMeter `json:"meter"`
+}
+
+type ImageBegin struct {
+	BeginInput
+	Spec            oaedit.ImageSpec
+	ConfirmedPoints int64
+}
+
+type ImageFinish struct {
+	WorkspaceID int64
+	EntryID     int64
+	Usage       *oaedit.ImageUsage
+	RequestID   string
+	ServiceTier string
+	FinishedAt  time.Time
+}
+
+func (s *Service) QuoteImage(ctx context.Context, modelID int64, spec oaedit.ImageSpec) (ImageQuote, error) {
+	now := time.Now()
+	quote, _, _, _, err := s.quoteImageAt(ctx, modelID, spec, now, now.Add(oaedit.TotalTimeout))
+	return quote, err
+}
+
+func (s *Service) quoteImageAt(ctx context.Context, modelID int64, spec oaedit.ImageSpec, from, until time.Time) (ImageQuote, oaedit.PriceVersion, Config, string, error) {
+	var quote ImageQuote
+	if !spec.Valid() {
+		return quote, oaedit.PriceVersion{}, Config{}, "", ErrInput
+	}
+	config, err := s.repo.Config(ctx)
+	if err != nil {
+		return quote, oaedit.PriceVersion{}, Config{}, "", err
+	}
+	version, err := s.models.PriceVersionAt(ctx, modelID, from)
+	if err != nil {
+		return quote, version, config, "", err
+	}
+	if !version.IsImage() || version.ServiceTier != "" {
+		return quote, version, config, "", oaedit.ErrPriceUnavailable
+	}
+	markup, err := s.models.ModelMarkup(ctx, modelID)
+	if err != nil {
+		return quote, version, config, "", err
+	}
+	quote = ImageQuote{Enabled: config.Enabled, Exact: !config.Enabled || version.Meter == oaedit.ImageCount, PriceID: version.ID, Meter: version.Meter}
+	if !config.Enabled {
+		return quote, version, config, markup, nil
+	}
+	quote.Points, quote.Exact, err = reservedImagePoints(version, spec, from, until, markup, config.PointValue)
+	return quote, version, config, markup, err
+}
+
+func reservedImagePoints(version oaedit.PriceVersion, spec oaedit.ImageSpec, from, until time.Time, markup, pointValue string) (int64, bool, error) {
+	if version.RatedAt != oaedit.RateFinish {
+		until = from
+	}
+	usage := oaedit.ImageUsage{OutputImages: 1}
+	if version.Meter == oaedit.ImageToken {
+		found := false
+		for _, limit := range version.ImageLimits {
+			if limit.ImageSpec == spec {
+				usage.TextInput, usage.ImageOutput = limit.InputTokens, limit.OutputTokens
+				found = true
+				break
+			}
+		}
+		if !found {
+			return 0, false, oaedit.ErrPriceUnavailable
+		}
+	}
+	var rates []oaedit.PriceRates
+	if len(version.Tiers) == 0 {
+		rates = append(rates, version.PriceRates)
+	}
+	for _, tier := range version.Tiers {
+		if tier.Pixels.Contains(spec.Pixels()) && tier.ActiveDuring(from, until) &&
+			tier.Input.Contains(tier.Input.Cap(usage.TextInput)) && tier.Output.Contains(tier.Output.Cap(usage.ImageOutput)) {
+			rates = append(rates, tier.PriceRates)
+		}
+	}
+	if len(rates) == 0 {
+		return 0, false, oaedit.ErrPriceUnavailable
+	}
+	var ceiling int64
+	exact := version.Meter == oaedit.ImageCount
+	for i, rate := range rates {
+		// A classified cached token can cost more than its ordinary input rate.
+		rate.TextInputCost = maxDecimal(rate.TextInputCost, rate.CachedTextInputCost)
+		points, err := Points([]Charge{{Price: rate, Meter: version.Meter, ImageUsage: &usage}}, markup, pointValue)
+		if err != nil {
+			return 0, false, err
+		}
+		if i > 0 && ceiling != points {
+			exact = false
+		}
+		ceiling = max(ceiling, points)
+	}
+	return ceiling, exact, nil
+}
+
+func (s *Service) ImageEntry(ctx context.Context, workspaceID, actorID int64, appID, key, fingerprint string) (Entry, error) {
+	return s.repo.checkRequest(ctx, workspaceID, actorID, appID, key, fingerprint)
+}
+
+func (s *Service) ImageCreditEntry(ctx context.Context, workspaceID, entryID int64) (Entry, error) {
+	return s.repo.Entry(ctx, workspaceID, entryID)
+}
+
+func (s *Service) BeginImage(ctx context.Context, in ImageBegin) (Entry, error) {
+	existing, err := s.ImageEntry(ctx, in.WorkspaceID, in.ActorID, in.AppID, in.RequestKey, in.Fingerprint)
+	if !errors.Is(err, ErrNotFound) {
+		return existing, err
+	}
+	now := time.Now()
+	quote, version, config, markup, err := s.quoteImageAt(ctx, in.ModelID, in.Spec, now, in.Deadline)
+	if err != nil {
+		return Entry{}, err
+	}
+	if quote.Points != in.ConfirmedPoints {
+		return Entry{}, ErrQuoteChanged
+	}
+	if !config.Enabled {
+		return Entry{}, nil
+	}
+	if err := s.repo.Expire(ctx, in.WorkspaceID); err != nil {
+		return Entry{}, err
+	}
+	in.PointValue, in.Markup, in.Budget = config.PointValue, markup, quote.Points
+	in.Stage = &Stage{
+		Operation: in.Operation, StartedAt: now, PriceVersion: &version, ImageSpec: &in.Spec,
+		ModelID: in.ModelID, ModelName: in.ModelName, Markup: markup,
+		Quote: oaedit.PriceQuote{VersionID: version.ID, EffectiveAt: version.EffectiveAt, Meter: version.Meter},
+	}
+	return s.repo.Begin(ctx, in.BeginInput)
+}
+
+func imageUsageQuote(version oaedit.PriceVersion, spec oaedit.ImageSpec, started, finished time.Time, serviceTier string, usage *oaedit.ImageUsage) (oaedit.PriceQuote, error) {
+	if len(usage.OutputSizes) == 1 {
+		spec = usage.OutputSizes[0]
+	}
+	if !spec.Valid() || len(usage.OutputSizes) > 1 || usage.OutputImages != 1 {
+		return oaedit.PriceQuote{}, ErrAmount
+	}
+	return actualUsageQuote(version, oaedit.PriceRequest{
+		StartedAt: started, FinishedAt: finished, ServiceTier: serviceTier, Pixels: spec.Pixels(),
+		InputTokens:  usage.TextInput + usage.ImageInput + usage.CachedTextInput + usage.CachedImageInput,
+		OutputTokens: usage.ImageOutput + usage.TextOutput,
+	}, "")
+}
+
+func (s *Service) FinishImage(ctx context.Context, in ImageFinish) error {
+	if in.EntryID == 0 {
+		return nil
+	}
+	return s.repo.changeEntry(ctx, in.WorkspaceID, in.EntryID, func(entry *Entry, wallet *Balance) error {
+		if len(entry.Stages) != 1 || entry.Stages[0].ImageSpec == nil || entry.Stages[0].PriceVersion == nil {
+			return ErrState
+		}
+		if entry.State != Running {
+			return errEntryUnchanged
+		}
+		finished := in.FinishedAt
+		if finished.IsZero() {
+			finished = time.Now()
+		}
+		stage := &entry.Stages[0]
+		stage.RequestID, stage.ServiceTier, stage.FinishedAt = in.RequestID, in.ServiceTier, &finished
+		if in.Usage == nil || time.Now().Unix() >= entry.DeadlineAt {
+			return settle(entry, wallet, 0)
+		}
+		stage.ImageUsage = in.Usage
+		quote, err := imageUsageQuote(*stage.PriceVersion, *stage.ImageSpec, stage.StartedAt, finished, in.ServiceTier, in.Usage)
+		if err != nil {
+			stage.NeedsReview = true
+			entry.State = Pending
+			return nil
+		}
+		stage.Quote = quote
+		points, err := entryPoints(entry)
+		if err != nil || points > entry.Held {
+			stage.NeedsReview = true
+			entry.State = Pending
+			return nil
+		}
+		return settle(entry, wallet, points)
+	})
+}

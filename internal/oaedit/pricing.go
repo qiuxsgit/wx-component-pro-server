@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	ErrPriceInput       = errors.New("请填写模型和生效时间，单价须为非负数且最多八位小数，时段须选择星期和不同的起止时间")
-	ErrPriceOverlap     = errors.New("同一星期的时段不能重叠")
+	ErrPriceInput       = errors.New("请核对模型、生效时间、计费单价、档位条件和用量上限。单价须为非负数且最多八位小数")
+	ErrPriceOverlap     = errors.New("同一条件下的定价时段、用量区间或图片规格不能重叠")
 	ErrPriceConflict    = errors.New("同一模型已有该生效时间的定价版本")
 	ErrPriceNotFound    = errors.New("定价版本不存在")
 	ErrPriceUnavailable = errors.New("模型定价暂未启用")
@@ -21,9 +21,18 @@ const minutesPerDay = 24 * 60
 var beijing = time.FixedZone("CST", 8*60*60)
 
 type PriceRates struct {
-	InputMissCost string `json:"input_miss_cost"`
-	InputHitCost  string `json:"input_hit_cost"`
-	OutputCost    string `json:"output_cost"`
+	InputMissCost        string `json:"input_miss_cost"`
+	InputHitCost         string `json:"input_hit_cost"`
+	OutputCost           string `json:"output_cost"`
+	FirstImageCost       string `json:"first_image_cost,omitempty"`
+	InputImageCost       string `json:"input_image_cost,omitempty"`
+	OutputImageCost      string `json:"output_image_cost,omitempty"`
+	TextInputCost        string `json:"text_input_cost,omitempty"`
+	ImageInputCost       string `json:"image_input_cost,omitempty"`
+	CachedTextInputCost  string `json:"cached_text_input_cost,omitempty"`
+	CachedImageInputCost string `json:"cached_image_input_cost,omitempty"`
+	TextOutputCost       string `json:"text_output_cost,omitempty"`
+	ImageOutputCost      string `json:"image_output_cost,omitempty"`
 }
 
 type PriceWindow struct {
@@ -41,6 +50,11 @@ type PriceInput struct {
 	Windows     []PriceWindow `json:"windows"`
 	Enabled     bool          `json:"enabled"`
 	Remark      string        `json:"remark"`
+	Meter       PriceMeter    `json:"meter,omitempty"`
+	RatedAt     PriceTiming   `json:"rated_at,omitempty"`
+	ServiceTier string        `json:"service_tier,omitempty"`
+	Tiers       []PriceTier   `json:"tiers,omitempty"`
+	ImageLimits []ImageLimit  `json:"image_limits,omitempty"`
 }
 
 type PriceVersion struct {
@@ -81,8 +95,11 @@ func (r PriceRates) valid() bool {
 
 func validatePriceInput(in PriceInput) error {
 	if in.ModelID <= 0 || in.EffectiveAt.IsZero() || in.EffectiveAt.Year() < 1 || in.EffectiveAt.Year() > 9999 ||
-		!in.valid() || utf8.RuneCountInString(in.Remark) > 255 {
+		utf8.RuneCountInString(in.Remark) > 255 {
 		return ErrPriceInput
+	}
+	if err := in.validateOnline(); err != nil {
+		return err
 	}
 	for i, window := range in.Windows {
 		if window.Weekdays < 1 || window.Weekdays > 127 || window.StartMin < 0 || window.StartMin >= minutesPerDay ||
@@ -152,6 +169,8 @@ type PriceQuote struct {
 	VersionID   int64        `json:"version_id,string"`
 	EffectiveAt time.Time    `json:"effective_at"`
 	Window      *PriceWindow `json:"window,omitempty"`
+	Tier        *PriceTier   `json:"tier,omitempty"`
+	Meter       PriceMeter   `json:"meter,omitempty"`
 }
 
 func (v PriceVersion) activeWindowAt(at time.Time) *int {
@@ -164,14 +183,15 @@ func (v PriceVersion) activeWindowAt(at time.Time) *int {
 }
 
 func (v PriceVersion) quoteAt(at time.Time) (PriceQuote, error) {
-	if !v.Enabled || v.EffectiveAt.After(at) {
-		return PriceQuote{}, ErrPriceUnavailable
-	}
-	quote := PriceQuote{PriceRates: v.PriceRates, VersionID: v.ID, EffectiveAt: v.EffectiveAt}
+	return v.Quote(PriceRequest{StartedAt: at, FinishedAt: at})
+}
+
+func (v PriceVersion) legacyQuote(at time.Time) PriceQuote {
+	quote := PriceQuote{PriceRates: v.PriceRates, VersionID: v.ID, EffectiveAt: v.EffectiveAt, Meter: v.Meter}
 	if i := v.activeWindowAt(at); i != nil {
 		window := v.Windows[*i]
 		quote.Window = &window
 		quote.PriceRates = window.PriceRates
 	}
-	return quote, nil
+	return quote
 }

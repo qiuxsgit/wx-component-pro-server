@@ -40,7 +40,15 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 	if err != nil {
 		return item, err
 	}
-	args := []any{item.ModelID, item.EffectiveAt.Unix(), item.InputMissCost, item.InputHitCost, item.OutputCost, windows, item.Enabled, item.Remark}
+	online, err := json.Marshal(onlinePriceConfig{
+		Meter: item.Meter, RatedAt: item.RatedAt, ServiceTier: item.ServiceTier, Tiers: item.Tiers,
+		ImageLimits: item.ImageLimits, Rates: item.PriceRates,
+	})
+	if err != nil {
+		return item, err
+	}
+	args := []any{item.ModelID, item.EffectiveAt.Unix(), storedLegacyRate(item.InputMissCost), storedLegacyRate(item.InputHitCost),
+		storedLegacyRate(item.OutputCost), windows, item.Enabled, item.Remark, online}
 	err = r.aiWrite(ctx, func(tx *sql.Tx) error {
 		var modelID int64
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM oa_model WHERE id=?", item.ModelID).Scan(&modelID); err != nil {
@@ -53,8 +61,8 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 			return r.ids.Insert(ctx, "oa_model_price", func(id int64) error {
 				item.ID = id
 				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model_price
-					(model_id,effective_at,input_miss_cost,input_hit_cost,output_cost,windows,enabled,remark,id)
-					VALUES (?,?,?,?,?,?,?,?,?)`, append(args, id)...)
+					(model_id,effective_at,input_miss_cost,input_hit_cost,output_cost,windows,enabled,remark,online_config,id)
+					VALUES (?,?,?,?,?,?,?,?,?,?)`, append(args, id)...)
 				return err
 			})
 		}
@@ -66,7 +74,7 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE oa_model_price SET model_id=?,effective_at=?,input_miss_cost=?,
-			input_hit_cost=?,output_cost=?,windows=?,enabled=?,remark=? WHERE id=?`, append(args, id)...)
+			input_hit_cost=?,output_cost=?,windows=?,enabled=?,remark=?,online_config=? WHERE id=?`, append(args, id)...)
 		return err
 	})
 	return item, priceWriteError(err)
@@ -94,58 +102,75 @@ func priceWriteError(err error) error {
 	return err
 }
 
-const priceVersionColumns = "id, model_id, effective_at, input_miss_cost, input_hit_cost, output_cost, windows, enabled, remark"
+type onlinePriceConfig struct {
+	Meter       PriceMeter   `json:"meter,omitempty"`
+	RatedAt     PriceTiming  `json:"rated_at,omitempty"`
+	ServiceTier string       `json:"service_tier,omitempty"`
+	Tiers       []PriceTier  `json:"tiers,omitempty"`
+	ImageLimits []ImageLimit `json:"image_limits,omitempty"`
+	Rates       PriceRates   `json:"rates"`
+}
+
+func storedLegacyRate(rate string) string {
+	if !validModelDecimal(rate) {
+		return "0"
+	}
+	return rate
+}
+
+const priceVersionColumns = "id, model_id, effective_at, input_miss_cost, input_hit_cost, output_cost, windows, enabled, remark, online_config"
 
 func scanPriceVersion(row interface{ Scan(...any) error }) (PriceVersion, error) {
 	var item PriceVersion
 	var effective int64
-	var windows []byte
+	var windows, online []byte
 	if err := row.Scan(&item.ID, &item.ModelID, &effective, &item.InputMissCost, &item.InputHitCost,
-		&item.OutputCost, &windows, &item.Enabled, &item.Remark); err != nil {
+		&item.OutputCost, &windows, &item.Enabled, &item.Remark, &online); err != nil {
 		return item, err
 	}
 	item.EffectiveAt = time.Unix(effective, 0).UTC()
-	err := json.Unmarshal(windows, &item.Windows)
-	return item, err
+	if err := json.Unmarshal(windows, &item.Windows); err != nil {
+		return item, err
+	}
+	if len(online) > 0 {
+		var config onlinePriceConfig
+		if err := json.Unmarshal(online, &config); err != nil {
+			return item, err
+		}
+		item.Meter, item.RatedAt, item.ServiceTier = config.Meter, config.RatedAt, config.ServiceTier
+		item.Tiers, item.ImageLimits = config.Tiers, config.ImageLimits
+		if item.IsImage() {
+			item.PriceRates = config.Rates
+		}
+	}
+	return item, nil
 }
 
 // PriceAt selects the most recent effective version even if it is disabled.
 func (r *ModelRepository) PriceAt(ctx context.Context, modelID int64, at time.Time) (PriceQuote, error) {
-	row := r.db.QueryRowContext(ctx, "SELECT "+priceVersionColumns+` FROM oa_model_price
-		WHERE model_id=? AND effective_at<=? ORDER BY effective_at DESC LIMIT 1`, modelID, at.Unix())
-	version, err := scanPriceVersion(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PriceQuote{}, ErrPriceUnavailable
-	}
+	version, err := r.PriceVersionAt(ctx, modelID, at)
 	if err != nil {
 		return PriceQuote{}, err
 	}
 	return version.quoteAt(at)
 }
 
-// PricesDuring returns the current version and versions scheduled before the operation deadline.
-func (r *ModelRepository) PricesDuring(ctx context.Context, modelID int64, from, through time.Time) ([]PriceVersion, error) {
-	rows, err := r.db.QueryContext(ctx, "SELECT "+priceVersionColumns+` FROM oa_model_price
-		WHERE model_id=? AND effective_at<=? AND effective_at>=COALESCE(
-			(SELECT MAX(effective_at) FROM oa_model_price WHERE model_id=? AND effective_at<=?), ?
-		) ORDER BY effective_at`, modelID, through.Unix(), modelID, from.Unix(), from.Unix())
+func (r *ModelRepository) PriceVersionAt(ctx context.Context, modelID int64, at time.Time) (PriceVersion, error) {
+	return readPriceVersion(ctx, r.db, modelID, at)
+}
+
+func readPriceVersion(ctx context.Context, reader sqlRowReader, modelID int64, at time.Time) (PriceVersion, error) {
+	row := reader.QueryRowContext(ctx, "SELECT "+priceVersionColumns+` FROM oa_model_price
+		WHERE model_id=? AND effective_at<=? ORDER BY effective_at DESC LIMIT 1`, modelID, at.Unix())
+	version, err := scanPriceVersion(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PriceVersion{}, ErrPriceUnavailable
+	}
 	if err != nil {
-		return nil, err
+		return PriceVersion{}, err
 	}
-	defer rows.Close() //nolint:errcheck // Read-only query.
-	var versions []PriceVersion
-	for rows.Next() {
-		item, err := scanPriceVersion(rows)
-		if err != nil {
-			return nil, err
-		}
-		versions = append(versions, item)
+	if !version.Enabled {
+		return PriceVersion{}, ErrPriceUnavailable
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(versions) == 0 || versions[0].EffectiveAt.After(from) || !versions[0].Enabled {
-		return nil, ErrPriceUnavailable
-	}
-	return versions, nil
+	return version, nil
 }

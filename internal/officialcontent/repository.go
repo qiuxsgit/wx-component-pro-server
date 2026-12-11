@@ -28,14 +28,39 @@ func (r *Repository) create(ctx context.Context, job *PublishJob) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO official_publish_job
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // No-op after commit.
+	if job.PlatformDraftID != 0 {
+		state, _ := platformPublishState(job)
+		changed, err := tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state=?,publish_job_id=?
+			WHERE tenant_id=? AND appid=? AND id=? AND version=? AND pushed_version=version AND locked=0
+			AND wechat_state IN ('pushed','publish_failed') AND wechat_media_id=?`,
+			state, job.ID, job.tenantID, job.appID, job.PlatformDraftID, job.PlatformRevision, job.MediaID)
+		if err != nil {
+			return err
+		}
+		count, err := changed.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return ErrRevision
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO official_publish_job
 		(id, tenant_id, appid, draft_revision, active_draft_hash, status, submitted_at, payload)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, job.tenantID, job.appID, job.revision, revision(job.MediaID), job.Status, job.SubmittedAt.UTC(), payload)
 	var duplicate *mysql.MySQLError
 	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
 		return ErrDraftBusy
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type jobScanner interface{ Scan(...any) error }
@@ -83,17 +108,35 @@ func (r *Repository) save(ctx context.Context, job *PublishJob) (bool, error) {
 	if job.PublishID != "" {
 		publishID = job.PublishID
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE official_publish_job SET status=?, payload=?, publish_id=?, active_draft_hash=?, version=version+1
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // No-op after commit.
+	result, err := tx.ExecContext(ctx, `UPDATE official_publish_job SET status=?, payload=?, publish_id=?, active_draft_hash=?, version=version+1
 		WHERE id=? AND version=?`, job.Status, payload, publishID, slot, job.ID, job.version)
 	if err != nil {
 		return false, err
 	}
 	// A version match always changes the row because the UPDATE increments version.
 	n, err := result.RowsAffected()
-	if n == 1 {
-		job.version++
+	if n != 1 || err != nil {
+		return false, err
 	}
-	return n == 1, err
+	if job.PlatformDraftID != 0 {
+		state, locked := platformPublishState(job)
+		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state=?,locked=locked OR ?
+			WHERE tenant_id=? AND appid=? AND id=? AND (publish_job_id=? OR (? AND wechat_media_id=?))`,
+			state, locked, job.tenantID, job.appID, job.PlatformDraftID, job.ID, locked, job.MediaID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	job.version++
+	return true, nil
 }
 
 func (r *Repository) list(ctx context.Context, scope Scope, offset, count int) ([]PublishJob, int, error) {

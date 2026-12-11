@@ -78,6 +78,48 @@ func TestPriceRepositoryVersions(t *testing.T) {
 	}
 }
 
+func TestSelectPriceTierByProviderAndModel(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.Open(t)
+	ids := testdb.IDGen(t, db, "oa_ai_provider", "oa_model", "oa_model_price")
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewModelRepository(db, ids, box, "http://127.0.0.1:42672", nil, "")
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, cost := range []string{"1", "2"} {
+		provider, err := r.SaveProvider(ctx, 0, ProviderInput{Name: "在线分档供应商" + cost, BaseURL: "http://127.0.0.1:42672/v1", Protocol: openAIProtocol, APIKey: "test-only"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM oa_ai_provider WHERE id=?", provider.ID) })
+		model, err := r.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "same-online-model", Markup: "1.2",
+			Limits: BillingLimits{InputLimit: 32000, OutputLimit: 1024, OutputField: "max_tokens"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", model.ID) })
+		input := PriceInput{ModelID: model.ID, EffectiveAt: now, Enabled: true, Meter: TextToken, RatedAt: RateFinish,
+			Tiers: []PriceTier{{ServiceTier: "flex", Input: PriceRange{Max: 32000}, PriceRates: PriceRates{
+				InputMissCost: cost, InputHitCost: "0", OutputCost: "5",
+			}}}}
+		version, err := r.SavePrice(ctx, 0, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE id=?", version.ID) })
+		saved, err := r.PriceVersionAt(ctx, model.ID, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quote, err := saved.Quote(PriceRequest{StartedAt: now, FinishedAt: now.Add(time.Second), ServiceTier: "flex", InputTokens: 32000})
+		if err != nil || quote.InputMissCost != cost || quote.VersionID != version.ID || saved.RatedAt != RateFinish {
+			t.Fatalf("provider %d quote = %+v, %v", provider.ID, quote, err)
+		}
+	}
+}
+
 func TestPriceMigrationReplay(t *testing.T) {
 	db := testdb.Open(t)
 	ids := testdb.IDGen(t, db, "oa_model")
