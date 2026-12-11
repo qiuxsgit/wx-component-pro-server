@@ -621,3 +621,19 @@ CREATE TABLE IF NOT EXISTS oa_ai_usage (
     KEY idx_oa_ai_usage_time (started_at, id),
     KEY idx_oa_ai_usage_credit (credit_id, round_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Task 2 Agent configuration versioning. Any duplicate-name rows must be resolved manually
+-- before the unique indexes are applied. This report includes tombstoned prompts.
+SELECT kind,name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+FROM oa_prompt
+GROUP BY kind,name COLLATE utf8mb4_unicode_ci
+HAVING COUNT(*) > 1;
+SELECT name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+FROM oa_ai_agent
+GROUP BY name COLLATE utf8mb4_unicode_ci
+HAVING COUNT(*) > 1;
+
+ALTER TABLE oa_prompt ADD UNIQUE INDEX uk_oa_prompt_kind_name (kind,name);
+ALTER TABLE oa_ai_agent ADD UNIQUE INDEX uk_oa_ai_agent_name (name);
+ALTER TABLE oa_ai_agent ADD COLUMN version BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE oa_ai_agent ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6);

@@ -78,6 +78,43 @@ type CreditProgress struct {
 	Status  string  `json:"status"`
 }
 
+type AssetPatch struct {
+	NamePresent    bool
+	Name           string
+	ContentPresent bool
+	Content        string
+}
+
+type AssetUpsertResult struct {
+	Asset   AgentAsset
+	Version int
+}
+
+type AgentPatch struct {
+	NamePresent             bool
+	Name                    string
+	RolePresent             bool
+	Role                    string
+	ProviderNamePresent     bool
+	ProviderName            string
+	ModelPresent            bool
+	Model                   string
+	ModelNamePresent        bool
+	ModelName               string
+	PersonaNamePresent      bool
+	PersonaName             string
+	WorkNamePresent         bool
+	WorkName                string
+	RuleNamesPresent        bool
+	RuleNames               []string
+	SkillNamesPresent       bool
+	SkillNames              []string
+	EnabledPresent          bool
+	Enabled                 bool
+	ExpectedActiveIDPresent bool
+	ExpectedActiveID        *int64
+}
+
 type StageError struct {
 	Stage string
 	Code  string

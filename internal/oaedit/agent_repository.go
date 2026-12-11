@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -62,22 +63,25 @@ func (r AgentRole) operation() string {
 }
 
 type AgentInput struct {
-	Name       string   `json:"name"`
-	Role       string   `json:"role"`
-	ProviderID int64    `json:"provider_id,string"`
-	Model      string   `json:"model"`
-	ModelName  string   `json:"model_name"`
-	PersonaID  int64    `json:"persona_id,string"`
-	WorkID     int64    `json:"work_id,string"`
-	RuleIDs    []string `json:"rule_ids"`
-	SkillIDs   []string `json:"skill_ids"`
+	Name            string   `json:"name"`
+	Role            string   `json:"role"`
+	ProviderID      int64    `json:"provider_id,string"`
+	Model           string   `json:"model"`
+	ModelName       string   `json:"model_name"`
+	PersonaID       int64    `json:"persona_id,string"`
+	WorkID          int64    `json:"work_id,string"`
+	RuleIDs         []string `json:"rule_ids"`
+	SkillIDs        []string `json:"skill_ids"`
+	ExpectedVersion *int     `json:"expected_version,omitempty"`
 }
 
 type AgentSummary struct {
 	AgentInput
-	ID           int64  `json:"id,string"`
-	ProviderName string `json:"provider_name"`
-	Enabled      bool   `json:"enabled"`
+	ID           int64     `json:"id,string"`
+	ProviderName string    `json:"provider_name"`
+	Enabled      bool      `json:"enabled"`
+	Version      int64     `json:"version"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type AgentRoleStatus struct {
@@ -152,7 +156,7 @@ func (r *AgentRepository) List(ctx context.Context) (AgentList, error) {
 }
 
 const agentSelect = `SELECT a.id,a.role_id,a.name,a.provider_id,provider.name,a.model,a.model_name,a.persona_id,a.work_id,
-	a.rule_ids,a.skill_ids,COALESCE(r.active_agent_id=a.id,0)
+	a.rule_ids,a.skill_ids,COALESCE(r.active_agent_id=a.id,0),a.version,a.updated_at
 	FROM oa_ai_agent a JOIN oa_ai_provider provider ON provider.id=a.provider_id JOIN oa_ai_role r ON r.id=a.role_id`
 
 func scanAgent(row interface{ Scan(...any) error }) (AgentSummary, error) {
@@ -160,7 +164,7 @@ func scanAgent(row interface{ Scan(...any) error }) (AgentSummary, error) {
 	var role AgentRole
 	var rules, skills []byte
 	if err := row.Scan(&item.ID, &role, &item.Name, &item.ProviderID, &item.ProviderName, &item.Model, &item.ModelName,
-		&item.PersonaID, &item.WorkID, &rules, &skills, &item.Enabled); err != nil {
+		&item.PersonaID, &item.WorkID, &rules, &skills, &item.Enabled, &item.Version, &item.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrAgentNotFound
 		}
@@ -238,11 +242,14 @@ func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (Ag
 			if err != nil {
 				return err
 			}
+			if in.ExpectedVersion != nil && *in.ExpectedVersion != int(old.Version) {
+				return ErrAgentChanged
+			}
 			if in.Role != old.Role {
 				return ErrAgentInput
 			}
 		}
-		out = AgentSummary{AgentInput: in, ID: id, ProviderName: providerName, Enabled: old.Enabled}
+		out = AgentSummary{AgentInput: in, ID: id, ProviderName: providerName, Enabled: old.Enabled, Version: old.Version + 1}
 		prompts, err := readAgentPrompts(ctx, tx, out)
 		if err != nil {
 			return err
@@ -379,6 +386,195 @@ func (r *AgentRepository) Resolve(ctx context.Context, role AgentRole) (AgentRun
 	selected.ProviderID, selected.ProviderName, selected.UpstreamModel = item.ProviderID, item.ProviderName, item.Model
 	return AgentRuntime{AgentID: item.ID, ProviderID: item.ProviderID, UpstreamModel: item.Model,
 		Model: model, Selected: selected, Prompts: prompts}, nil
+}
+
+func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatch, expected *int) (AgentSummary, error) {
+	var out AgentSummary
+	if !patch.NamePresent || strings.TrimSpace(patch.Name) == "" {
+		return out, ErrAgentInput
+	}
+	name := strings.TrimSpace(patch.Name)
+	err := r.models.aiWrite(ctx, func(tx *sql.Tx) error {
+		var old AgentSummary
+		var err error
+		old, err = scanAgent(tx.QueryRowContext(ctx, agentSelect+` WHERE a.name=? FOR UPDATE`, name))
+		if errors.Is(err, ErrAgentNotFound) {
+			if expected != nil {
+				return ErrAgentChanged
+			}
+			if !patch.RolePresent || !patch.ProviderNamePresent || !patch.ModelPresent || !patch.PersonaNamePresent || !patch.WorkNamePresent || !patch.SkillNamesPresent {
+				return ErrAgentInput
+			}
+			old.Name = name
+			old.Version = 0
+		} else if err != nil {
+			return err
+		} else {
+			if expected == nil || *expected != int(old.Version) {
+				return ErrAgentChanged
+			}
+		}
+		if old.ID != 0 && patch.RolePresent && patch.Role != old.Role {
+			return ErrAgentInput
+		}
+		roleText := old.Role
+		if patch.RolePresent {
+			roleText = strings.TrimSpace(patch.Role)
+		}
+		role, ok := RoleForOperation(roleText)
+		if !ok {
+			return ErrAgentInput
+		}
+		providerID := old.ProviderID
+		providerName := old.ProviderName
+		if patch.ProviderNamePresent {
+			providerName = strings.TrimSpace(patch.ProviderName)
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM oa_ai_provider WHERE name=?`, providerName).Scan(&providerID); errors.Is(err, sql.ErrNoRows) {
+				return ErrProviderNotFound
+			} else if err != nil {
+				return err
+			}
+		}
+		model := old.Model
+		if patch.ModelPresent {
+			model = strings.TrimSpace(patch.Model)
+		}
+		if !validUpstreamModel(model) {
+			return ErrAgentInput
+		}
+		if providerID == 0 || patch.ProviderNamePresent || patch.ModelPresent {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM oa_model WHERE provider_id=? AND model=?)`, providerID, model).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return ErrModelNotFound
+			}
+		}
+		modelName := old.ModelName
+		if patch.ModelNamePresent {
+			modelName = strings.TrimSpace(patch.ModelName)
+		} else if patch.ModelPresent {
+			modelName = model
+		}
+		if modelName == "" {
+			modelName = model
+		}
+		personaID, err := resolveAssetID(ctx, tx, "persona", old.PersonaID, patch.PersonaNamePresent, patch.PersonaName)
+		if err != nil {
+			return err
+		}
+		workID, err := resolveAssetID(ctx, tx, "work", old.WorkID, patch.WorkNamePresent, patch.WorkName)
+		if err != nil {
+			return err
+		}
+		ruleIDs, err := resolveAssetIDs(ctx, tx, "rule", old.RuleIDs, patch.RuleNamesPresent, patch.RuleNames)
+		if err != nil {
+			return err
+		}
+		skillIDs, err := resolveAssetIDs(ctx, tx, "skill", old.SkillIDs, patch.SkillNamesPresent, patch.SkillNames)
+		if err != nil {
+			return err
+		}
+		if len(skillIDs) == 0 {
+			return ErrAgentInput
+		}
+		candidate := AgentSummary{AgentInput: AgentInput{Name: name, Role: roleText, ProviderID: providerID, Model: model, ModelName: modelName, PersonaID: personaID, WorkID: workID, RuleIDs: stringifyIDs(ruleIDs), SkillIDs: stringifyIDs(skillIDs)}, ProviderName: providerName, Enabled: old.Enabled, Version: old.Version + 1}
+		if patch.EnabledPresent {
+			candidate.Enabled = patch.Enabled
+		}
+		prompts, err := readAgentPrompts(ctx, tx, candidate)
+		if err != nil {
+			return err
+		}
+		if candidate.Enabled {
+			if err := validateAgentLength(prompts, candidate.Role); err != nil {
+				return err
+			}
+			if err := checkAgentBilling(ctx, tx, providerID, model); err != nil {
+				return err
+			}
+		}
+		rulesJSON, _ := json.Marshal(ruleIDs)
+		skillsJSON, _ := json.Marshal(skillIDs)
+		if old.ID == 0 {
+			if err := r.models.ids.Insert(ctx, "oa_ai_agent", func(id int64) error {
+				candidate.ID = id
+				_, err := tx.ExecContext(ctx, `INSERT INTO oa_ai_agent(id,role_id,name,provider_id,model,model_name,persona_id,work_id,rule_ids,skill_ids,version) VALUES(?,?,?,?,?,?,?,?,?,?,1)`, id, role, name, providerID, model, modelName, personaID, workID, rulesJSON, skillsJSON)
+				return err
+			}); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET provider_id=?,model=?,model_name=?,persona_id=?,work_id=?,rule_ids=?,skill_ids=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, providerID, model, modelName, personaID, workID, rulesJSON, skillsJSON, old.ID); err != nil {
+				return err
+			}
+			candidate.ID = old.ID
+		}
+		if patch.EnabledPresent {
+			var active *int64
+			if err := tx.QueryRowContext(ctx, `SELECT active_agent_id FROM oa_ai_role WHERE id=? FOR UPDATE`, role).Scan(&active); err != nil {
+				return err
+			}
+			if nullableID(active) != nullableID(patch.ExpectedActiveID) {
+				return ErrAgentChanged
+			}
+			if candidate.Enabled {
+				if active != nil && *active != candidate.ID {
+					if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_agent SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, *active); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_role SET active_agent_id=? WHERE id=?`, candidate.ID, role); err != nil {
+					return err
+				}
+			} else if active != nil && *active == candidate.ID {
+				if _, err := tx.ExecContext(ctx, `UPDATE oa_ai_role SET active_agent_id=NULL WHERE id=?`, role); err != nil {
+					return err
+				}
+			}
+		}
+		candidate.UpdatedAt = time.Now()
+		out = candidate
+		return nil
+	})
+	return out, err
+}
+
+func resolveAssetID(ctx context.Context, tx *sql.Tx, kind string, current int64, present bool, name string) (int64, error) {
+	if !present {
+		return current, nil
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM oa_prompt WHERE kind=? AND name=? AND content IS NOT NULL`, kind, strings.TrimSpace(name)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrPromptNotFound
+	}
+	return id, err
+}
+
+func resolveAssetIDs(ctx context.Context, tx *sql.Tx, kind string, current []string, present bool, names []string) ([]int64, error) {
+	if !present {
+		return parseAIIDs(current)
+	}
+	ids := make([]int64, 0, len(names))
+	for _, name := range names {
+		id, err := resolveAssetID(ctx, tx, kind, 0, true, name)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func stringifyIDs(ids []int64) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, strconv.FormatInt(id, 10))
+	}
+	return out
 }
 
 func validateAgentLength(prompts PromptSnapshot, stage string) error {
