@@ -3,10 +3,11 @@ package oaedit
 import "encoding/json"
 
 type TokenUsage struct {
-	InputHit     int64 `json:"input_hit"`
-	InputMiss    int64 `json:"input_miss"`
-	Output       int64 `json:"output"`
-	CacheUnknown bool  `json:"cache_unknown,omitempty"`
+	InputHit     int64  `json:"input_hit"`
+	InputMiss    int64  `json:"input_miss"`
+	Output       int64  `json:"output"`
+	CacheUnknown bool   `json:"cache_unknown,omitempty"`
+	Reasoning    *int64 `json:"reasoning_tokens,omitempty"`
 }
 
 type UsageLimits struct {
@@ -34,6 +35,9 @@ func decodeUsage(raw json.RawMessage) *TokenUsage {
 		InputDetail struct {
 			Cached *int64 `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
+		OutputDetail struct {
+			Reasoning *int64 `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
 	}
 	if json.Unmarshal(raw, &report) != nil || report.Input == nil || report.Output == nil || *report.Input < 0 || *report.Output < 0 {
 		return nil
@@ -58,5 +62,9 @@ func decodeUsage(raw json.RawMessage) *TokenUsage {
 			return nil
 		}
 	}
-	return &TokenUsage{InputHit: hit, InputMiss: input - hit, Output: *report.Output, CacheUnknown: unknown}
+	reasoning := report.OutputDetail.Reasoning
+	if reasoning != nil && (*reasoning < 0 || *reasoning > *report.Output) {
+		reasoning = nil
+	}
+	return &TokenUsage{InputHit: hit, InputMiss: input - hit, Output: *report.Output, CacheUnknown: unknown, Reasoning: reasoning}
 }

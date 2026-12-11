@@ -13,6 +13,8 @@ const imageModelSlot = -10
 
 type SelectedImageModel struct {
 	ID           int64
+	ProviderID   int64
+	ProviderName string
 	Name         string
 	Model        string
 	Markup       string
@@ -103,6 +105,7 @@ func (r *ModelRepository) ImageModel(ctx context.Context) (SelectedImageModel, e
 	if err != nil {
 		return out, err
 	}
+	out.ProviderID, out.ProviderName = providerID, provider.Name
 	out.Meter = price.Meter
 	out.Spec = ImageSpec{Width: 1536, Height: 1024, Quality: "medium"}
 	if len(price.ImageLimits) > 0 {

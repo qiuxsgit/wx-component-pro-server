@@ -261,6 +261,15 @@ func TestOfficialAIStream(t *testing.T) {
 	}
 }
 
+func TestOfficialAIPendingSettlementUsesCurrentStage(t *testing.T) {
+	var event oaedit.Event
+	status, _ := finishOfficialAI(t.Context(), func(next oaedit.Event) error { event = next; return nil },
+		&oaedit.StageError{Code: "credits_pending"}, "format")
+	if status != http.StatusBadGateway || event.Type != "error" || event.Stage != "format" || event.Code != "credits_pending" {
+		t.Fatalf("status=%d event=%+v", status, event)
+	}
+}
+
 func TestOfficialAISendsTextBeforeParagraphEnds(t *testing.T) {
 	for _, operation := range []string{"write", "continue"} {
 		t.Run(operation, func(t *testing.T) {

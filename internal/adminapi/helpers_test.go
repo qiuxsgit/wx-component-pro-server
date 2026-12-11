@@ -16,6 +16,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -103,6 +104,7 @@ type testEnv struct {
 	tokenAudit *fakeTokenAudit
 	// auditSink 收写侧留痕，用例据它断言两个作废端点有没有记账。
 	auditSink *auditSink
+	aiCredits *aicredit.Repository
 }
 
 // fakeTokenAudit 顶替 *tokenaudit.Repository 的读侧。
@@ -590,15 +592,16 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	}
 
 	api := adminapi.New(adminapi.Deps{
-		Setup:        &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
-		Users:        users,
-		Registry:     reg,
-		AdminSession: adminsession.NewStore(mc, testAdminSessionPrefix, adminsession.TTLAdmin),
-		SetupSession: adminsession.NewStore(mc, "test:setupsess:", adminsession.TTLSetup),
-		MC:           mc,
-		DB:           &fakePinger{},
-		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		TokenAudit:   env.auditSink,
+		Setup:             &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
+		Users:             users,
+		Registry:          reg,
+		AdminSession:      adminsession.NewStore(mc, testAdminSessionPrefix, adminsession.TTLAdmin),
+		SetupSession:      adminsession.NewStore(mc, "test:setupsess:", adminsession.TTLSetup),
+		MC:                mc,
+		DB:                &fakePinger{},
+		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		TokenAudit:        env.auditSink,
+		OfficialAICredits: env.aiCredits,
 	})
 
 	r := gin.New()

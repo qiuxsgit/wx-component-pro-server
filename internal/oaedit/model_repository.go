@@ -133,6 +133,11 @@ type SelectedModel struct {
 	Markup        string
 	Client        *Client
 	BillingLimits BillingLimits
+	AgentID       int64
+	AgentName     string
+	ProviderID    int64
+	ProviderName  string
+	UpstreamModel string
 }
 
 func (r *ModelRepository) Current(ctx context.Context) (Model, error) {

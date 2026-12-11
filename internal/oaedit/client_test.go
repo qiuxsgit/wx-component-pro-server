@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -108,7 +109,7 @@ func TestStreamUsage(t *testing.T) {
 		{"no usage", `null`, true, nil},
 		{"inconsistent", `{"prompt_tokens":10,"completion_tokens":8,"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":8}`, true, nil},
 		{"out of bounds", `{"prompt_tokens":10,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":30}}`, true, nil},
-		{"incomplete stream", `{"prompt_tokens":10,"completion_tokens":8}`, false, nil},
+		{"usage before disconnect", `{"prompt_tokens":10,"completion_tokens":8}`, false, &TokenUsage{InputMiss: 10, Output: 8, CacheUnknown: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -137,6 +138,30 @@ func TestStreamUsage(t *testing.T) {
 				t.Fatalf("usage = %+v, want %+v", result.Usage, tc.want)
 			}
 		})
+	}
+}
+
+func TestUncappedUsageKeepsLegacyRequestOptions(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		var payload map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["max_tokens"] != nil || payload["max_completion_tokens"] != nil {
+			t.Error("tracking alone must not limit the output")
+		}
+		if payload["stream_options"] != nil {
+			t.Error("tracking alone must preserve the existing provider request options")
+		}
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":8,\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	client := NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
+	result, err := client.StreamUsage(t.Context(), "system", "user", UsageLimits{}, func(ModelDelta) error { return nil })
+	if err != nil || calls.Load() != 1 || result.Usage == nil || result.Usage.Reasoning == nil || *result.Usage.Reasoning != 0 {
+		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
 	}
 }
 

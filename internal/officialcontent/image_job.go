@@ -28,6 +28,7 @@ type ImageBilling interface {
 type ImageJobs struct {
 	Content *Service
 	Credits ImageBilling
+	Usage   *aicredit.Service
 	Model   func(context.Context) (oaedit.SelectedImageModel, error)
 }
 
@@ -183,29 +184,46 @@ func (j ImageJobs) Start(ctx context.Context, scope Scope, actorID int64, in Ima
 		return j.recover(ctx, scope, existing)
 	}
 	if job.State == imageRunning {
-		go j.generate(scope, job, model, in.Prompt)
+		go j.generate(scope, job, model, in.Prompt, actorID, operation, entry)
 	}
 	return job, nil
 }
 
-func (j ImageJobs) generate(scope Scope, job ImageJob, model oaedit.SelectedImageModel, prompt string) {
+func (j ImageJobs) generate(scope Scope, job ImageJob, model oaedit.SelectedImageModel, prompt string, actorID int64, operation string, entry aicredit.Entry) {
 	ctx, cancel := context.WithDeadline(context.Background(), job.deadline)
 	defer cancel()
 	var result oaedit.GeneratedImage
 	var finished time.Time
+	var usageRun *aicredit.ImageUsageRun
 	failure := "图片生成失败，请重试"
 	if err := scope.Recheck(ctx); err == nil {
-		result, err = oaedit.GenerateImage(ctx, model, prompt)
-		finished = time.Now().UTC()
+		if j.Usage != nil {
+			usageRun, err = j.Usage.StartImageUsage(ctx, job.ID, scope.TenantID, actorID, scope.AppID, operation, job.deadline, model, entry)
+		}
 		if err == nil {
-			asset, err := j.Content.UploadDraftAsset(ctx, scope, "generated-image", result.Bytes)
-			if err == nil {
-				job.AssetID, failure = asset.ID, ""
-			} else {
-				failure = "图片已生成，保存失败，请重试"
+			result, err = oaedit.GenerateImage(ctx, model, prompt)
+			finished = time.Now().UTC()
+			if usageRun != nil {
+				store, stop := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
+				if usageErr := usageRun.Finish(store, result, finished); usageErr != nil {
+					slog.ErrorContext(store, "公众号图片用量记录更新失败", "image_job_id", job.ID, "err", usageErr)
+				}
+				stop()
 			}
+			if err == nil {
+				asset, err := j.Content.UploadDraftAsset(ctx, scope, "generated-image", result.Bytes)
+				if err == nil {
+					job.AssetID, failure = asset.ID, ""
+				} else {
+					failure = "图片已生成，保存失败，请重试"
+				}
+			}
+		} else {
+			slog.ErrorContext(ctx, "公众号图片用量记录创建失败", "image_job_id", job.ID, "err", err)
 		}
 	}
+	store, stop := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
+	defer stop()
 	if job.AssetID == 0 {
 		result.Usage = nil
 	}
@@ -214,8 +232,6 @@ func (j ImageJobs) generate(scope Scope, job ImageJob, model oaedit.SelectedImag
 		WorkspaceID: scope.TenantID, EntryID: job.creditID, Usage: result.Usage,
 		RequestID: result.RequestID, ServiceTier: result.ServiceTier, FinishedAt: finished,
 	}
-	store, stop := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
-	defer stop()
 	err := j.Content.Jobs.recordImageResult(store, scope, job)
 	if err == nil {
 		job.State = imageSettling

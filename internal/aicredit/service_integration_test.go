@@ -26,7 +26,7 @@ func TestTextStageChecksStartWindowBeforeCall(t *testing.T) {
 			{PriceRates: oaedit.PriceRates{InputMissCost: "1", InputHitCost: "1", OutputCost: "1"}, Date: "2000-01-01"},
 		}}}
 	model := oaedit.SelectedModel{ID: 3, Markup: "1", BillingLimits: oaedit.BillingLimits{InputLimit: 1000, OutputLimit: 1000}}
-	run := &Run{service: NewService(NewRepository(testdb.Open(t), nil), nil), entry: Entry{WorkspaceID: 940123},
+	run := &Run{service: NewService(NewRepository(testdb.Open(t), nil), nil), enabled: true, entry: Entry{WorkspaceID: 940123},
 		steps: []pricedStep{{name: "write", model: model, version: v}}}
 	err := run.StreamStage(t.Context(), "write", "", "", nil)
 	if !errors.Is(err, oaedit.ErrPriceUnavailable) || run.next != 0 {
@@ -37,11 +37,12 @@ func TestTextStageChecksStartWindowBeforeCall(t *testing.T) {
 func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	ctx := t.Context()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry")
+	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage")
 	const workspace = 940103
 	const role oaedit.AgentRole = -902102
 	var calls atomic.Int32
 	var interrupt atomic.Bool
+	var uncapped atomic.Bool
 	started := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -49,7 +50,11 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 			Model string `json:"model"`
 			Max   int64  `json:"max_tokens"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "model-test" || request.Max != 2000 {
+		wantMax := int64(2000)
+		if uncapped.Load() {
+			wantMax = 0
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "model-test" || request.Max != wantMax {
 			t.Errorf("request must use the Agent model and its output cap: %+v, %v", request, err)
 		}
 		if interrupt.Load() {
@@ -79,6 +84,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE model_id=?", item.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", item.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id=?", workspace)
+		testdb.Exec(t, db, "DELETE FROM oa_ai_usage WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0,model_id=0,input_limit=0,output_limit=0,output_field='' WHERE id=-1")
 	})
@@ -125,6 +131,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=NULL WHERE id=?", role)
 	testdb.Exec(t, db, "UPDATE oa_model SET markup=3,billing_output_limit=1 WHERE id=?", item.ID)
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0 WHERE id=-1")
 	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +144,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=? WHERE id=?", item.ID, role)
 	testdb.Exec(t, db, "UPDATE oa_model SET markup=1.5,billing_output_limit=2000 WHERE id=?", item.ID)
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1 WHERE id=-1")
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) || calls.Load() != 1 {
 		t.Fatalf("duplicate was not deduplicated: %v, %d", err, calls.Load())
 	}
@@ -201,24 +209,59 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if err = <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation: %v", err)
 	}
-	if err = run.Finish(runCtx); err != nil {
-		t.Fatal(err)
+	testdb.Exec(t, db, "UPDATE oa_credit_entry SET deadline_at=? WHERE id=?", time.Now().Add(-time.Second).Unix(), run.ID())
+	settled := make(chan error, 2)
+	go func() { settled <- run.Finish(runCtx) }()
+	go func() { settled <- credits.Expire(ctx, workspace) }()
+	for range 2 {
+		if err := <-settled; err != nil {
+			t.Fatal(err)
+		}
 	}
 	entry, err := credits.Entry(ctx, workspace, run.ID())
-	if err != nil || entry.State != Released || entry.Points != 0 || len(entry.Stages) != 1 || entry.Stages[0].Usage != nil ||
+	if err != nil || entry.State != Settled || entry.Points != 1 || len(entry.Stages) != 1 || entry.Stages[0].Usage == nil || entry.Stages[0].Usage.Output != 3 ||
 		clientID == "" || entry.Stages[0].ClientRequestID != clientID {
-		t.Fatalf("interrupted request must release the hold and preserve missing usage: %+v, %v", entry, err)
+		t.Fatalf("interrupted request must settle the received reasoning once: %+v, %v", entry, err)
 	}
 	got, err = credits.Balance(ctx, workspace)
-	if err != nil || got != (Balance{Available: 10, Charged: 6}) {
-		t.Fatalf("released wallet = %+v, %v", got, err)
+	if err != nil || got != (Balance{Available: 9, Charged: 7}) {
+		t.Fatalf("settled wallet = %+v, %v", got, err)
+	}
+	var source, cost string
+	var output int64
+	if err := db.QueryRow(`SELECT source,cost,output_tokens FROM oa_ai_usage WHERE credit_id=?`, run.ID()).Scan(&source, &cost, &output); err != nil ||
+		source != "estimated" || cost != "0.00002400000000" || output != 3 {
+		t.Fatalf("cancellation usage: source=%s cost=%s output=%d err=%v", source, cost, output, err)
+	}
+
+	interrupt.Store(false)
+	uncapped.Store(true)
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0 WHERE id=-1")
+	in.Key = "92950bbb-aa5e-4549-ab4b-ca4981b6ecae"
+	freeRun, err := service.Prepare(ctx, in)
+	if err != nil || freeRun == nil || freeRun.ID() != 0 {
+		t.Fatalf("prepare with billing off: %v", err)
+	}
+	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1 WHERE id=-1")
+	if err := oaedit.NewAgent(freeRun).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := freeRun.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT source,cost,output_tokens FROM oa_ai_usage WHERE run_key=? AND credit_id IS NULL`, in.Key).Scan(&source, &cost, &output); err != nil ||
+		source != "official" || cost != "0.02000000000000" || output != 1000 {
+		t.Fatalf("untallied usage: source=%s cost=%s output=%d err=%v", source, cost, output, err)
+	}
+	if _, err := service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) {
+		t.Fatalf("replay after enabling: %v", err)
 	}
 }
 
 func TestImageQuoteAndSettlementAtomicallyUsePinnedPrice(t *testing.T) {
 	ctx := t.Context()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry")
+	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage")
 	const workspaceID = 940106
 	box, err := secretbox.New(strings.Repeat("ab", 32))
 	if err != nil {
@@ -236,6 +279,7 @@ func TestImageQuoteAndSettlementAtomicallyUsePinnedPrice(t *testing.T) {
 		testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE model_id=?", model.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", model.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id=?", workspaceID)
+		testdb.Exec(t, db, "DELETE FROM oa_ai_usage WHERE tenant_id=?", workspaceID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id=?", workspaceID)
 	})
 	spec := oaedit.ImageSpec{Width: 1024, Height: 1024, Quality: "medium"}
@@ -287,6 +331,18 @@ func TestImageQuoteAndSettlementAtomicallyUsePinnedPrice(t *testing.T) {
 	entry, err = service.BeginImage(ctx, request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	usageRun, err := service.StartImageUsage(ctx, 940105, workspaceID, request.ActorID, request.AppID, request.Operation, request.Deadline,
+		oaedit.SelectedImageModel{ID: model.ID, Model: model.Model, Markup: model.Markup, Spec: spec, Meter: oaedit.ImageCount}, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := usageRun.Finish(ctx, oaedit.GeneratedImage{RequestID: "not-delivered", Usage: &oaedit.ImageUsage{OutputImages: 1}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var cost string
+	if err := db.QueryRow(`SELECT cost FROM oa_ai_usage WHERE credit_id=?`, entry.ID).Scan(&cost); err != nil || cost != "0.30000000000000" {
+		t.Fatalf("provider expense persist before failed delivery: cost=%s err=%v", cost, err)
 	}
 	if err := service.FinishImage(ctx, ImageFinish{WorkspaceID: workspaceID, EntryID: entry.ID}); err != nil {
 		t.Fatal(err)

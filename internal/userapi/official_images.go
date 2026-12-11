@@ -19,6 +19,7 @@ func (a *API) registerOfficialImages(register contentRegister) {
 	jobs := oa.ImageJobs{Content: a.deps.OfficialContent, Model: a.deps.OfficialImageModel}
 	if a.deps.OfficialAICredits != nil {
 		jobs.Credits = a.deps.OfficialAICredits
+		jobs.Usage = a.deps.OfficialAICredits
 	}
 	register("POST", "/image-jobs/quote", tenantperm.OfficialContentManage, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input oa.ImageJobInput

@@ -23,6 +23,7 @@ func (a *API) registerOfficialAICredits(g *gin.RouterGroup) {
 	credits.GET("", a.listOfficialAICredits)
 	a.write(credits, http.MethodPost, "/adjustments", oplog.ActionOfficialAICreditUpdate, a.adjustOfficialAICredits)
 	a.write(credits, http.MethodPost, "/:id/reconcile", oplog.ActionOfficialAICreditUpdate, a.reconcileOfficialAICredits)
+	a.registerOfficialAIUsage(g)
 }
 
 func (a *API) getOfficialAICreditSettings(c *gin.Context) {
@@ -37,17 +38,19 @@ func (a *API) getOfficialAICreditSettings(c *gin.Context) {
 func (a *API) saveOfficialAICreditSettings(c *gin.Context) {
 	var in struct {
 		PointValue string `json:"point_value"`
+		Enabled    *bool  `json:"enabled"`
 	}
 	if c.ShouldBindJSON(&in) != nil {
 		officialAICreditError(c, aicredit.ErrInput)
 		return
 	}
 	in.PointValue = strings.TrimSpace(in.PointValue)
-	if err := a.d.OfficialAICredits.SetPointValue(c.Request.Context(), in.PointValue); err != nil {
+	before, after, err := a.d.OfficialAICredits.SaveConfig(c.Request.Context(), in.PointValue, in.Enabled)
+	if err != nil {
 		officialAICreditError(c, err)
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"point_value": in.PointValue})
+	oplog.SetDetail(c, map[string]any{"before": before, "after": after})
 	httpx.NoData(c)
 }
 
@@ -161,7 +164,7 @@ func officialAICreditError(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, aicredit.ErrDuplicate), errors.Is(err, aicredit.ErrState):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
-	case errors.Is(err, aicredit.ErrInsufficient), errors.Is(err, aicredit.ErrInput), errors.Is(err, aicredit.ErrAmount):
+	case errors.Is(err, aicredit.ErrInsufficient), errors.Is(err, aicredit.ErrInput), errors.Is(err, aicredit.ErrAmount), errors.Is(err, oaedit.ErrAgentBilling):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "读取或保存 AI 额度失败", err)

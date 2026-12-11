@@ -145,12 +145,13 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, c
 	result := make(chan error, 1)
 	sse := c.GetHeader("Accept") == "text/event-stream"
 	showReasoning := sse && c.GetHeader("X-AI-Reasoning") == "1"
+	showCredits := run != nil && c.GetHeader("X-AI-Credits") == "1"
 	execute := agent.Run
 	if sse && (req.Operation == "write" || req.Operation == "continue") {
 		execute = agent.RunText
 	}
 	go func() {
-		err := execute(ctx, req, func(event oaedit.Event) error {
+		emit := func(event oaedit.Event) error {
 			if event.Type == "reasoning" && !showReasoning {
 				return nil
 			}
@@ -160,9 +161,30 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, c
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		})
+		}
+		var err error
+		if showCredits {
+			run.OnEstimate = func(progress oaedit.CreditProgress) error {
+				return emit(oaedit.Event{Type: "credit_estimate", Credit: &progress})
+			}
+			err = run.OnEstimate(run.InitialProgress())
+		}
+		if err == nil {
+			err = execute(ctx, req, emit)
+		}
 		if run != nil {
-			err = errors.Join(err, run.Finish(ctx))
+			settleErr := run.Finish(ctx)
+			err = errors.Join(err, settleErr)
+			if showCredits && ctx.Err() == nil {
+				progress, readErr := run.CreditResult(ctx)
+				if settleErr != nil {
+					progress.Status, progress.Points = "failed", nil
+				}
+				if progress.Status == "pending_review" && err == nil {
+					err = &oaedit.StageError{Code: "credits_pending"}
+				}
+				err = errors.Join(err, readErr, emit(oaedit.Event{Type: "credit_result", Credit: &progress}))
+			}
 		}
 		result <- err
 	}()
@@ -192,6 +214,9 @@ func streamOfficialAI(c *gin.Context, agent *oaedit.Agent, req oaedit.Request, c
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	stage := req.Operation
+	if stage == "compose" {
+		stage = "write"
+	}
 	var err error
 loop:
 	for {
@@ -228,7 +253,7 @@ loop:
 		detail["provider_id"] = config.ProviderID
 		detail["model"] = config.UpstreamModel
 	}
-	if run != nil {
+	if run != nil && run.ID() != 0 {
 		detail["credit_run_id"] = run.ID()
 	}
 	oplog.SetDetail(c, detail)
@@ -251,7 +276,10 @@ func finishOfficialAI(ctx context.Context, write func(oaedit.Event) error, err e
 			failure.Code = "timeout"
 		}
 	}
-	if write(oaedit.Event{Type: "error", Stage: failure.Stage, Code: failure.Code, Message: failure.Error()}) != nil {
+	if failure.Stage != "" {
+		stage = failure.Stage
+	}
+	if write(oaedit.Event{Type: "error", Stage: stage, Code: failure.Code, Message: failure.Error()}) != nil {
 		return 499, "cancelled"
 	}
 	if failure.Code == "timeout" {

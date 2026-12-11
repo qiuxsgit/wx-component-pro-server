@@ -59,16 +59,23 @@ type Issue struct {
 }
 
 type Event struct {
-	Type      string    `json:"type"`
-	Stage     string    `json:"stage,omitempty"`
-	Text      string    `json:"text,omitempty"`
-	Changes   *[]Change `json:"changes,omitempty"`
-	Issues    *[]Issue  `json:"issues,omitempty"`
-	Code      string    `json:"code,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	Title     *string   `json:"title,omitempty"`
-	Digest    *string   `json:"digest,omitempty"`
-	ImageHint *string   `json:"image_hint,omitempty"`
+	Type      string          `json:"type"`
+	Stage     string          `json:"stage,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Changes   *[]Change       `json:"changes,omitempty"`
+	Issues    *[]Issue        `json:"issues,omitempty"`
+	Code      string          `json:"code,omitempty"`
+	Message   string          `json:"message,omitempty"`
+	Title     *string         `json:"title,omitempty"`
+	Digest    *string         `json:"digest,omitempty"`
+	ImageHint *string         `json:"image_hint,omitempty"`
+	Credit    *CreditProgress `json:"credit,omitempty"`
+}
+
+type CreditProgress struct {
+	Enabled bool    `json:"enabled"`
+	Points  *string `json:"points"`
+	Status  string  `json:"status"`
 }
 
 type StageError struct {

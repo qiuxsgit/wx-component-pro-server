@@ -200,12 +200,18 @@ var ErrAlreadyStarted = errors.New("该 AI 操作已提交")
 var errEntryUnchanged = errors.New("AI 额度记录未变更")
 
 func (r *Repository) changeEntry(ctx context.Context, workspaceID, entryID int64, change func(*Entry, *Balance) error) error {
+	return r.changeEntryTx(ctx, workspaceID, entryID, func(_ *sql.Tx, entry *Entry, wallet *Balance) error {
+		return change(entry, wallet)
+	})
+}
+
+func (r *Repository) changeEntryTx(ctx context.Context, workspaceID, entryID int64, change func(*sql.Tx, *Entry, *Balance) error) error {
 	return r.walletWrite(ctx, workspaceID, false, func(tx *sql.Tx, wallet *Balance) error {
 		entry, err := scanEntry(tx.QueryRowContext(ctx, entrySelect+" WHERE tenant_id=? AND id=? FOR UPDATE", workspaceID, entryID))
 		if err != nil {
 			return err
 		}
-		if err = change(&entry, wallet); errors.Is(err, errEntryUnchanged) {
+		if err = change(tx, &entry, wallet); errors.Is(err, errEntryUnchanged) {
 			return nil
 		} else if err != nil {
 			return err
@@ -235,17 +241,21 @@ func (r *Repository) Stage(ctx context.Context, workspaceID, entryID int64, stag
 }
 
 func (r *Repository) SaveUsage(ctx context.Context, workspaceID, entryID int64, index int, result oaedit.UsageResult, needsReview bool) error {
-	return r.savePricedUsage(ctx, workspaceID, entryID, index, result, needsReview, time.Time{}, nil)
+	return r.storePricedUsage(ctx, workspaceID, entryID, index, result, needsReview, time.Time{}, nil, "")
 }
 
-func (r *Repository) savePricedUsage(ctx context.Context, workspaceID, entryID int64, index int, result oaedit.UsageResult, needsReview bool, finished time.Time, quote *oaedit.PriceQuote) error {
+func (r *Repository) storePricedUsage(ctx context.Context, workspaceID, entryID int64, index int, result oaedit.UsageResult, needsReview bool, finished time.Time, quote *oaedit.PriceQuote, source string) error {
 	return r.changeEntry(ctx, workspaceID, entryID, func(entry *Entry, _ *Balance) error {
-		if entry.State != Running || index < 0 || index >= len(entry.Stages) {
+		if index < 0 || index >= len(entry.Stages) {
 			return ErrState
+		}
+		if entry.State != Running {
+			return errEntryUnchanged
 		}
 		stage := &entry.Stages[index]
 		stage.RequestID = result.RequestID
 		stage.Usage = result.Usage
+		stage.UsageSource = source
 		stage.ServiceTier = result.ServiceTier
 		if !finished.IsZero() {
 			stage.FinishedAt = &finished
@@ -310,7 +320,7 @@ func (r *Repository) Reconcile(ctx context.Context, workspaceID, entryID, adminI
 	if adminID <= 0 || reason == "" || utf8.RuneCountInString(reason) > 255 {
 		return ErrInput
 	}
-	return r.changeEntry(ctx, workspaceID, entryID, func(entry *Entry, wallet *Balance) error {
+	return r.changeEntryTx(ctx, workspaceID, entryID, func(tx *sql.Tx, entry *Entry, wallet *Balance) error {
 		if entry.State != Pending {
 			return ErrState
 		}
@@ -345,6 +355,10 @@ func (r *Repository) Reconcile(ctx context.Context, workspaceID, entryID, adminI
 				}
 			}
 			stage.NeedsReview = false
+			stage.UsageSource = "reconciled"
+			if err := syncReconciledUsage(ctx, tx, entry, i); err != nil {
+				return err
+			}
 		}
 		points, err := entryPoints(entry)
 		if err != nil {
@@ -384,16 +398,6 @@ func (r *Repository) List(ctx context.Context, workspaceID int64, kind string, l
 		items = append(items, item)
 	}
 	return items, total, rows.Err()
-}
-
-func (r *Repository) SetPointValue(ctx context.Context, value string) error {
-	units, valid := oaedit.DecimalUnits(value)
-	if !valid || units <= 0 {
-		return ErrAmount
-	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO oa_credit_config (id,point_value) VALUES (-1,?)
-		ON DUPLICATE KEY UPDATE point_value=?`, value, value)
-	return err
 }
 
 func (r *Repository) checkRequest(ctx context.Context, workspaceID, actorID int64, appID, key, fingerprint string) (Entry, error) {

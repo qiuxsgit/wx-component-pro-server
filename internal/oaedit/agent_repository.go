@@ -113,8 +113,7 @@ func (r *ModelRepository) aiWrite(ctx context.Context, write func(*sql.Tx) error
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // Successful commit ends the transaction.
-	var role AgentRole
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM oa_ai_role WHERE id=? FOR UPDATE`, OfficialEditor).Scan(&role); err != nil {
+	if err := LockAgentConfiguration(ctx, tx); err != nil {
 		return err
 	}
 	if err := write(tx); err != nil {
@@ -376,6 +375,8 @@ func (r *AgentRepository) Resolve(ctx context.Context, role AgentRole) (AgentRun
 	}
 	selected.Client = model
 	selected.Name = limitRunes(item.ModelName, 40)
+	selected.AgentID, selected.AgentName = item.ID, item.Name
+	selected.ProviderID, selected.ProviderName, selected.UpstreamModel = item.ProviderID, item.ProviderName, item.Model
 	return AgentRuntime{AgentID: item.ID, ProviderID: item.ProviderID, UpstreamModel: item.Model,
 		Model: model, Selected: selected, Prompts: prompts}, nil
 }

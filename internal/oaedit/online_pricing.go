@@ -1,6 +1,7 @@
 package oaedit
 
 import (
+	"math"
 	"slices"
 	"time"
 )
@@ -223,6 +224,58 @@ func (v PriceVersion) Quote(in PriceRequest) (PriceQuote, error) {
 		return PriceQuote{}, ErrPriceUnavailable
 	}
 	return PriceQuote{PriceRates: match.PriceRates, VersionID: v.ID, EffectiveAt: v.EffectiveAt, Tier: match, Meter: v.Meter}, nil
+}
+
+// EstimateTextOutput prices only the output when the provider supplied no usage.
+// Input ranges are unknown, so prefer the lowest possible output rate.
+func (v PriceVersion) EstimateTextOutput(in PriceRequest) (PriceQuote, error) {
+	if !v.Enabled || v.IsImage() || v.EffectiveAt.After(in.StartedAt) {
+		return PriceQuote{}, ErrPriceUnavailable
+	}
+	if len(v.Tiers) == 0 {
+		return v.Quote(in)
+	}
+	services := []string{in.ServiceTier}
+	if in.ServiceTier == "" && v.ServiceTier != "" {
+		services[0] = v.ServiceTier
+		if v.ServiceTier == "fast" || v.ServiceTier == "priority" {
+			services = append(services, "default")
+		}
+	}
+	// A quote can change at either edge of an input band. Sample each band at
+	// its first possible token count, then use ordinary tier precedence.
+	inputs := map[int64]bool{0: true}
+	for _, tier := range v.Tiers {
+		if in.ServiceTier == "" && v.ServiceTier == "" && !slices.Contains(services, tier.ServiceTier) {
+			services = append(services, tier.ServiceTier)
+		}
+		if tier.Input.Min < math.MaxInt64 {
+			inputs[tier.Input.Min+1] = true
+		}
+		if tier.Input.Max > 0 && tier.Input.Max < math.MaxInt64 {
+			inputs[tier.Input.Max+1] = true
+		}
+	}
+	var chosen PriceQuote
+	var lowest int64
+	for _, service := range services {
+		in.ServiceTier = service
+		for input := range inputs {
+			in.InputTokens = input
+			quote, err := v.Quote(in)
+			if err != nil {
+				continue
+			}
+			units, ok := DecimalUnits(quote.OutputCost)
+			if ok && (chosen.VersionID == 0 || units < lowest || units == lowest && quote.Tier.rank() > chosen.Tier.rank()) {
+				chosen, lowest = quote, units
+			}
+		}
+	}
+	if chosen.VersionID == 0 {
+		return PriceQuote{}, ErrPriceUnavailable
+	}
+	return chosen, nil
 }
 
 func (t PriceTier) ActiveDuring(from, until time.Time) bool {

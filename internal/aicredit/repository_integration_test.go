@@ -15,12 +15,13 @@ import (
 func TestWorkspaceCreditsReserveAndSettle(t *testing.T) {
 	ctx := t.Context()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "oa_credit_wallet", "oa_credit_entry")
+	ids := testdb.IDGen(t, db, "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage")
 	repo := NewRepository(db, ids)
 	const workspaceID, otherID = 940101, 940102
 	t.Cleanup(func() {
 		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id IN (?,?)", workspaceID, otherID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id IN (?,?)", workspaceID, otherID)
+		testdb.Exec(t, db, "DELETE FROM oa_ai_usage WHERE tenant_id IN (?,?)", workspaceID, otherID)
 	})
 
 	grant := Adjustment{WorkspaceID: workspaceID, ActorID: 5, RequestKey: "grant-fixture", Points: 10, Reason: "试用额度"}
@@ -64,10 +65,15 @@ func TestWorkspaceCreditsReserveAndSettle(t *testing.T) {
 	if other, err := repo.Balance(ctx, otherID); err != nil || other != (Balance{}) {
 		t.Fatalf("other wallet: %+v, %v", other, err)
 	}
-	stage := Stage{Operation: "continue", Quote: oaedit.PriceQuote{
+	stage := Stage{Operation: "continue", StartedAt: time.Now(), Quote: oaedit.PriceQuote{
 		VersionID: 7, PriceRates: oaedit.PriceRates{InputMissCost: "2", InputHitCost: "0.5", OutputCost: "8"},
 	}}
 	if _, err := repo.Stage(ctx, workspaceID, runID, stage); err != nil {
+		t.Fatal(err)
+	}
+	reportID, err := repo.startUsage(ctx, usageCall{workspaceID: workspaceID, actorID: 3, creditID: runID, appID: "wx-a", runKey: "first-round",
+		operation: "continue", round: 1, started: stage.StartedAt, deadline: start.Deadline, model: "writing"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SaveUsage(ctx, workspaceID, runID, 0, oaedit.UsageResult{
@@ -91,6 +97,10 @@ func TestWorkspaceCreditsReserveAndSettle(t *testing.T) {
 	}
 	if err := repo.Reconcile(ctx, workspaceID, runID, 5, "供应商用量凭证", []StageUsage{{Index: 0, Usage: usage}}); err != nil {
 		t.Fatal(err)
+	}
+	var source, cost string
+	if err := db.QueryRow(`SELECT source,cost FROM oa_ai_usage WHERE id=?`, reportID).Scan(&source, &cost); err != nil || source != "reconciled" || cost != "0.02000000000000" {
+		t.Fatalf("reconciled usage: source=%s cost=%s err=%v", source, cost, err)
 	}
 	balance, err = repo.Balance(ctx, workspaceID)
 	if err != nil || balance != (Balance{Available: 7, Charged: 3}) {

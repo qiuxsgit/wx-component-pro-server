@@ -584,3 +584,38 @@ CREATE TABLE IF NOT EXISTS official_image_job (
     UNIQUE KEY uk_official_image_job_request (tenant_id, actor_id, request_key),
     KEY idx_official_image_job_article (tenant_id, appid, draft_id, article_id, created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oa_ai_usage (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    actor_id BIGINT NOT NULL,
+    appid VARCHAR(32) NOT NULL,
+    run_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    round_no SMALLINT NOT NULL,
+    operation VARCHAR(16) NOT NULL,
+    credit_id BIGINT NULL,
+    agent_id BIGINT NOT NULL DEFAULT 0,
+    agent_name VARCHAR(80) NOT NULL DEFAULT '',
+    provider_id BIGINT NOT NULL DEFAULT 0,
+    provider_name VARCHAR(80) NOT NULL DEFAULT '',
+    model VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    markup DECIMAL(18,8) NULL,
+    started_at BIGINT NOT NULL,
+    deadline_at BIGINT NOT NULL,
+    finished_at BIGINT NULL,
+    request_id VARCHAR(255) NOT NULL DEFAULT '',
+    source VARCHAR(12) NOT NULL DEFAULT 'unknown',
+    cost DECIMAL(34,14) NULL,
+    input_tokens BIGINT NULL,
+    output_tokens BIGINT NULL,
+    cache_hit_tokens BIGINT NULL,
+    cache_miss_tokens BIGINT NULL,
+    reasoning_tokens BIGINT NULL,
+    input_images BIGINT NULL,
+    output_images BIGINT NULL,
+    quote JSON NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_oa_ai_usage_run (tenant_id, actor_id, appid, run_key, round_no),
+    KEY idx_oa_ai_usage_time (started_at, id),
+    KEY idx_oa_ai_usage_credit (credit_id, round_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

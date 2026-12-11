@@ -3,6 +3,7 @@ package aicredit
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
@@ -136,11 +137,11 @@ func (s *Service) BeginImage(ctx context.Context, in ImageBegin) (Entry, error) 
 	if quote.Points != in.ConfirmedPoints {
 		return Entry{}, ErrQuoteChanged
 	}
-	if !config.Enabled {
-		return Entry{}, nil
-	}
 	if err := s.repo.Expire(ctx, in.WorkspaceID); err != nil {
 		return Entry{}, err
+	}
+	if !config.Enabled {
+		return Entry{}, nil
 	}
 	in.PointValue, in.Markup, in.Budget = config.PointValue, markup, quote.Points
 	in.Stage = &Stage{
@@ -201,4 +202,47 @@ func (s *Service) FinishImage(ctx context.Context, in ImageFinish) error {
 		}
 		return settle(entry, wallet, points)
 	})
+}
+
+type ImageUsageRun struct {
+	repo     *Repository
+	id       int64
+	version  oaedit.PriceVersion
+	model    oaedit.SelectedImageModel
+	pricedAt time.Time
+}
+
+func (s *Service) StartImageUsage(ctx context.Context, jobID, workspaceID, actorID int64, appID, operation string, deadline time.Time, model oaedit.SelectedImageModel, entry Entry) (*ImageUsageRun, error) {
+	started := time.Now()
+	pricedAt := started
+	var version oaedit.PriceVersion
+	if len(entry.Stages) == 1 && entry.Stages[0].PriceVersion != nil {
+		version, pricedAt = *entry.Stages[0].PriceVersion, entry.Stages[0].StartedAt
+	} else {
+		var err error
+		version, err = s.models.PriceVersionAt(ctx, model.ID, started)
+		if err != nil && !errors.Is(err, oaedit.ErrPriceUnavailable) {
+			return nil, err
+		}
+	}
+	id, err := s.repo.startUsage(ctx, usageCall{workspaceID: workspaceID, actorID: actorID, creditID: entry.ID, appID: appID,
+		runKey: "image-" + strconv.FormatInt(jobID, 10), operation: operation, round: 1, started: started, deadline: deadline,
+		providerID: model.ProviderID, providerName: model.ProviderName, model: model.Model, markup: model.Markup})
+	if err != nil {
+		return nil, err
+	}
+	return &ImageUsageRun{repo: s.repo, id: id, version: version, model: model, pricedAt: pricedAt}, nil
+}
+
+func (run *ImageUsageRun) Finish(ctx context.Context, result oaedit.GeneratedImage, finished time.Time) error {
+	receipt := usageReceipt{finished: finished, requestID: result.RequestID, source: "unknown", image: result.Usage}
+	if result.Usage != nil {
+		receipt.source = "official"
+	} else if run.model.Meter == oaedit.ImageCount && len(result.Bytes) > 0 {
+		receipt.source, receipt.image = "estimated", &oaedit.ImageUsage{OutputImages: 1}
+	}
+	if receipt.image != nil && run.version.ID != 0 {
+		receipt.quote, _ = imageUsageQuote(run.version, run.model.Spec, run.pricedAt, finished, result.ServiceTier, receipt.image)
+	}
+	return run.repo.finishUsageRecord(ctx, run.id, receipt)
 }

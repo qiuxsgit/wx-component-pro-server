@@ -27,20 +27,19 @@ func NewClient(endpoint, key, model string, httpClient *http.Client) *Client {
 }
 
 func (c *Client) Stream(ctx context.Context, system, user string, emit func(ModelDelta) error) error {
-	_, err := c.stream(ctx, system, user, UsageLimits{}, emit)
+	_, err := c.stream(ctx, system, user, UsageLimits{}, false, emit)
 	return err
 }
 
 func (c *Client) StreamUsage(ctx context.Context, system, user string, limits UsageLimits, emit func(ModelDelta) error) (UsageResult, error) {
-	if limits.OutputTokens <= 0 || limits.OutputField != "max_tokens" && limits.OutputField != "max_completion_tokens" {
+	if limits.OutputTokens < 0 || limits.OutputTokens > 0 && limits.OutputField != "max_tokens" && limits.OutputField != "max_completion_tokens" {
 		return UsageResult{}, errors.New("invalid AI output limit")
 	}
-	return c.stream(ctx, system, user, limits, emit)
+	return c.stream(ctx, system, user, limits, true, emit)
 }
 
-func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, emit func(ModelDelta) error) (UsageResult, error) {
+func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, trackUsage bool, emit func(ModelDelta) error) (UsageResult, error) {
 	var result UsageResult
-	metered := limits.OutputTokens > 0
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -54,7 +53,7 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 		MaxCompletionTokens int64           `json:"max_completion_tokens,omitempty"`
 		ServiceTier         string          `json:"service_tier,omitempty"`
 	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true, ServiceTier: limits.ServiceTier}
-	if metered {
+	if limits.OutputTokens > 0 {
 		input.StreamOptions = map[string]bool{"include_usage": true}
 		if limits.OutputField == "max_tokens" {
 			input.MaxTokens = limits.OutputTokens
@@ -67,7 +66,7 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 		return result, err
 	}
 	var wroteHeaders atomic.Bool
-	if metered {
+	if trackUsage {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 			WroteHeaders: func() { wroteHeaders.Store(true) },
 		})
@@ -100,7 +99,6 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 		return result, errors.New("AI provider rejected request")
 	}
 
-	var usage *TokenUsage
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 4096), 256<<10)
 	for scanner.Scan() {
@@ -110,7 +108,6 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			result.Usage = usage
 			return result, nil
 		}
 		var event struct {
@@ -122,19 +119,22 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 				Delta ModelDelta `json:"delta"`
 			} `json:"choices"`
 		}
-		if json.Unmarshal([]byte(data), &event) != nil || len(event.Error) != 0 && string(event.Error) != "null" {
+		if json.Unmarshal([]byte(data), &event) != nil {
 			return result, errors.New("invalid AI provider event")
 		}
-		if metered {
+		if trackUsage {
 			if event.ServiceTier != "" {
 				result.ServiceTier = event.ServiceTier
 			}
 			if result.RequestID == "" {
 				_ = json.Unmarshal(event.ID, &result.RequestID)
 			}
-			if len(event.Usage) != 0 && string(event.Usage) != "null" {
-				usage = decodeUsage(event.Usage)
+			if usage := decodeUsage(event.Usage); usage != nil {
+				result.Usage = usage
 			}
+		}
+		if len(event.Error) != 0 && string(event.Error) != "null" {
+			return result, errors.New("invalid AI provider event")
 		}
 		if len(event.Choices) > 0 && event.Choices[0].Delta != (ModelDelta{}) {
 			if err := emit(event.Choices[0].Delta); err != nil {

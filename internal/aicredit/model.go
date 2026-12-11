@@ -98,6 +98,7 @@ type Stage struct {
 	ClientRequestID string               `json:"client_request_id,omitempty"`
 	RequestID       string               `json:"request_id,omitempty"`
 	Usage           *oaedit.TokenUsage   `json:"usage"`
+	UsageSource     string               `json:"usage_source,omitempty"`
 	ImageSpec       *oaedit.ImageSpec    `json:"image_spec,omitempty"`
 	ImageUsage      *oaedit.ImageUsage   `json:"image_usage,omitempty"`
 	NeedsReview     bool                 `json:"needs_review,omitempty"`
