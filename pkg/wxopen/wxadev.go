@@ -131,20 +131,39 @@ func (c *Client) GetAuditStatus(ctx context.Context, token string, auditID int64
 	return &resp, nil
 }
 
-// GetLatestAuditStatus 查最近一次审核单的状态。用于回调丢失时的手工校准。
+// GetLatestAuditStatus 查最近一次审核单的状态，供回调、同步及发布前核验。
 func (c *Client) GetLatestAuditStatus(ctx context.Context, token string) (*AuditStatus, error) {
 	q := url.Values{"access_token": {token}}
-	var resp AuditStatus
+	// status=0 表示通过，缺失或 null 时不能使用 int 的零值。
+	var resp struct {
+		AuditStatus
+		ErrCode *int `json:"errcode"`
+		Status  *int `json:"status"`
+	}
 	if err := c.GetJSON(ctx, pathGetLatestAudit, q, &resp); err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	if resp.ErrCode == nil || *resp.ErrCode != 0 || resp.Status == nil || resp.AuditID <= 0 {
+		return nil, fmt.Errorf("wxopen.GetLatestAuditStatus: 审核结果不完整")
+	}
+	resp.AuditStatus.Status = *resp.Status
+	return &resp.AuditStatus, nil
 }
 
 // Release 发布已通过审核的版本。
 func (c *Client) Release(ctx context.Context, token string) error {
 	q := url.Values{"access_token": {token}}
-	return c.PostJSON(ctx, pathRelease, q, struct{}{}, nil)
+	var resp struct {
+		ErrCode *int `json:"errcode"`
+	}
+	if err := c.PostJSON(ctx, pathRelease, q, struct{}{}, &resp); err != nil {
+		return err
+	}
+	// 非零 errcode 已由公共客户端转为 APIError。
+	if resp.ErrCode == nil || *resp.ErrCode != 0 {
+		return fmt.Errorf("wxopen.Release: 微信未明确确认发布成功")
+	}
+	return nil
 }
 
 // HistoryVersion 是可回退到的一个历史版本。

@@ -214,6 +214,10 @@ func TestManualReleaseChecksLatestApproval(t *testing.T) {
 	if _, err := svc.Release(ctx, testAppID, 1, 11); err == nil || wx.releaseCalls != 0 {
 		t.Fatal(err, wx.releaseCalls)
 	}
+	wx.latestAudit.Status = wxopen.AuditStatusPending
+	if _, err := svc.Release(ctx, testAppID, 1, 11); !errors.Is(err, mpdev.ErrApprovalChanged) || wx.releaseCalls != 0 {
+		t.Fatal(err, wx.releaseCalls)
+	}
 }
 
 func TestAutoReleaseTimeoutAndSaveFailure(t *testing.T) {

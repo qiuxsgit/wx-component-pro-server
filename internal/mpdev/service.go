@@ -284,11 +284,8 @@ func (s *Service) Release(ctx context.Context, appID string, versionID, auditID 
 		return nil, ErrVersionChanged
 	}
 	latest, err := s.d.Wx.GetLatestAuditStatus(ctx, token)
-	if err != nil || latest == nil || latest.AuditID == 0 {
-		return nil, ErrApprovalChanged
-	}
-	// 新单仍在审核时，旧的待发布版仍可发布；新单若已经通过则必须先同步。
-	if (latest.Status == wxopen.AuditStatusSuccess) != (latest.AuditID == auditID) {
+	// 微信发布接口不接受目标版本号，只有最新审核单能明确证明发布目标。
+	if err != nil || latest == nil || auditID <= 0 || latest.AuditID != auditID || latest.Status != wxopen.AuditStatusSuccess {
 		return nil, ErrApprovalChanged
 	}
 	if err := s.publish(ctx, approved, token, false); err != nil {

@@ -397,3 +397,26 @@ func TestTemplateListRequiresAuthoritativeArray(t *testing.T) {
 		t.Fatalf("explicit empty list = %v, %v", list, err)
 	}
 }
+
+func TestReleaseRequiresExplicitSuccess(t *testing.T) {
+	for _, body := range []string{"", "<html></html>", `{}`, `{"errcode":null}`, `{"errcode":85001}`, `{"errcode":85001,"errmsg":{}}`} {
+		if err := serve(t, body, &capture{}).Release(t.Context(), "token"); err == nil {
+			t.Errorf("误判发布成功 %q", body)
+		}
+	}
+	if err := serve(t, `{"errcode":0,"errmsg":"ok"}`, &capture{}).Release(t.Context(), "token"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLatestAuditRequiresExplicitStatus(t *testing.T) {
+	for _, body := range []string{`{"errcode":0,"auditid":11}`, `{"errcode":0,"auditid":11,"status":null}`, `{"errcode":0,"status":0}`, `{"auditid":11,"status":0}`, `{"errcode":85001,"errmsg":{},"auditid":11,"status":0}`} {
+		if _, err := serve(t, body, &capture{}).GetLatestAuditStatus(t.Context(), "token"); err == nil {
+			t.Errorf("接受了不完整的审核单 %s", body)
+		}
+	}
+	v, err := serve(t, `{"errcode":0,"auditid":11,"status":0,"user_version":"2.0"}`, &capture{}).GetLatestAuditStatus(t.Context(), "token")
+	if err != nil || v.Status != wxopen.AuditStatusSuccess || v.AuditID != 11 || v.UserVersion != "2.0" {
+		t.Fatal(err, v)
+	}
+}

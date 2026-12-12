@@ -21,7 +21,7 @@ func TestAutoReleaseMySQL(t *testing.T) {
 	wx := &fakeWx{auditID: 27, latestAudit: &wxopen.AuditStatus{AuditID: 27, Status: wxopen.AuditStatusSuccess}, releaseErr: &wxopen.APIError{ErrCode: 85019, ErrMsg: "release rejected"}}
 	svc := mpdev.NewService(mpdev.Deps{Wx: wx, AuthToken: fakeAuthToken{value: "token"}, Versions: store, Profiles: &fakeProfiles{accountType: 2}, Logger: discardLogger()})
 	ctx := context.Background()
-	old := &mpversion.Version{AuthorizerAppID: app, Stage: mpversion.StageAuditOK, AuditID: 26}
+	old := &mpversion.Version{AuthorizerAppID: app, Stage: mpversion.StageAuditOK, AuditID: 26, AutoRelease: true, AutoReleaseStatus: mpversion.AutoRunning}
 	if err := store.Insert(ctx, old); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestAutoReleaseMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := store.GetByID(ctx, old.ID)
-	if err != nil || v.Stage != mpversion.StageAuditExpired {
+	if err != nil || v.Stage != mpversion.StageAuditExpired || v.AutoReleaseStatus != mpversion.AutoFailed || v.AutoReleaseError == "" {
 		t.Fatal(err, v)
 	}
 	slots, err := svc.Slots(ctx, app)

@@ -215,7 +215,10 @@ func (r *Repository) FinishAudit(ctx context.Context, v *Version) (bool, error) 
 		return false, err
 	}
 	if v.Stage == StageAuditOK {
-		if _, err = tx.ExecContext(ctx, `UPDATE mp_version SET stage='audit_expired',updated_at=? WHERE authorizer_appid=? AND stage='audit_ok' AND id<>?`, now, v.AuthorizerAppID, v.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE mp_version SET stage='audit_expired', updated_at=?,
+            auto_release_error=IF(auto_release_status='running',?,auto_release_error),
+            auto_release_status=IF(auto_release_status='running','failed',auto_release_status)
+            WHERE authorizer_appid=? AND stage='audit_ok' AND id<>?`, now, ReleaseUnknown, v.AuthorizerAppID, v.ID); err != nil {
 			return false, err
 		}
 	}

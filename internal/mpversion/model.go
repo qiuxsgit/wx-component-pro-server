@@ -36,10 +36,11 @@ const (
 )
 
 const (
-	AutoNone    = "none"
-	AutoRunning = "running"
-	AutoSuccess = "success"
-	AutoFailed  = "failed"
+	AutoNone       = "none"
+	AutoRunning    = "running"
+	AutoSuccess    = "success"
+	AutoFailed     = "failed"
+	ReleaseUnknown = "发布结果未知，请先核对微信侧线上版本"
 )
 
 // Version 是一次版本尝试。

@@ -12,7 +12,6 @@ import (
 )
 
 const versionLockTTL = time.Minute
-const releaseUnknown = "发布结果未知，请先核对微信侧线上版本"
 
 // 微信的提审、发布均不接受目标记录 ID。按账号串行化版本写操作，读操作不受影响。
 func (s *Service) lockVersion(ctx context.Context, appID string) (context.Context, func(), error) {
@@ -91,7 +90,7 @@ func (s *Service) publish(ctx context.Context, v *mpversion.Version, token strin
 	if err != nil {
 		if auto {
 			v.AutoReleaseStatus = mpversion.AutoFailed
-			v.AutoReleaseError = releaseUnknown
+			v.AutoReleaseError = mpversion.ReleaseUnknown
 			var apiErr *wxopen.APIError
 			if errors.As(err, &apiErr) {
 				reason := []rune(fmt.Sprintf("微信接口返回错误：%d %s", apiErr.ErrCode, apiErr.ErrMsg))
@@ -128,6 +127,6 @@ func (s *Service) recoverRunning(ctx context.Context, appID string) error {
 		return nil
 	}
 	v.AutoReleaseStatus = mpversion.AutoFailed
-	v.AutoReleaseError = releaseUnknown
+	v.AutoReleaseError = mpversion.ReleaseUnknown
 	return s.d.Versions.Update(ctx, v)
 }
