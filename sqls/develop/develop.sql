@@ -637,3 +637,12 @@ ALTER TABLE oa_prompt ADD UNIQUE INDEX uk_oa_prompt_kind_name (kind,name);
 ALTER TABLE oa_ai_agent ADD UNIQUE INDEX uk_oa_ai_agent_name (name);
 ALTER TABLE oa_ai_agent ADD COLUMN version BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE oa_ai_agent ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6);
+
+-- 小程序每次提审独立选择发布方式，未启用的历史单不自动执行。
+ALTER TABLE mp_version ADD COLUMN auto_release TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE mp_version ADD COLUMN auto_release_status VARCHAR(16) NOT NULL DEFAULT 'none';
+ALTER TABLE mp_version ADD COLUMN auto_release_error VARCHAR(512) NOT NULL DEFAULT '';
+
+UPDATE mp_version a JOIN mp_version b ON b.authorizer_appid = a.authorizer_appid
+ AND b.stage IN ('audit_ok','released','superseded') AND b.audited_at > a.audited_at
+SET a.stage = 'audit_expired' WHERE a.stage = 'audit_ok';

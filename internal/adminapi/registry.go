@@ -87,7 +87,8 @@ type MPDevService interface {
 	QRCode(ctx context.Context, appID, path string) ([]byte, string, error)
 	SubmitAudit(ctx context.Context, appID string, in mpdev.AuditInput) (*mpversion.Version, error)
 	WithdrawAudit(ctx context.Context, appID string) (*mpversion.Version, error)
-	Release(ctx context.Context, appID string) (*mpversion.Version, error)
+	SetAutoRelease(ctx context.Context, appID string, id, auditID int64, enabled bool) (*mpversion.Version, error)
+	Release(ctx context.Context, appID string, versionID, auditID int64) (*mpversion.Version, error)
 	HistoryVersions(ctx context.Context, appID string) ([]wxopen.HistoryVersion, error)
 	Revert(ctx context.Context, appID, appVersion string) error
 	SyncFromWeixin(ctx context.Context, appID string) (*mpdev.SyncResult, error)

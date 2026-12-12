@@ -1,7 +1,7 @@
 // Package mpdev 承载代小程序开发的业务层：代码模板库、上传体验版、提审、
 // 发布、回退、域名与隐私协议，以及代码审核结果回调的处理。
 //
-// [重要] 三个槽位（体验版 / 审核中 / 线上版）是**并行**的，不是线性流程
+// [重要] 四个区域（体验版 / 审核中 / 待发布 / 线上版）是**并行**的，不是线性流程
 // （设计 §8）。用 stepper 向导会强加一个现实中不存在的顺序。
 package mpdev
 
@@ -18,6 +18,10 @@ import (
 
 // 哨兵错误。handler 按它们分流成 4xx，其余一律 500。
 var (
+	ErrApprovalChanged = errors.New("无法确认待发布的审核单，请先同步审核并核对版本")
+	ErrReleaseSave     = errors.New("微信已发布，本地记录更新失败，请核对线上版本，勿重复发布")
+	ErrVersionBusy     = errors.New("当前版本操作正在进行，请稍后再试")
+	ErrVersionChanged  = errors.New("版本或审核状态已变化，请刷新后重试")
 	// ErrNotMiniProgram 表示该授权方是公众号，够不到代小程序接口。
 	// [重要] 必须显式报错而不是静默返回空：静默会让人以为"这个小程序没有版本"。
 	ErrNotMiniProgram = errors.New("mpdev: 该授权方不是小程序")
@@ -69,6 +73,10 @@ type WxClient interface {
 
 // VersionStore 是本域要的版本流水能力。
 type VersionStore interface {
+	MarkReleased(ctx context.Context, v *mpversion.Version, note string) error
+	ByAuditID(ctx context.Context, appID string, auditID int64) (*mpversion.Version, error)
+	FinishAudit(ctx context.Context, v *mpversion.Version) (bool, error)
+
 	Insert(ctx context.Context, v *mpversion.Version) error
 	Latest(ctx context.Context, appID string) (*mpversion.Version, error)
 	LatestByStage(ctx context.Context, appID, stage string) (*mpversion.Version, error)
@@ -97,13 +105,15 @@ type CommitInput struct {
 
 // AuditInput 是提交审核的入参。ItemList 留空是正常用法。
 type AuditInput struct {
+	AutoRelease  bool
+	VersionID    int64
 	VersionDesc  string
 	FeedbackInfo string
 	// ItemList 是透传给微信的类目覆盖，用 any 承接已解析的 JSON。
 	ItemList any
 }
 
-// Slots 是三个并行槽位。任一为 nil 表示该槽位当前为空。
+// Slots 是四个并行区域。任一为 nil 表示该槽位当前为空。
 type Slots struct {
 	// Trial 是体验版：本地最后一次 commit 的那一行。
 	Trial *mpversion.Version
@@ -111,8 +121,7 @@ type Slots struct {
 	Auditing *mpversion.Version
 	// Released 是线上版。
 	Released *mpversion.Version
-	// Approved 是审核通过、等待发布的版本。它不在设计的三槽位里，
-	// 但「发布」这个动作必须知道有没有可发布的东西，否则按钮只能盲点。
+	// Approved 是审核通过、等待发布的版本。
 	Approved *mpversion.Version
 }
 

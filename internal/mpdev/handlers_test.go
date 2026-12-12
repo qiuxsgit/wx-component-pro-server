@@ -7,6 +7,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 func TestAuditSuccessHandlerMovesRowToAuditOK(t *testing.T) {
@@ -15,7 +16,7 @@ func TestAuditSuccessHandlerMovesRowToAuditOK(t *testing.T) {
 	_ = vs.Insert(ctx, &mpversion.Version{
 		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 11, UserVersion: "1.0",
 	})
-	h := mpdev.NewAuditSuccessHandler(newService(t, &fakeWx{}, vs), discardLogger())
+	h := mpdev.NewAuditSuccessHandler(newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 11}}, vs), discardLogger())
 
 	err := h.Handle(ctx, &callback.Message{
 		MsgType: "event", Event: callback.EventWeappAuditSuccess,
@@ -40,7 +41,7 @@ func TestAuditFailHandlerStoresReasonAndScreenshot(t *testing.T) {
 	_ = vs.Insert(ctx, &mpversion.Version{
 		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 12,
 	})
-	h := mpdev.NewAuditFailHandler(newService(t, &fakeWx{}, vs), discardLogger())
+	h := mpdev.NewAuditFailHandler(newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 12, Status: wxopen.AuditStatusRejected}}, vs), discardLogger())
 
 	err := h.Handle(ctx, &callback.Message{
 		MsgType: "event", Event: callback.EventWeappAuditFail,
@@ -72,7 +73,7 @@ func TestAuditHandlerRequiresAppID(t *testing.T) {
 // 补占位行，把这个事实留在审核记录里。
 func TestAuditHandlerInsertsPlaceholderWhenNoLocalAudit(t *testing.T) {
 	vs := &fakeVersions{}
-	h := mpdev.NewAuditSuccessHandler(newService(t, &fakeWx{}, vs), discardLogger())
+	h := mpdev.NewAuditSuccessHandler(newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 123, Status: wxopen.AuditStatusSuccess}}, vs), discardLogger())
 
 	err := h.Handle(context.Background(), &callback.Message{
 		MsgType: "event", Event: callback.EventWeappAuditSuccess,
@@ -109,7 +110,11 @@ func TestAuditResultHandlerIsIdempotent(t *testing.T) {
 			_ = vs.Insert(ctx, &mpversion.Version{
 				AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 21,
 			})
-			h := tc.h(newService(t, &fakeWx{}, vs))
+			status := wxopen.AuditStatusSuccess
+			if tc.stage == mpversion.StageAuditFail {
+				status = wxopen.AuditStatusRejected
+			}
+			h := tc.h(newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 21, Status: status}}, vs))
 			m := tc.msg
 			m.MsgType, m.AuthorizerAppid = "event", testAppID
 

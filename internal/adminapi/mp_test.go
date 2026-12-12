@@ -141,7 +141,7 @@ func TestMPBusinessConflictsMapTo409(t *testing.T) {
 			&fakeMPDev{withdrawErr: mpdev.ErrNoAuditing}, http.MethodDelete, "/audit", "",
 		},
 		"没有待发布版本": {
-			&fakeMPDev{releaseErr: mpdev.ErrNoApprovedVersion}, http.MethodPost, "/release", `{}`,
+			&fakeMPDev{releaseErr: mpdev.ErrNoApprovedVersion}, http.MethodPost, "/release", `{"version_id":"1","audit_id":"2"}`,
 		},
 	}
 	for name, tc := range tests {
@@ -358,6 +358,28 @@ func TestTenantCommitChecksParsedTemplateBeforeUpload(t *testing.T) {
 		e := decode(t, doAuthed(r, "POST", "/authorizers/wx/commit", `{"template_id":"`+tc.template+`","user_version":"1"}`))
 		if e.Code != tc.code || seen != tc.seen || svc.lastCommit.TemplateID != tc.uploaded {
 			t.Fatalf("%+v => %+v seen=%d uploaded=%d", tc, e, seen, svc.lastCommit.TemplateID)
+		}
+	}
+}
+
+func TestAutoReleaseAPI(t *testing.T) {
+	fake := &fakeMPDev{}
+	r := mpRouterWith(t, fake)
+	prefix := "/api/admin/v1/authorizers/" + mpAppID
+	e := decode(t, doAuthed(r, "POST", prefix+"/audit", `{"version_id":"21","auto_release":true}`))
+	if e.Code != 200 || !fake.lastAudit.AutoRelease || fake.lastAudit.VersionID != 21 {
+		t.Fatal(e, fake.lastAudit)
+	}
+	url := prefix + "/versions/9007199254740993/auto-release"
+	for _, body := range []string{`{"audit_id":"12"}`, `{"audit_id":"0","auto_release":true}`, `{"auto_release":false}`} {
+		if e := decode(t, doAuthed(r, "PUT", url, body)); e.Code != 400 {
+			t.Fatal(body, e)
+		}
+	}
+	w := doAuthed(r, "PUT", url, `{"audit_id":"9007199254740995","auto_release":false}`)
+	for _, s := range []string{`"auto_release":false`, `"id":"9007199254740993"`, `"audit_id":"9007199254740995"`, `"auto_release_status":"none"`, `"auto_release_error":""`} {
+		if !strings.Contains(w.Body.String(), s) {
+			t.Fatal(w.Body.String())
 		}
 	}
 }

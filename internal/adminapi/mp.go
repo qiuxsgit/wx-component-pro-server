@@ -27,7 +27,8 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.GET("/audits", a.mpAudits)
 	a.write(mp, http.MethodPost, "/commit", string(tenantperm.MPCodeCommit), a.mpCommit)
 	mp.GET("/qrcode", a.mpQRCode)
-	a.write(mp, http.MethodPost, "/audit", string(tenantperm.MPAudit), a.mpSubmitAudit)
+	a.write(mp, http.MethodPost, "/audit", string(tenantperm.MPAudit), func(c *gin.Context) { a.mpSubmitAudit(c, nil) })
+	a.write(mp, http.MethodPut, "/versions/:id/auto-release", string(tenantperm.MPRelease), a.mpSetAutoRelease)
 	a.write(mp, http.MethodDelete, "/audit", string(tenantperm.MPAudit), a.mpWithdrawAudit)
 	a.write(mp, http.MethodPost, "/release", string(tenantperm.MPRelease), a.mpRelease)
 	mp.GET("/history-versions", a.mpHistoryVersions)
@@ -63,22 +64,25 @@ func versionJSON(v *mpversion.Version) gin.H {
 		return nil
 	}
 	return gin.H{
-		"id":               strconv.FormatInt(v.ID, 10),
-		"authorizer_appid": v.AuthorizerAppID,
-		"template_id":      strconv.FormatInt(v.TemplateID, 10),
-		"user_version":     v.UserVersion,
-		"user_desc":        v.UserDesc,
-		"ext_json":         v.ExtJSON,
-		"stage":            v.Stage,
-		"audit_id":         strconv.FormatInt(v.AuditID, 10),
-		"audit_reason":     v.AuditReason,
-		"audit_screenshot": v.AuditScreenshot,
-		"note":             v.Note,
-		"committed_at":     v.CommittedAt,
-		"audited_at":       v.AuditedAt,
-		"released_at":      v.ReleasedAt,
-		"created_at":       v.CreatedAt,
-		"updated_at":       v.UpdatedAt,
+		"id":                  strconv.FormatInt(v.ID, 10),
+		"authorizer_appid":    v.AuthorizerAppID,
+		"template_id":         strconv.FormatInt(v.TemplateID, 10),
+		"user_version":        v.UserVersion,
+		"user_desc":           v.UserDesc,
+		"ext_json":            v.ExtJSON,
+		"stage":               v.Stage,
+		"audit_id":            strconv.FormatInt(v.AuditID, 10),
+		"auto_release":        v.AutoRelease,
+		"auto_release_status": v.AutoReleaseStatus,
+		"auto_release_error":  v.AutoReleaseError,
+		"audit_reason":        v.AuditReason,
+		"audit_screenshot":    v.AuditScreenshot,
+		"note":                v.Note,
+		"committed_at":        v.CommittedAt,
+		"audited_at":          v.AuditedAt,
+		"released_at":         v.ReleasedAt,
+		"created_at":          v.CreatedAt,
+		"updated_at":          v.UpdatedAt,
 	}
 }
 
@@ -198,13 +202,15 @@ func (a *API) mpQRCode(c *gin.Context) {
 	c.Data(http.StatusOK, contentType, body)
 }
 
-func (a *API) mpSubmitAudit(c *gin.Context) {
+func (a *API) mpSubmitAudit(c *gin.Context, canRelease func(*gin.Context) bool) {
 	svc, appID, ok := a.mpService(c)
 	if !ok {
 		return
 	}
 
 	var req struct {
+		VersionID    int64  `json:"version_id,string"`
+		AutoRelease  bool   `json:"auto_release"`
 		VersionDesc  string `json:"version_desc"`
 		FeedbackInfo string `json:"feedback_info"`
 		// ItemList 透传给微信：类目覆盖的结构微信改过多次，在本层复刻只会成为负担。
@@ -216,7 +222,16 @@ func (a *API) mpSubmitAudit(c *gin.Context) {
 		return
 	}
 
-	in := mpdev.AuditInput{VersionDesc: req.VersionDesc, FeedbackInfo: req.FeedbackInfo}
+	if req.AutoRelease {
+		if canRelease != nil && !canRelease(c) {
+			return
+		}
+		if req.VersionID <= 0 {
+			httpx.ErrorL(c, http.StatusBadRequest, "请选择要提审的体验版")
+			return
+		}
+	}
+	in := mpdev.AuditInput{VersionID: req.VersionID, AutoRelease: req.AutoRelease, VersionDesc: req.VersionDesc, FeedbackInfo: req.FeedbackInfo}
 	if len(req.ItemList) > 0 {
 		in.ItemList = req.ItemList
 	}
@@ -229,9 +244,35 @@ func (a *API) mpSubmitAudit(c *gin.Context) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"version_id": strconv.FormatInt(v.ID, 10), "audit_id": strconv.FormatInt(v.AuditID, 10)})
+	oplog.SetDetail(c, map[string]any{"version_id": strconv.FormatInt(v.ID, 10), "audit_id": strconv.FormatInt(v.AuditID, 10), "auto_release": in.AutoRelease})
 	a.d.Logger.Info("adminapi: 提交审核",
 		"operator", adminsession.Subject(c), "appid", appID, "audit_id", v.AuditID)
+	httpx.OK(c, versionJSON(v))
+}
+
+func (a *API) mpSetAutoRelease(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		AuditID     int64 `json:"audit_id,string"`
+		AutoRelease *bool `json:"auto_release"`
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 || c.ShouldBindJSON(&req) != nil || req.AuditID <= 0 || req.AutoRelease == nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请指定版本、审核单号和自动发布设置")
+		return
+	}
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
+	v, err := svc.SetAutoRelease(c.Request.Context(), appID, id, req.AuditID, *req.AutoRelease)
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"version_id": strconv.FormatInt(v.ID, 10), "audit_id": strconv.FormatInt(v.AuditID, 10), "auto_release": v.AutoRelease})
 	httpx.OK(c, versionJSON(v))
 }
 
@@ -257,10 +298,18 @@ func (a *API) mpRelease(c *gin.Context) {
 	if !ok {
 		return
 	}
+	var req struct {
+		VersionID int64  `json:"version_id,string"`
+		AuditID   *int64 `json:"audit_id,string"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.VersionID <= 0 || req.AuditID == nil || *req.AuditID < 0 {
+		upstreamerr.MPFail(c, mpdev.ErrVersionChanged)
+		return
+	}
 	if !a.allowAuthorizerWrite(c) {
 		return
 	}
-	v, err := svc.Release(c.Request.Context(), appID)
+	v, err := svc.Release(c.Request.Context(), appID, req.VersionID, *req.AuditID)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return

@@ -46,34 +46,59 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 		return ErrMissingAppID
 	}
 
+	ctx, unlock, err := h.svc.lockVersion(ctx, appID)
+	if err != nil {
+		return err
+	}
+	background := false
+	defer func() {
+		if !background {
+			unlock()
+		}
+	}()
 	at := auditEventTime(m)
 	applied, err := h.alreadyApplied(ctx, appID, at)
-	if err != nil {
+	if err != nil || applied {
 		return err
 	}
-	if applied {
-		// 审核结果在本地处理后还要下推，下推失败时微信重推、管理员回放都会让这里再跑一次。
-		// 不挡住的话，进行中的审核已经没了，rowForAudit 会补出一条假的占位行。
-		h.logger.Info("mpdev: 审核结果已记过，跳过本地更新", "appid", appID, "stage", h.stage)
+
+	// 事件不带单号。同步后迟到的旧事件不能套到下一张审核单上。
+	token, err := h.svc.miniProgramToken(ctx, appID)
+	if err != nil {
+		h.logger.Warn("未能取号核验审核单，请同步审核", "appid", appID)
 		return nil
 	}
-
-	row, err := h.svc.rowForAudit(ctx, appID, 0, "")
-	if err != nil {
+	audit, err := h.svc.d.Wx.GetLatestAuditStatus(ctx, token)
+	if err != nil || audit == nil || audit.AuditID == 0 {
+		h.logger.Warn("未能核验微信审核单，请同步审核", "appid", appID)
+		return nil
+	}
+	if stage, done := stageFromAuditStatus(audit.Status); !done || stage != h.stage || at.Unix() < audit.SubmitAuditTime {
+		return nil
+	}
+	row, err := h.svc.rowForAudit(ctx, appID, audit.AuditID, audit.UserVersion)
+	if err != nil || row == nil {
 		return err
 	}
-
-	row.Stage = h.stage
-	row.AuditReason = m.Reason
-	row.AuditScreenshot = m.ScreenShot
-	row.AuditedAt = &at
-	if err := h.svc.d.Versions.Update(ctx, row); err != nil {
-		return fmt.Errorf("mpdev.auditResultHandler 落库: %w", err)
+	reason, screenshot := audit.Reason, audit.ScreenShot
+	if reason == "" {
+		reason = m.Reason
 	}
-
-	// 驳回原因是给人看的正常业务信息，不是凭据，可以进日志。
-	h.logger.Info("mpdev: 收到代码审核结果",
-		"appid", appID, "stage", h.stage, "audit_id", row.AuditID, "reason", m.Reason)
+	if screenshot == "" {
+		screenshot = m.ScreenShot
+	}
+	applied, err = h.svc.recordAudit(ctx, row, h.stage, reason, screenshot, at)
+	if err != nil || !applied {
+		return err
+	}
+	h.logger.Info("mpdev: 收到代码审核结果", "appid", appID, "stage", h.stage, "audit_id", row.AuditID)
+	if row.AutoReleaseStatus == mpversion.AutoRunning {
+		background = true
+		go func() {
+			defer unlock()
+			_ = h.svc.autoRelease(ctx, row, token, "callback")
+		}()
+	}
 	return nil
 }
 
@@ -118,6 +143,11 @@ func (h *auditDelayHandler) Handle(ctx context.Context, m *callback.Message) err
 		return ErrMissingAppID
 	}
 
+	ctx, unlock, err := h.svc.lockVersion(ctx, appID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	row, err := latestOrNil(h.svc.d.Versions.LatestByStage(ctx, appID, mpversion.StageAuditing))
 	if err != nil {
 		return fmt.Errorf("mpdev.auditDelayHandler 查进行中审核: %w", err)

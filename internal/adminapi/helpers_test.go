@@ -684,7 +684,11 @@ func (f *fakeMPDev) WithdrawAudit(context.Context, string) (*mpversion.Version, 
 	return &mpversion.Version{ID: 2, Stage: mpversion.StageCommitted, AuditID: 99}, nil
 }
 
-func (f *fakeMPDev) Release(context.Context, string) (*mpversion.Version, error) {
+func (f *fakeMPDev) SetAutoRelease(_ context.Context, _ string, id, auditID int64, enabled bool) (*mpversion.Version, error) {
+	return &mpversion.Version{ID: id, AuditID: auditID, AutoRelease: enabled, AutoReleaseStatus: mpversion.AutoNone}, nil
+}
+
+func (f *fakeMPDev) Release(context.Context, string, int64, int64) (*mpversion.Version, error) {
 	if f.releaseErr != nil {
 		return nil, f.releaseErr
 	}

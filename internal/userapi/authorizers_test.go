@@ -34,8 +34,9 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
-		"POST /commit":      tenantperm.MPCodeCommit,
-		"DELETE /ownership": tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
+		"PUT /versions/:id/auto-release": tenantperm.MPRelease,
+		"POST /commit":                   tenantperm.MPCodeCommit,
+		"DELETE /ownership":              tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
 		"GET /qrcode":   PermMember,
 		"GET /privacy":  PermMember,
@@ -340,5 +341,35 @@ func TestCommitAfterOwnershipMovesDuringValidation(t *testing.T) {
 	got, _ := f.request(t, "POST", "/tenants/1/authorizers/wx/commit", `{"template_id":"42","user_version":"v1"}`, f.loginSMS(t))
 	if got.SubCode != 40401 || biz.calls != 0 {
 		t.Fatalf("response=%+v uploads=%d after tenant changed", got, biz.calls)
+	}
+}
+
+type auditOnly struct{ *scopeData }
+
+func (a auditOnly) HasPermission(_ context.Context, _ int64, _ tenantperm.Role, k tenantperm.Key) (bool, error) {
+	return k == tenantperm.MPAudit, nil
+}
+func (m *matrixMP) SubmitAudit(_ context.Context, _ string, _ mpdev.AuditInput) (*mpversion.Version, error) {
+	(*m.calls)++
+	return &mpversion.Version{}, nil
+}
+func TestAutoReleaseNeedsReleasePermission(t *testing.T) {
+	f := newFixture(t)
+	scopes := auditOnly{&scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true}}
+	biz := &matrixAuthorizers{}
+	biz.mp = &matrixMP{calls: &biz.calls}
+	admin := adminapi.New(adminapi.Deps{Registry: biz, Logger: slog.Default()})
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes, Authorizers: admin.TenantAuthorizers()})
+	f.router = gin.New()
+	a.Register(f.router.Group("/api/v1"))
+	cookie := f.loginSMS(t)
+	path := "/tenants/1/authorizers/wx/audit"
+	res, _ := f.request(t, "POST", path, `{"version_id":"42","auto_release":true}`, cookie)
+	if res.Code != 403 || biz.calls != 0 {
+		t.Fatalf("unexpected auto release %+v calls=%d", res, biz.calls)
+	}
+	res, _ = f.request(t, "POST", path, `{"auto_release":false}`, cookie)
+	if res.Code != 200 || biz.calls != 1 {
+		t.Fatalf("ordinary audit %+v calls=%d", res, biz.calls)
 	}
 }

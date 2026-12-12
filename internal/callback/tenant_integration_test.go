@@ -28,6 +28,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
@@ -171,7 +172,7 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 		}
 		versions := mpversion.NewRepository(db, testdb.IDGen(t, db, "mp_version"))
 		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM mp_version WHERE authorizer_appid=?", app) })
-		mp := mpdev.NewService(mpdev.Deps{Versions: versions})
+		mp := mpdev.NewService(mpdev.Deps{Versions: versions, Wx: replayAudit{}, Profiles: replayAudit{}, AuthToken: replayAudit{}})
 		p.RegisterEvent(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mp, slog.Default()))
 		xml := "<xml><MsgType>event</MsgType><Event>weapp_audit_success</Event></xml>"
 		raw, err := crypto.Encrypt([]byte(xml), testAppID)
@@ -181,7 +182,7 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 		var eventID int64
 		for i, status := range []int8{callback.StatusSucceeded, callback.StatusFailed} {
 			if i == 1 {
-				if err := versions.Insert(ctx, &mpversion.Version{AuthorizerAppID: app, Stage: mpversion.StageAuditing, UserVersion: "new-trial"}); err != nil {
+				if err := versions.Insert(ctx, &mpversion.Version{AuthorizerAppID: app, Stage: mpversion.StageAuditing, AuditID: 42, UserVersion: "new-trial"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -263,4 +264,14 @@ func (r callbackRegistry) Ready(context.Context) error          { return nil }
 func (r callbackRegistry) CallbackRepo() adminapi.CallbackStore { return r.repo }
 func (r callbackRegistry) Replayer(context.Context) (adminapi.Replayer, error) {
 	return r.pipeline, nil
+}
+
+type replayAudit struct{ mpdev.WxClient }
+
+func (replayAudit) GetProfile(context.Context, string) (*authorizer.Profile, error) {
+	return &authorizer.Profile{AccountType: 2}, nil
+}
+func (replayAudit) Token(context.Context, string) (string, error) { return "test", nil }
+func (replayAudit) GetLatestAuditStatus(context.Context, string) (*wxopen.AuditStatus, error) {
+	return &wxopen.AuditStatus{AuditID: 42, Status: wxopen.AuditStatusSuccess}, nil
 }

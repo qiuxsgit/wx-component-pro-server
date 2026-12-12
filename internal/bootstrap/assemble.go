@@ -37,6 +37,7 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 		r.authorizerRepo, r.mc, r.wx, componentTokenSvc, cred.AppID, r.logger, r.authorizerFetchHook())
 	authflowSvc := authflow.NewService(r.wx, componentTokenSvc, r.authorizerRepo, cred.AppID, r.logger, r.mc)
 	mpdevSvc := mpdev.NewService(mpdev.Deps{
+		Cache:          r.mc,
 		Wx:             r.wx,
 		ComponentToken: componentTokenSvc,
 		AuthToken:      authorizerTokenSvc,

@@ -20,13 +20,20 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 	a.reg(g, "POST", list+"/claim", tenantperm.AuthorizerAuthorize, "", a.claimAuthorizer)
 	a.reg(g, "DELETE", list+"/:appid/ownership", tenantperm.AuthorizerUnbind, "", a.unbindAuthorizer)
 	a.reg(g, "GET", list, PermMember, "", a.listAuthorizers)
-	h := a.deps.Authorizers.WithOwnershipCheck(func(c *gin.Context) bool {
+	canRelease := func(c *gin.Context) bool {
+		if err := a.authorize(c, tenantperm.MPRelease, true); err != nil {
+			fail(c, err)
+			return false
+		}
+		return true
+	}
+	h := a.deps.Authorizers.WithWriteChecks(func(c *gin.Context) bool {
 		if err := a.checkOwnership(c.Request.Context(), c.Param("appid"), tenantID(c)); err != nil {
 			fail(c, err)
 			return false
 		}
 		return true
-	})
+	}, canRelease)
 	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) { h.Templates(c, tenantID(c), a.deps.TemplatePolicies) })
 	a.reg(g, "POST", list+"/:appid/commit", tenantperm.MPCodeCommit, "", h.CommitIfVisible(a.templateVisible))
 	for _, r := range h.Routes(PermMember, tenantID) {

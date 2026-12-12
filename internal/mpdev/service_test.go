@@ -157,7 +157,7 @@ func TestReleaseRequiresApprovedVersion(t *testing.T) {
 	})
 	svc := newService(t, &fakeWx{}, vs)
 
-	_, err := svc.Release(context.Background(), testAppID)
+	_, err := svc.Release(context.Background(), testAppID, 1, 0)
 	mustErrIs(t, err, mpdev.ErrNoApprovedVersion)
 }
 
@@ -169,11 +169,10 @@ func TestReleaseSupersedesPreviousOnline(t *testing.T) {
 		AuthorizerAppID: testAppID, Stage: mpversion.StageReleased, UserVersion: "1.0",
 	})
 	_ = vs.Insert(ctx, &mpversion.Version{
-		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditOK, UserVersion: "1.1",
+		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditOK, UserVersion: "1.1", AuditID: 8,
 	})
-	svc := newService(t, &fakeWx{}, vs)
-
-	v, err := svc.Release(ctx, testAppID)
+	svc := newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 8}}, vs)
+	v, err := svc.Release(ctx, testAppID, 2, 8)
 	if err != nil {
 		t.Fatalf("Release() error = %v", err)
 	}

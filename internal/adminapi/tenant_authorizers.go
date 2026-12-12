@@ -7,13 +7,17 @@ import (
 )
 
 // TenantAuthorizers exposes only operations on an already scoped authorizer.
-type TenantAuthorizers struct{ api API }
+type TenantAuthorizers struct {
+	api        API
+	canRelease func(*gin.Context) bool
+}
 
 func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{api: *a} }
 
-// WithOwnershipCheck binds the tenant's operation-boundary check to this copy of the shared handlers.
-func (h TenantAuthorizers) WithOwnershipCheck(check func(*gin.Context) bool) TenantAuthorizers {
+// WithWriteChecks 绑定租户的账号归属复核和提审时附加的发布权限检查。
+func (h TenantAuthorizers) WithWriteChecks(check, canRelease func(*gin.Context) bool) TenantAuthorizers {
 	h.api.recheckOwnership = check
+	h.canRelease = canRelease
 	return h
 }
 
@@ -40,7 +44,8 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 		{"GET", "/qrcode", member, a.mpQRCode},
 		{"GET", "/privacy", member, a.mpGetPrivacy},
 		{"GET", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.getEndpointFor(c, &id) }},
-		{"POST", "/audit", tenantperm.MPAudit, a.mpSubmitAudit},
+		{"POST", "/audit", tenantperm.MPAudit, func(c *gin.Context) { a.mpSubmitAudit(c, h.canRelease) }},
+		{"PUT", "/versions/:id/auto-release", tenantperm.MPRelease, a.mpSetAutoRelease},
 		{"DELETE", "/audit", tenantperm.MPAudit, a.mpWithdrawAudit},
 		{"POST", "/sync", tenantperm.MPAudit, a.mpSync},
 		{"POST", "/release", tenantperm.MPRelease, a.mpRelease},

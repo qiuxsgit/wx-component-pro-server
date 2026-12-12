@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
@@ -15,6 +16,7 @@ import (
 
 // Deps 是 Service 的依赖。
 type Deps struct {
+	Cache          cache.Cache
 	Wx             WxClient
 	ComponentToken ComponentTokenProvider
 	AuthToken      AuthorizerTokenProvider
@@ -29,7 +31,12 @@ type Deps struct {
 type Service struct{ d Deps }
 
 // NewService 构造服务。
-func NewService(d Deps) *Service { return &Service{d: d} }
+func NewService(d Deps) *Service {
+	if d.Cache == nil {
+		d.Cache = cache.NewLocal()
+	}
+	return &Service{d: d}
+}
 
 // miniProgramToken 一次做完两件必做的事：确认账号类型、取授权方令牌。
 //
@@ -66,7 +73,7 @@ func latestOrNil(v *mpversion.Version, err error) (*mpversion.Version, error) {
 	return v, err
 }
 
-// Slots 取三个并行槽位（外加"审核通过待发布"）。
+// Slots 取体验版、审核中、待发布和线上版。
 func (s *Service) Slots(ctx context.Context, appID string) (*Slots, error) {
 	trial, err := latestOrNil(s.d.Versions.Latest(ctx, appID))
 	if err != nil {
@@ -107,6 +114,12 @@ func (s *Service) ListVersions(
 // [重要] 微信调用成功之后才落库。反过来（先落库再调微信）会在微信失败时
 // 留下一条根本不存在的"体验版"，而界面把本地那一行当真相源展示。
 func (s *Service) Commit(ctx context.Context, appID string, in CommitInput) (*mpversion.Version, error) {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -152,6 +165,12 @@ func (s *Service) QRCode(ctx context.Context, appID, path string) ([]byte, strin
 
 // SubmitAudit 把当前体验版提交审核。
 func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) (*mpversion.Version, error) {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -172,6 +191,9 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 		return nil, ErrNoTrialVersion
 	}
 
+	if (in.AutoRelease || in.VersionID != 0) && trial.ID != in.VersionID {
+		return nil, ErrVersionChanged
+	}
 	auditID, err := s.d.Wx.SubmitAudit(ctx, token, wxopen.SubmitAuditInput{
 		VersionDesc:  in.VersionDesc,
 		FeedbackInfo: in.FeedbackInfo,
@@ -185,6 +207,10 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 
 	trial.Stage = mpversion.StageAuditing
 	trial.AuditID = auditID
+	trial.AutoRelease = in.AutoRelease
+	trial.AutoReleaseStatus = mpversion.AutoNone
+	trial.AutoReleaseError = ""
+	trial.AuditedAt = nil
 	trial.AuditReason = ""
 	trial.AuditScreenshot = ""
 	if err := s.d.Versions.Update(ctx, trial); err != nil {
@@ -200,6 +226,12 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 // 撤回后该行退回 committed（体验版仍在），audit_id 保留 ——
 // 「stage=committed 且 audit_id≠0」就是"撤回过"的本地表示，见 mpversion 的模型注释。
 func (s *Service) WithdrawAudit(ctx context.Context, appID string) (*mpversion.Version, error) {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -228,7 +260,13 @@ func (s *Service) WithdrawAudit(ctx context.Context, appID string) (*mpversion.V
 }
 
 // Release 发布审核通过的版本。
-func (s *Service) Release(ctx context.Context, appID string) (*mpversion.Version, error) {
+func (s *Service) Release(ctx context.Context, appID string, versionID, auditID int64) (*mpversion.Version, error) {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -242,21 +280,20 @@ func (s *Service) Release(ctx context.Context, appID string) (*mpversion.Version
 		return nil, ErrNoApprovedVersion
 	}
 
-	if err := s.d.Wx.Release(ctx, token); err != nil {
-		return nil, fmt.Errorf("mpdev.Release 调微信: %w", err)
+	if approved.ID != versionID || approved.AuditID != auditID || approved.AutoReleaseStatus == mpversion.AutoRunning {
+		return nil, ErrVersionChanged
 	}
-
-	// 先把旧线上版让位，再把新版本置为线上：顺序反了会出现两行 released，
-	// 而「线上版」槽位取的是 released 里最新的一行，短暂地会指错。
-	s.supersede(ctx, appID, fmt.Sprintf("被 %s 顶替", displayVersion(approved)))
-
-	now := time.Now()
-	approved.Stage = mpversion.StageReleased
-	approved.ReleasedAt = &now
-	if err := s.d.Versions.Update(ctx, approved); err != nil {
-		return nil, fmt.Errorf("mpdev.Release 落库（微信侧已发布）: %w", err)
+	latest, err := s.d.Wx.GetLatestAuditStatus(ctx, token)
+	if err != nil || latest == nil || latest.AuditID == 0 {
+		return nil, ErrApprovalChanged
 	}
-	s.d.Logger.Info("mpdev: 已发布", "appid", appID, "user_version", approved.UserVersion)
+	// 新单仍在审核时，旧的待发布版仍可发布；新单若已经通过则必须先同步。
+	if (latest.Status == wxopen.AuditStatusSuccess) != (latest.AuditID == auditID) {
+		return nil, ErrApprovalChanged
+	}
+	if err := s.publish(ctx, approved, token, false); err != nil {
+		return nil, err
+	}
 	return approved, nil
 }
 
@@ -271,6 +308,12 @@ func (s *Service) HistoryVersions(ctx context.Context, appID string) ([]wxopen.H
 
 // Revert 回退线上版本。appVersion 为空表示回退到上一个版本。
 func (s *Service) Revert(ctx context.Context, appID, appVersion string) error {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return err
@@ -295,11 +338,20 @@ func (s *Service) Revert(ctx context.Context, appID, appVersion string) error {
 
 // SyncFromWeixin 与微信校准审核状态。用于回调丢失时的手工补救（设计 §8）。
 func (s *Service) SyncFromWeixin(ctx context.Context, appID string) (*SyncResult, error) {
+	ctx, unlock, err := s.lockVersion(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return nil, err
 	}
 
+	if err := s.recoverRunning(ctx, appID); err != nil {
+		return nil, err
+	}
 	out := &SyncResult{}
 
 	// 从没提交过审核时微信回 errcode（而不是空结果），那不是故障，不该让整个校准失败。
@@ -307,7 +359,7 @@ func (s *Service) SyncFromWeixin(ctx context.Context, appID string) (*SyncResult
 	switch {
 	case err == nil:
 		out.Audit = audit
-		applied, applyErr := s.applyAuditStatus(ctx, appID, audit)
+		applied, applyErr := s.applyAuditStatus(ctx, appID, token, audit)
 		if applyErr != nil {
 			return nil, applyErr
 		}
@@ -332,33 +384,25 @@ func (s *Service) SyncFromWeixin(ctx context.Context, appID string) (*SyncResult
 }
 
 // applyAuditStatus 把微信侧的审核状态回填到本地那一行。
-func (s *Service) applyAuditStatus(ctx context.Context, appID string, a *wxopen.AuditStatus) (bool, error) {
+func (s *Service) applyAuditStatus(ctx context.Context, appID, token string, a *wxopen.AuditStatus) (bool, error) {
 	stage, done := stageFromAuditStatus(a.Status)
 	if !done {
 		return false, nil // 仍在审核中或已撤回，本地无需改动
 	}
 
+	if a.AuditID == 0 {
+		return false, nil
+	}
 	row, err := s.rowForAudit(ctx, appID, a.AuditID, a.UserVersion)
-	if err != nil {
+	if err != nil || row == nil {
 		return false, err
 	}
-	if row.Stage == stage && row.AuditID == a.AuditID {
-		return false, nil // 回调已经处理过，校准无事可做
-	}
-
-	now := time.Now()
-	row.Stage = stage
-	if a.AuditID != 0 {
-		row.AuditID = a.AuditID
-	}
-	row.AuditReason = a.Reason
-	row.AuditScreenshot = a.ScreenShot
-	row.AuditedAt = &now
 	row.Note = appendNote(row.Note, "由「与微信校准」回填")
-	if err := s.d.Versions.Update(ctx, row); err != nil {
-		return false, fmt.Errorf("mpdev.applyAuditStatus 落库: %w", err)
+	applied, err := s.recordAudit(ctx, row, stage, a.Reason, a.ScreenShot, time.Now())
+	if err == nil && applied && row.AutoReleaseStatus == mpversion.AutoRunning {
+		err = s.autoRelease(ctx, row, token, "sync")
 	}
-	return true, nil
+	return applied, err
 }
 
 // stageFromAuditStatus 把微信的审核状态码映射成本地阶段。
@@ -389,7 +433,16 @@ func (s *Service) rowForAudit(
 		return nil, fmt.Errorf("mpdev.rowForAudit 查进行中审核: %w", err)
 	}
 	if auditing != nil {
+		if auditID != 0 && auditing.AuditID != auditID {
+			return nil, nil
+		}
 		return auditing, nil
+	}
+	if auditID != 0 {
+		known, err := latestOrNil(s.d.Versions.ByAuditID(ctx, appID, auditID))
+		if err != nil || known != nil {
+			return nil, err
+		}
 	}
 
 	v := &mpversion.Version{

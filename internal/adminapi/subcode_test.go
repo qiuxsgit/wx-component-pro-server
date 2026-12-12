@@ -76,7 +76,7 @@ func TestAdminSubCodes(t *testing.T) {
 		{"没有体验版", &fakeMPDev{auditErr: mpdev.ErrNoTrialVersion}, http.MethodPost, "/audit", `{}`, httpx.SubNoTrialVersion},
 		{"审核进行中", &fakeMPDev{auditErr: mpdev.ErrAuditInProgress}, http.MethodPost, "/audit", `{}`, httpx.SubAuditInProgress},
 		{"没有审核可撤回", &fakeMPDev{withdrawErr: mpdev.ErrNoAuditing}, http.MethodDelete, "/audit", "", httpx.SubNoAuditing},
-		{"没有待发布版本", &fakeMPDev{releaseErr: mpdev.ErrNoApprovedVersion}, http.MethodPost, "/release", `{}`, httpx.SubNoApprovedVersion},
+		{"没有待发布版本", &fakeMPDev{releaseErr: mpdev.ErrNoApprovedVersion}, http.MethodPost, "/release", `{"version_id":"1","audit_id":"2"}`, httpx.SubNoApprovedVersion},
 	}
 	for _, tc := range mpConflicts {
 		t.Run(tc.name, func(t *testing.T) {

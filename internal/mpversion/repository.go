@@ -22,7 +22,7 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 }
 
 const versionColumns = `id, authorizer_appid, template_id, user_version, user_desc, ext_json,
-	stage, audit_id, audit_reason, audit_screenshot, note,
+	stage, audit_id, audit_reason, audit_screenshot, note, auto_release, auto_release_status, auto_release_error,
 	committed_at, audited_at, released_at, created_at, updated_at`
 
 // scanner 抽掉 *sql.Row 与 *sql.Rows 的差别，两处扫描共用一份列顺序。
@@ -36,7 +36,7 @@ func scanVersion(s scanner) (*Version, error) {
 	)
 	err := s.Scan(
 		&v.ID, &v.AuthorizerAppID, &v.TemplateID, &v.UserVersion, &v.UserDesc, &extJSON,
-		&v.Stage, &v.AuditID, &reason, &v.AuditScreenshot, &v.Note,
+		&v.Stage, &v.AuditID, &reason, &v.AuditScreenshot, &v.Note, &v.AutoRelease, &v.AutoReleaseStatus, &v.AutoReleaseError,
 		&v.CommittedAt, &v.AuditedAt, &v.ReleasedAt, &v.CreatedAt, &v.UpdatedAt,
 	)
 	if err != nil {
@@ -51,15 +51,18 @@ func scanVersion(s scanner) (*Version, error) {
 func (r *Repository) Insert(ctx context.Context, v *Version) error {
 	const q = `INSERT INTO mp_version
 		(id, authorizer_appid, template_id, user_version, user_desc, ext_json,
-		 stage, audit_id, audit_reason, audit_screenshot, note,
+		 stage, audit_id, audit_reason, audit_screenshot, note, auto_release, auto_release_status, auto_release_error,
 		 committed_at, audited_at, released_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
+	if v.AutoReleaseStatus == "" {
+		v.AutoReleaseStatus = AutoNone
+	}
 	now := time.Now()
 	err := r.ids.Insert(ctx, "mp_version", func(id int64) error {
 		if _, err := r.db.ExecContext(ctx, q,
 			id, v.AuthorizerAppID, v.TemplateID, v.UserVersion, v.UserDesc, v.ExtJSON,
-			v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note,
+			v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoRelease, v.AutoReleaseStatus, v.AutoReleaseError,
 			v.CommittedAt, v.AuditedAt, v.ReleasedAt, now, now); err != nil {
 			return err
 		}
@@ -172,17 +175,78 @@ func (r *Repository) Count(ctx context.Context, appID string, onlyAudited bool) 
 // 原值写入会返回 0（.claude/rules/coding/database.md）。
 func (r *Repository) Update(ctx context.Context, v *Version) error {
 	const q = `UPDATE mp_version SET stage = ?, audit_id = ?, audit_reason = ?,
-		audit_screenshot = ?, note = ?, user_version = ?, user_desc = ?,
+		audit_screenshot = ?, note = ?, auto_release=?, auto_release_status=?, auto_release_error=?, user_version = ?, user_desc = ?,
 		committed_at = ?, audited_at = ?, released_at = ?, updated_at = ?
 		WHERE id = ?`
 
 	now := time.Now()
 	if _, err := r.db.ExecContext(ctx, q,
-		v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note,
+		v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoRelease, v.AutoReleaseStatus, v.AutoReleaseError,
 		v.UserVersion, v.UserDesc,
 		v.CommittedAt, v.AuditedAt, v.ReleasedAt, now, v.ID); err != nil {
 		return fmt.Errorf("mpversion.Repository.Update(%d): %w", v.ID, err)
 	}
 	v.UpdatedAt = now
 	return nil
+}
+
+func (r *Repository) ByAuditID(ctx context.Context, appID string, auditID int64) (*Version, error) {
+	v, err := scanVersion(r.db.QueryRowContext(ctx, "SELECT "+versionColumns+" FROM mp_version WHERE authorizer_appid=? AND audit_id=? LIMIT 1", appID, auditID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return v, err
+}
+
+// FinishAudit 只有首次推进当前审核单的请求才能发起发布。旧待发布版同时失效。
+func (r *Repository) FinishAudit(ctx context.Context, v *Version) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 提交成功后无需回滚。
+	now := time.Now()
+	res, err := tx.ExecContext(ctx, `UPDATE mp_version SET stage=?, audited_at=?, audit_reason=?, audit_screenshot=?, note=?, auto_release_status=?, updated_at=?
+ WHERE id=? AND authorizer_appid=? AND audit_id=? AND stage='auditing' AND auto_release=?`, v.Stage, v.AuditedAt, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoReleaseStatus, now, v.ID, v.AuthorizerAppID, v.AuditID, v.AutoRelease)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if v.Stage == StageAuditOK {
+		if _, err = tx.ExecContext(ctx, `UPDATE mp_version SET stage='audit_expired',updated_at=? WHERE authorizer_appid=? AND stage='audit_ok' AND id<>?`, now, v.AuthorizerAppID, v.ID); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+// MarkReleased 同一事务切换线上版，避免第二次写入失败后丢失原线上记录。
+func (r *Repository) MarkReleased(ctx context.Context, v *Version, note string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // 提交后已结束。
+	_, err = tx.ExecContext(ctx, `UPDATE mp_version SET stage='superseded',
+ note=RIGHT(CONCAT_WS('; ', NULLIF(note,''), ?), 512), updated_at=?
+ WHERE authorizer_appid=? AND stage='released'`, note, v.ReleasedAt, v.AuthorizerAppID)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE mp_version SET stage='released', released_at=?, updated_at=?, auto_release_status=?
+ WHERE id=? AND authorizer_appid=? AND audit_id=? AND stage='audit_ok'`,
+		v.ReleasedAt, v.ReleasedAt, v.AutoReleaseStatus, v.ID, v.AuthorizerAppID, v.AuditID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }

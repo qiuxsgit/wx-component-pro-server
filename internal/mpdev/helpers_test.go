@@ -136,6 +136,7 @@ type fakeWx struct {
 	auditErr      error
 	undoErr       error
 	undoCalls     int
+	releaseHook   func(context.Context)
 	releaseErr    error
 	releaseCalls  int
 	revertCalls   int
@@ -191,7 +192,10 @@ func (f *fakeWx) GetLatestAuditStatus(context.Context, string) (*wxopen.AuditSta
 	return f.latestAudit, f.latestErr
 }
 
-func (f *fakeWx) Release(context.Context, string) error {
+func (f *fakeWx) Release(ctx context.Context, _ string) error {
+	if f.releaseHook != nil {
+		f.releaseHook(ctx)
+	}
 	f.releaseCalls++
 	return f.releaseErr
 }
@@ -263,4 +267,37 @@ func mustErrIs(t *testing.T, err, want error) {
 	if !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
+}
+
+func (f *fakeVersions) ByAuditID(_ context.Context, appID string, id int64) (*mpversion.Version, error) {
+	for _, v := range f.rows {
+		if v.AuthorizerAppID == appID && v.AuditID == id {
+			return v, nil
+		}
+	}
+	return nil, mpversion.ErrNotFound
+}
+
+func (f *fakeVersions) FinishAudit(ctx context.Context, v *mpversion.Version) (bool, error) {
+	if v.Stage == mpversion.StageAuditOK {
+		for _, r := range f.rows {
+			if r.AuthorizerAppID == v.AuthorizerAppID && r.Stage == mpversion.StageAuditOK && r.ID != v.ID {
+				r.Stage = mpversion.StageAuditExpired
+			}
+		}
+	}
+	return true, f.Update(ctx, v)
+}
+
+func (f *fakeVersions) MarkReleased(ctx context.Context, v *mpversion.Version, note string) error {
+	if err := f.Update(ctx, v); err != nil {
+		return err
+	}
+	for _, r := range f.rows {
+		if r.ID != v.ID && r.AuthorizerAppID == v.AuthorizerAppID && r.Stage == mpversion.StageReleased {
+			r.Stage = mpversion.StageSuperseded
+			r.Note = note
+		}
+	}
+	return nil
 }
