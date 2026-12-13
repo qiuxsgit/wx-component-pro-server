@@ -624,11 +624,11 @@ CREATE TABLE IF NOT EXISTS oa_ai_usage (
 
 -- Task 2 Agent configuration versioning. Any duplicate-name rows must be resolved manually
 -- before the unique indexes are applied. This report includes tombstoned prompts.
-SELECT kind,name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+SELECT kind,MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
 FROM oa_prompt
 GROUP BY kind,name COLLATE utf8mb4_unicode_ci
 HAVING COUNT(*) > 1;
-SELECT name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+SELECT MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
 FROM oa_ai_agent
 GROUP BY name COLLATE utf8mb4_unicode_ci
 HAVING COUNT(*) > 1;
