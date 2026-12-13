@@ -1,6 +1,7 @@
 package oaedit
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -56,6 +57,24 @@ func TestProviderModels(t *testing.T) {
 	}
 	if redirects.Load() != 0 {
 		t.Fatal("provider redirect was followed")
+	}
+}
+
+func TestProviderResponseNeverSerializesWebhookSecrets(t *testing.T) {
+	item := Provider{ID: 41, Name: "ToAPIs", BaseURL: "https://api.example.com/v1", Protocol: openAIProtocol,
+		Platform: "toapis", WebhookSecretConfigured: true}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	for _, forbidden := range []string{"current-secret", "previous-secret", "ciphertext"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("provider response contains %q: %s", forbidden, body)
+		}
+	}
+	if !strings.Contains(body, `"platform":"toapis"`) || !strings.Contains(body, `"webhook_secret_configured":true`) {
+		t.Fatalf("provider response omitted platform state: %s", body)
 	}
 }
 

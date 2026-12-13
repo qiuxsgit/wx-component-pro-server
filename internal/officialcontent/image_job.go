@@ -26,10 +26,14 @@ type ImageBilling interface {
 
 // ImageJobs retains a small record before making a potentially billable upstream call.
 type ImageJobs struct {
-	Content *Service
-	Credits ImageBilling
-	Usage   *aicredit.Service
-	Model   func(context.Context) (oaedit.SelectedImageModel, error)
+	Content        *Service
+	Credits        ImageBilling
+	Usage          *aicredit.Service
+	Model          func(context.Context) (oaedit.SelectedImageModel, error)
+	SubmitToAPIs   ToAPIsImageSubmitter
+	DownloadToAPIs ToAPIsImageDownloader
+	QueryToAPIs    ToAPIsImageQuerier
+	ToAPIsCallback func(context.Context, bool) (string, error)
 }
 
 type ImageJobInput struct {
@@ -62,6 +66,7 @@ type ImageJob struct {
 	creditID    int64
 	deadline    time.Time
 	settlement  aicredit.ImageFinish
+	prompt      string
 }
 
 const (
@@ -137,6 +142,9 @@ func (j ImageJobs) Start(ctx context.Context, scope Scope, actorID int64, in Ima
 	model, err := j.prepare(ctx, scope, in)
 	if err != nil {
 		return ImageJob{}, err
+	}
+	if model.Platform == "toapis" {
+		return j.startToAPIs(ctx, scope, actorID, in, model)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
 	defer cancel()
@@ -269,6 +277,13 @@ func (j ImageJobs) List(ctx context.Context, scope Scope, draftID int64, article
 
 func (j ImageJobs) recover(ctx context.Context, scope Scope, job ImageJob) (ImageJob, error) {
 	if job.State == imageRunning && !time.Now().Before(job.deadline) {
+		var async bool
+		if err := j.Content.Jobs.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM official_image_job_attempt WHERE active_job_id=?)`, job.ID).Scan(&async); err != nil {
+			return job, err
+		}
+		if async {
+			return job, nil // The synchronous timeout must not release an async reservation.
+		}
 		job.Failure = "图片生成超时，请重试"
 		job.settlement = aicredit.ImageFinish{WorkspaceID: scope.TenantID, EntryID: job.creditID, FinishedAt: time.Now().UTC()}
 		if err := j.Content.Jobs.recordImageResult(ctx, scope, job); err != nil {
@@ -364,11 +379,15 @@ func (r *Repository) insertImageJob(ctx context.Context, scope Scope, actorID in
 }
 
 func (r *Repository) recordImageResult(ctx context.Context, scope Scope, job ImageJob) error {
+	return recordImageResultWith(ctx, r.db, scope, job)
+}
+
+func recordImageResultWith(ctx context.Context, writer draftAssetWriter, scope Scope, job ImageJob) error {
 	raw, err := json.Marshal(job.settlement)
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE official_image_job SET state=?,asset_id=?,failure=?,settlement=?
+	result, err := writer.ExecContext(ctx, `UPDATE official_image_job SET state=?,asset_id=?,failure=?,settlement=?
 		WHERE tenant_id=? AND appid=? AND id=? AND state=?`, imageSettling, job.AssetID, job.Failure, raw,
 		scope.TenantID, scope.AppID, job.ID, imageRunning)
 	if err != nil {

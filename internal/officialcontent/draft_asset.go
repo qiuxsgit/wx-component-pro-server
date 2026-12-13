@@ -34,6 +34,17 @@ func (s *Service) DraftAsset(ctx context.Context, scope Scope, id int64) (DraftA
 }
 
 func (s *Service) UploadDraftAsset(ctx context.Context, scope Scope, name string, data []byte) (DraftAsset, error) {
+	asset, err := s.uploadDraftObject(ctx, scope, name, data)
+	if err != nil {
+		return DraftAsset{}, err
+	}
+	if err := s.Jobs.insertDraftAsset(ctx, scope, &asset); err != nil {
+		return DraftAsset{}, err
+	}
+	return asset, nil
+}
+
+func (s *Service) uploadDraftObject(ctx context.Context, scope Scope, name string, data []byte) (DraftAsset, error) {
 	contentType, err := draftAssetType(data)
 	if err != nil {
 		return DraftAsset{}, err
@@ -63,11 +74,7 @@ func (s *Service) UploadDraftAsset(ctx context.Context, scope Scope, name string
 	if err != nil {
 		return DraftAsset{}, err
 	}
-	asset := DraftAsset{GFSFileID: fileID, GFSOrigin: client.Origin(), ContentType: contentType, Size: int64(len(data))}
-	if err := s.Jobs.insertDraftAsset(ctx, scope, &asset); err != nil {
-		return DraftAsset{}, err
-	}
-	return asset, nil
+	return DraftAsset{GFSFileID: fileID, GFSOrigin: client.Origin(), ContentType: contentType, Size: int64(len(data))}, nil
 }
 
 func (s *Service) ReadDraftAsset(ctx context.Context, scope Scope, id int64) ([]byte, string, error) {
@@ -128,9 +135,17 @@ func (r *Repository) draftAsset(ctx context.Context, scope Scope, id int64) (Dra
 }
 
 func (r *Repository) insertDraftAsset(ctx context.Context, scope Scope, asset *DraftAsset) error {
+	return r.insertDraftAssetWith(ctx, r.db, scope, asset)
+}
+
+type draftAssetWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (r *Repository) insertDraftAssetWith(ctx context.Context, writer draftAssetWriter, scope Scope, asset *DraftAsset) error {
 	return r.ids.Insert(ctx, "official_draft_asset", func(id int64) error {
 		asset.ID = id
-		_, err := r.db.ExecContext(ctx, `INSERT INTO official_draft_asset
+		_, err := writer.ExecContext(ctx, `INSERT INTO official_draft_asset
 			(id,tenant_id,appid,gfs_file_id,gfs_origin,content_type,byte_size) VALUES (?,?,?,?,?,?,?)`,
 			id, scope.TenantID, scope.AppID, asset.GFSFileID, asset.GFSOrigin, asset.ContentType, asset.Size)
 		return err

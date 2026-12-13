@@ -2,6 +2,7 @@ package aicredit
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"time"
@@ -25,10 +26,19 @@ type ImageBegin struct {
 	ConfirmedPoints int64
 }
 
+type ImageDisposition string
+
+const (
+	ImageCharge  ImageDisposition = "charge"
+	ImageRelease ImageDisposition = "release"
+	ImageReview  ImageDisposition = "review"
+)
+
 type ImageFinish struct {
 	WorkspaceID int64
 	EntryID     int64
 	Usage       *oaedit.ImageUsage
+	Disposition ImageDisposition `json:",omitempty"`
 	RequestID   string
 	ServiceTier string
 	FinishedAt  time.Time
@@ -125,6 +135,15 @@ func (s *Service) ImageCreditEntry(ctx context.Context, workspaceID, entryID int
 }
 
 func (s *Service) BeginImage(ctx context.Context, in ImageBegin) (Entry, error) {
+	return s.beginImageWith(ctx, in, nil)
+}
+
+// BeginImageWith freezes the image quote and invokes write in the same wallet transaction.
+func (s *Service) BeginImageWith(ctx context.Context, in ImageBegin, write func(*sql.Tx, Entry) error) (Entry, error) {
+	return s.beginImageWith(ctx, in, write)
+}
+
+func (s *Service) beginImageWith(ctx context.Context, in ImageBegin, write func(*sql.Tx, Entry) error) (Entry, error) {
 	existing, err := s.ImageEntry(ctx, in.WorkspaceID, in.ActorID, in.AppID, in.RequestKey, in.Fingerprint)
 	if !errors.Is(err, ErrNotFound) {
 		return existing, err
@@ -141,6 +160,17 @@ func (s *Service) BeginImage(ctx context.Context, in ImageBegin) (Entry, error) 
 		return Entry{}, err
 	}
 	if !config.Enabled {
+		if write != nil {
+			tx, err := s.repo.db.BeginTx(ctx, nil)
+			if err != nil {
+				return Entry{}, err
+			}
+			defer tx.Rollback() //nolint:errcheck // No effect after commit.
+			if err := write(tx, Entry{}); err != nil {
+				return Entry{}, err
+			}
+			return Entry{}, tx.Commit()
+		}
 		return Entry{}, nil
 	}
 	in.PointValue, in.Markup, in.Budget = config.PointValue, markup, quote.Points
@@ -149,7 +179,7 @@ func (s *Service) BeginImage(ctx context.Context, in ImageBegin) (Entry, error) 
 		ModelID: in.ModelID, ModelName: in.ModelName, Markup: markup,
 		Quote: oaedit.PriceQuote{VersionID: version.ID, EffectiveAt: version.EffectiveAt, Meter: version.Meter},
 	}
-	return s.repo.Begin(ctx, in.BeginInput)
+	return s.repo.beginWith(ctx, in.BeginInput, write)
 }
 
 func imageUsageQuote(version oaedit.PriceVersion, spec oaedit.ImageSpec, started, finished time.Time, serviceTier string, usage *oaedit.ImageUsage) (oaedit.PriceQuote, error) {
@@ -183,10 +213,15 @@ func (s *Service) FinishImage(ctx context.Context, in ImageFinish) error {
 		}
 		stage := &entry.Stages[0]
 		stage.RequestID, stage.ServiceTier, stage.FinishedAt = in.RequestID, in.ServiceTier, &finished
-		if in.Usage == nil || time.Now().Unix() >= entry.DeadlineAt {
+		if in.Disposition == ImageRelease || in.Disposition == "" && (in.Usage == nil || time.Now().Unix() >= entry.DeadlineAt) {
 			return settle(entry, wallet, 0)
 		}
 		stage.ImageUsage = in.Usage
+		if in.Disposition == ImageReview || in.Usage == nil {
+			stage.NeedsReview = true
+			entry.State = Pending
+			return nil
+		}
 		quote, err := imageUsageQuote(*stage.PriceVersion, *stage.ImageSpec, stage.StartedAt, finished, in.ServiceTier, in.Usage)
 		if err != nil {
 			stage.NeedsReview = true

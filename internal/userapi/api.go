@@ -75,7 +75,7 @@ type Deps struct {
 
 	OfficialAI          func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)
 	OfficialAIAvailable func(context.Context) (bool, error)
-	OfficialImageModel  func(context.Context) (oaedit.SelectedImageModel, error)
+	OfficialImages      officialcontent.ImageJobs
 	OfficialAICredits   *aicredit.Service
 	WorkspaceCredits    WorkspaceCreditReader
 }

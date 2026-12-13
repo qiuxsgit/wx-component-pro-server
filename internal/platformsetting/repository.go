@@ -12,12 +12,17 @@ import (
 )
 
 type Repository struct {
-	db  *sql.DB
-	box *secretbox.Box
+	db       *sql.DB
+	box      *secretbox.Box
+	resolver netIPResolver
 }
 
 func NewRepository(db *sql.DB, box *secretbox.Box) *Repository {
-	return &Repository{db: db, box: box}
+	return NewRepositoryWithResolver(db, box, defaultPlatformOriginResolver)
+}
+
+func NewRepositoryWithResolver(db *sql.DB, box *secretbox.Box, resolver netIPResolver) *Repository {
+	return &Repository{db: db, box: box, resolver: resolver}
 }
 
 // Get 读取兼容接口的额度摘要。
@@ -85,6 +90,14 @@ func (r *Repository) quota(ctx context.Context, key string) (int, error) {
 		return 0, fmt.Errorf("读取平台额度 %s，确认已执行 admin-cli migrate-platform-settings: %w", key, err)
 	}
 	return ParseQuotaValue(key, value)
+}
+
+func (r *Repository) PlatformBaseURL(ctx context.Context) (string, error) {
+	var value string
+	if err := r.db.QueryRowContext(ctx, `SELECT COALESCE(config_value, '') FROM system_config WHERE singleton IS NULL AND config_key=?`, KeyPlatformBaseURL).Scan(&value); err != nil {
+		return "", fmt.Errorf("platformsetting.Repository.PlatformBaseURL: %w", err)
+	}
+	return value, nil
 }
 
 func (r *Repository) ConsoleURL(ctx context.Context) (string, error) {

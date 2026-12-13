@@ -15,6 +15,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -24,7 +25,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, models *oaedit.ModelRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository) (*userapi.API, error) {
+func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, imageJobs officialcontent.ImageJobs) (*userapi.API, error) {
 	cfg, err := config.LoadTenantAuth()
 	if err != nil {
 		return nil, err
@@ -58,8 +59,8 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 
 		OfficialAI:          agents.Resolve,
 		OfficialAIAvailable: agents.Available,
-		OfficialImageModel:  models.ImageModel,
-		OfficialAICredits:   aicredit.NewService(credits, models),
+		OfficialImages:      imageJobs,
+		OfficialAICredits:   creditService,
 		WorkspaceCredits:    credits,
 	}), nil
 }

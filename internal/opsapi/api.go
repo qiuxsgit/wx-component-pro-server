@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 )
 
 // 分批删除的参数。
@@ -49,8 +50,9 @@ type Deps struct {
 	// **为空时整组不注册**，见 router 的注释。
 	Token string
 	// TokenAudit 是令牌审计流水的清理入口。
-	TokenAudit AuditPruner
-	Logger     *slog.Logger
+	TokenAudit     AuditPruner
+	Logger         *slog.Logger
+	ImageReconcile func(context.Context, int) (officialcontent.ImageReconcileStats, error)
 }
 
 // API 持有 /ops 组的处理器。
@@ -66,6 +68,9 @@ const TokenHeader = "X-Ops-Token"
 func (a *API) Register(g *gin.RouterGroup) {
 	g.Use(a.requireToken())
 	g.POST("/token-audit/prune", a.pruneTokenAudit)
+	if a.d.ImageReconcile != nil {
+		g.POST("/official-image-jobs/reconcile", a.reconcileImages)
+	}
 }
 
 // requireToken 校验 X-Ops-Token。
@@ -79,7 +84,7 @@ func (a *API) requireToken() gin.HandlerFunc {
 	want := []byte(a.d.Token)
 	return func(c *gin.Context) {
 		got := []byte(c.GetHeader(TokenHeader))
-		if subtle.ConstantTimeCompare(got, want) != 1 {
+		if len(want) == 0 || subtle.ConstantTimeCompare(got, want) != 1 {
 			a.d.Logger.Warn("opsapi: 鉴权失败",
 				"ip", c.ClientIP(), "request_id", httpx.RequestID(c), "path", c.Request.URL.Path)
 			httpx.ErrorL(c, http.StatusUnauthorized, "无效的运维令牌")

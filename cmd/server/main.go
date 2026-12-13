@@ -25,6 +25,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -159,19 +160,38 @@ func run() error {
 		OfficialAICredits: credits,
 	})
 
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, models, agents, credits)
+	creditService := aicredit.NewService(credits, models)
+	imageJobs := officialcontent.ImageJobs{
+		Content: registry.OfficialContent(), Credits: creditService, Usage: creditService,
+		Model: func(ctx context.Context) (oaedit.SelectedImageModel, error) {
+			model, err := models.ImageModel(ctx)
+			if err == nil && model.Platform == "toapis" && cfg.Ops.Token == "" {
+				return model, aicredit.ErrUnavailable
+			}
+			return model, err
+		}, QueryToAPIs: models.QueryToAPIsImage,
+		ToAPIsCallback: func(ctx context.Context, configured bool) (string, error) {
+			if !configured {
+				return "", nil
+			}
+			origin, err := settings.PlatformBaseURL(ctx)
+			return platformsetting.ToAPIsCallbackURL(origin, configured), err
+		},
+	}
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, imageJobs)
 	if err != nil {
 		return err
 	}
 
 	r := router.New(router.Deps{
-		Logger:     logger,
-		Registry:   registry,
-		Inner:      innerAPI,
-		Admin:      adminAPI,
-		User:       userAPI,
-		PublicSite: settings,
-		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger),
+		Logger:        logger,
+		Registry:      registry,
+		Inner:         innerAPI,
+		Admin:         adminAPI,
+		User:          userAPI,
+		PublicSite:    settings,
+		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, imageJobs),
+		ToAPIsWebhook: newToAPIsWebhook(models, imageJobs),
 	})
 
 	srv := &http.Server{
@@ -246,14 +266,15 @@ func newTokenAuditRecorder(cfg config.AuditConfig, store tokenaudit.Store, logge
 // newOpsAPI 构造 /ops 组；未配 OPS_TOKEN 时返回 nil，router 据此**整组不注册**。
 //
 // 「没配密钥 → 路由压根不存在」比「没配就放行」安全，也比「没配就 500」诚实。
-func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger) *opsapi.API {
+func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images officialcontent.ImageJobs) *opsapi.API {
 	if cfg.Token == "" {
 		logger.Info("opsapi: 未配置 OPS_TOKEN，/ops 组不注册")
 		return nil
 	}
 	return opsapi.New(opsapi.Deps{
-		Token:      cfg.Token,
-		TokenAudit: pruner,
-		Logger:     logger,
+		Token:          cfg.Token,
+		TokenAudit:     pruner,
+		Logger:         logger,
+		ImageReconcile: images.Reconcile,
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -190,8 +191,18 @@ func (a *API) saveAIProvider(c *gin.Context) {
 		aiAdminError(c, err)
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"provider_id": item.ID, "name": item.Name, "protocol": item.Protocol})
+	oplog.SetDetail(c, map[string]any{"provider_id": item.ID, "platform": item.Platform, "action": providerAction(input)})
 	aiSaved(c, id, item)
+}
+
+func providerAction(input oaedit.ProviderInput) string {
+	if input.ClearWebhookSecret {
+		return "clear_webhook_secret"
+	}
+	if input.WebhookSecret != nil && strings.TrimSpace(*input.WebhookSecret) != "" {
+		return "set_webhook_secret"
+	}
+	return "update"
 }
 
 func (a *API) deleteAIProvider(c *gin.Context) {

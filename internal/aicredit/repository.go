@@ -67,6 +67,10 @@ func (r *Repository) Entry(ctx context.Context, workspaceID, entryID int64) (Ent
 
 // walletWrite keeps all mutating operations in the same lock order, wallet then entry.
 func (r *Repository) walletWrite(ctx context.Context, workspaceID int64, create bool, write func(*sql.Tx, *Balance) error) error {
+	return r.walletWriteTx(ctx, workspaceID, create, write, nil)
+}
+
+func (r *Repository) walletWriteTx(ctx context.Context, workspaceID int64, create bool, write func(*sql.Tx, *Balance) error, after func(*sql.Tx) error) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -96,6 +100,11 @@ func (r *Repository) walletWrite(ctx context.Context, workspaceID int64, create 
 		_, err = tx.ExecContext(ctx, "UPDATE oa_credit_wallet SET available=?,frozen=?,charged=? WHERE tenant_id=?",
 			wallet.Available, wallet.Frozen, wallet.Charged, workspaceID)
 		if err != nil {
+			return err
+		}
+	}
+	if after != nil {
+		if err := after(tx); err != nil {
 			return err
 		}
 	}
@@ -159,6 +168,10 @@ func (r *Repository) Adjust(ctx context.Context, in Adjustment) (Entry, error) {
 }
 
 func (r *Repository) Begin(ctx context.Context, in BeginInput) (Entry, error) {
+	return r.beginWith(ctx, in, nil)
+}
+
+func (r *Repository) beginWith(ctx context.Context, in BeginInput, write func(*sql.Tx, Entry) error) (Entry, error) {
 	if in.WorkspaceID <= 0 || in.ActorID <= 0 || in.ModelID <= 0 || in.Budget < 0 || !in.Deadline.After(time.Now()) ||
 		in.RequestKey == "" || len(in.RequestKey) > 64 || in.Fingerprint == "" || len(in.Fingerprint) > 64 {
 		return Entry{}, ErrInput
@@ -167,7 +180,7 @@ func (r *Repository) Begin(ctx context.Context, in BeginInput) (Entry, error) {
 		return Entry{}, err
 	}
 	var entry Entry
-	err := r.walletWrite(ctx, in.WorkspaceID, true, func(tx *sql.Tx, wallet *Balance) error {
+	err := r.walletWriteTx(ctx, in.WorkspaceID, true, func(tx *sql.Tx, wallet *Balance) error {
 		existing, err := scanEntry(tx.QueryRowContext(ctx, entrySelect+" WHERE tenant_id=? AND request_key=?", in.WorkspaceID, in.RequestKey))
 		if err == nil {
 			if existing.Kind != "run" || existing.ActorID != in.ActorID || existing.AppID != in.AppID || existing.fingerprint != in.Fingerprint {
@@ -191,8 +204,14 @@ func (r *Repository) Begin(ctx context.Context, in BeginInput) (Entry, error) {
 		if in.Stage != nil {
 			entry.Stages = []Stage{*in.Stage}
 		}
-		return r.insertEntry(ctx, tx, &entry)
-	})
+		if err := r.insertEntry(ctx, tx, &entry); err != nil {
+			return err
+		}
+		if write != nil {
+			return write(tx, entry)
+		}
+		return nil
+	}, nil)
 	return entry, err
 }
 
@@ -419,8 +438,12 @@ func (r *Repository) checkRequest(ctx context.Context, workspaceID, actorID int6
 
 // Expire reclaims operations left behind by a stopped process and settles reported usage.
 func (r *Repository) Expire(ctx context.Context, workspaceID int64) error {
-	rows, err := r.db.QueryContext(ctx, `SELECT id FROM oa_credit_entry
-		WHERE tenant_id=? AND state=? AND deadline_at<=? ORDER BY deadline_at LIMIT 20`, workspaceID, Running, time.Now().Unix())
+	rows, err := r.db.QueryContext(ctx, `SELECT e.id FROM oa_credit_entry e
+		WHERE e.tenant_id=? AND e.state=? AND e.deadline_at<=?
+		AND NOT EXISTS (SELECT 1 FROM official_image_job j
+			JOIN official_image_job_attempt a ON a.active_job_id=j.id
+			WHERE j.tenant_id=e.tenant_id AND j.appid=e.appid AND j.credit_id=e.id)
+		ORDER BY e.deadline_at LIMIT 20`, workspaceID, Running, time.Now().Unix())
 	if err != nil {
 		return err
 	}

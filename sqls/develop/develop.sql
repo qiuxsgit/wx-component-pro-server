@@ -646,3 +646,113 @@ ALTER TABLE mp_version ADD COLUMN auto_release_error VARCHAR(512) NOT NULL DEFAU
 UPDATE mp_version a JOIN mp_version b ON b.authorizer_appid = a.authorizer_appid
  AND b.stage IN ('audit_ok','released','superseded') AND b.audited_at > a.audited_at
 SET a.stage = 'audit_expired' WHERE a.stage = 'audit_ok';
+
+-- 平台回调源地址属于运营 KV，不写入服务商凭据 singleton='X' 行。
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -8, NULL, 'platform_base_url', '', '平台对外访问地址；ToAPIs 回调仅使用 HTTPS', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE singleton IS NULL AND config_key='platform_base_url');
+
+ALTER TABLE oa_ai_provider
+    ADD COLUMN platform VARCHAR(24) NOT NULL DEFAULT '';
+
+ALTER TABLE oa_ai_provider
+    ADD COLUMN webhook_secret_enc TEXT NULL;
+
+ALTER TABLE oa_ai_provider
+    ADD COLUMN webhook_previous_secret_enc TEXT NULL;
+
+ALTER TABLE oa_ai_provider
+    ADD COLUMN webhook_previous_until DATETIME(3) NULL;
+
+
+CREATE TABLE IF NOT EXISTS official_image_job_request (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    prompt TEXT NOT NULL,
+    width INT NOT NULL,
+    height INT NOT NULL,
+    quality VARCHAR(24) NOT NULL DEFAULT '',
+    run_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    anchor VARCHAR(64) NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_request_job (image_job_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_input (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    asset_id BIGINT NOT NULL,
+    sort_order INT NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_input_order (image_job_id, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_attempt (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    provider_id BIGINT NOT NULL,
+    provider_name VARCHAR(80) NOT NULL DEFAULT '',
+    platform VARCHAR(24) NOT NULL DEFAULT '',
+    model VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    model_name VARCHAR(160) NOT NULL DEFAULT '',
+    base_url VARCHAR(1024) NOT NULL DEFAULT '',
+    api_key_sha256 BINARY(32) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    lease_version BIGINT NOT NULL DEFAULT 0,
+    lease_until DATETIME(3) DEFAULT NULL,
+    active_job_id BIGINT NULL,
+    submitted_at DATETIME(3) DEFAULT NULL,
+    last_polled_at DATETIME(3) DEFAULT NULL,
+    next_poll_at DATETIME(3) DEFAULT NULL,
+    finished_at DATETIME(3) DEFAULT NULL,
+    failure_code VARCHAR(64) NOT NULL DEFAULT '',
+    failure_message VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_attempt_active (active_job_id),
+    KEY idx_official_image_job_attempt_poll (platform, status, next_poll_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_toapis (
+    id BIGINT NOT NULL,
+    attempt_id BIGINT NOT NULL,
+    task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    callback_url VARCHAR(1024) NOT NULL DEFAULT '',
+    toapis_status VARCHAR(32) NOT NULL DEFAULT '',
+    result_url VARCHAR(2048) NOT NULL DEFAULT '',
+    billing_status VARCHAR(32) NOT NULL DEFAULT '',
+    billing_credits VARCHAR(64) NOT NULL DEFAULT '',
+    billing_cost_usd VARCHAR(64) NOT NULL DEFAULT '',
+    usage_json JSON DEFAULT NULL,
+    error_code VARCHAR(64) NOT NULL DEFAULT '',
+    error_message VARCHAR(255) NOT NULL DEFAULT '',
+    toapis_created_at DATETIME(3) DEFAULT NULL,
+    toapis_finished_at DATETIME(3) DEFAULT NULL,
+    toapis_completed_at DATETIME(3) DEFAULT NULL,
+    toapis_expires_at DATETIME(3) DEFAULT NULL,
+    download_status VARCHAR(32) NOT NULL DEFAULT '',
+    last_event_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_toapis_attempt (attempt_id),
+    UNIQUE KEY uk_official_image_job_toapis_task (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_webhook_event (
+    id BIGINT NOT NULL,
+    platform VARCHAR(24) NOT NULL,
+    provider_id BIGINT NOT NULL,
+    event_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_webhook_event (platform,event_id),
+    KEY idx_official_image_webhook_task (platform,provider_id,task_id,created_at,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+

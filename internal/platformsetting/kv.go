@@ -21,6 +21,7 @@ const (
 	KeyGFSAppID            = "gfs_app_id"
 	KeyGFSAppSecret        = "gfs_app_secret"
 	KeyGFSPublicReadSecret = "gfs_public_read_secret"
+	KeyPlatformBaseURL     = "platform_base_url"
 )
 
 var ErrSettingNotFound = errors.New("系统设置项不存在")
@@ -74,6 +75,13 @@ func (r *Repository) ListSettings(ctx context.Context) ([]Setting, error) {
 }
 
 func (r *Repository) UpdateSetting(ctx context.Context, key string, value *string, remark string) (Setting, error) {
+	if key == KeyPlatformBaseURL && value != nil {
+		normalized, err := normalizePlatformBaseURL(ctx, *value, r.resolver)
+		if err != nil {
+			return Setting{}, err
+		}
+		value = &normalized
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Setting{}, fmt.Errorf("开始系统设置事务: %w", err)
@@ -187,7 +195,7 @@ func normalizeSettingValue(key, value string) (string, error) {
 		}
 		u, err := url.Parse(value)
 		if err != nil || u.Hostname() == "" ||
-			u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") {
+			u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") || value != u.Scheme+"://"+u.Host {
 			return "", fmt.Errorf("%w: 请输入有效的 GFS HTTPS 地址", ErrInvalid)
 		}
 		host := strings.ToLower(u.Hostname())
@@ -195,6 +203,8 @@ func normalizeSettingValue(key, value string) (string, error) {
 		if u.Scheme != "https" && !localHTTP {
 			return "", fmt.Errorf("%w: 请输入有效的 GFS HTTPS 地址", ErrInvalid)
 		}
+	case KeyPlatformBaseURL:
+		return value, nil
 	case KeyGFSAppID:
 		value = strings.TrimSpace(value)
 	}
