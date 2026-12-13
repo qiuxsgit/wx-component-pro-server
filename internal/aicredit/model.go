@@ -44,19 +44,20 @@ type Adjustment struct {
 }
 
 type BeginInput struct {
-	WorkspaceID int64
-	ActorID     int64
-	RequestKey  string
-	Fingerprint string
-	AppID       string
-	ModelID     int64
-	ModelName   string
-	Operation   string
-	PointValue  string
-	Markup      string
-	Budget      int64
-	Deadline    time.Time
-	Stage       *Stage
+	WorkspaceID    int64
+	ActorID        int64
+	RequestKey     string
+	Fingerprint    string
+	AppID          string
+	ModelID        int64
+	ModelName      string
+	Operation      string
+	PointValue     string
+	Markup         string
+	Budget         int64
+	RequireBalance bool
+	Deadline       time.Time
+	Stage          *Stage
 }
 
 type Entry struct {
@@ -102,6 +103,7 @@ type Stage struct {
 	ImageSpec       *oaedit.ImageSpec    `json:"image_spec,omitempty"`
 	ImageUsage      *oaedit.ImageUsage   `json:"image_usage,omitempty"`
 	NeedsReview     bool                 `json:"needs_review,omitempty"`
+	BalanceLimited  bool                 `json:"balance_limited,omitempty"`
 }
 
 type StageUsage struct {

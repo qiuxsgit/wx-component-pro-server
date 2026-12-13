@@ -9,12 +9,10 @@ import (
 )
 
 type ModelBillingInput struct {
-	ProviderID int64         `json:"provider_id,string"`
-	Model      string        `json:"model"`
-	Name       string        `json:"model_name"`
-	Markup     string        `json:"markup"`
-	Limits     BillingLimits `json:"billing_limits"`
-	Image      bool          `json:"image,omitempty"`
+	ProviderID int64  `json:"provider_id,string"`
+	Model      string `json:"model"`
+	Name       string `json:"model_name"`
+	Markup     string `json:"markup"`
 }
 
 type ModelBilling struct {
@@ -24,8 +22,7 @@ type ModelBilling struct {
 }
 
 func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.provider_id,p.name,m.model,m.name,m.markup,
-		COALESCE(m.billing_input_limit,0),m.billing_output_limit,m.billing_output_field
+	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.provider_id,p.name,m.model,m.name,m.markup
 		FROM oa_model m JOIN oa_ai_provider p ON p.id=m.provider_id ORDER BY p.name,m.name,m.id`)
 	if err != nil {
 		return nil, err
@@ -34,11 +31,9 @@ func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling,
 	out := []ModelBilling{}
 	for rows.Next() {
 		var item ModelBilling
-		if err := rows.Scan(&item.ID, &item.ProviderID, &item.ProviderName, &item.Model, &item.Name, &item.Markup,
-			&item.Limits.InputLimit, &item.Limits.OutputLimit, &item.Limits.OutputField); err != nil {
+		if err := rows.Scan(&item.ID, &item.ProviderID, &item.ProviderName, &item.Model, &item.Name, &item.Markup); err != nil {
 			return nil, err
 		}
-		item.Image = item.Limits == (BillingLimits{})
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -57,9 +52,6 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 	if !validModelDecimal(in.Markup) || strings.HasPrefix(in.Markup, "0") {
 		return out, ErrModelPrice
 	}
-	if in.Image && in.Limits != (BillingLimits{}) || !in.Image && !in.Limits.Configured() {
-		return out, ErrModelBilling
-	}
 	err := r.aiWrite(ctx, func(tx *sql.Tx) error {
 		p, err := readProvider(ctx, tx, in.ProviderID)
 		if err != nil {
@@ -67,13 +59,12 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 		}
 		out.ProviderName = p.Name
 		selected, err := readAgentBilling(ctx, tx, in.ProviderID, in.Model)
-		args := []any{in.Name, in.Markup, in.Limits.InputLimit, in.Limits.OutputLimit, in.Limits.OutputField}
 		if errors.Is(err, ErrModelNotFound) {
 			return r.ids.Insert(ctx, "oa_model", func(id int64) error {
 				out.ID = id
 				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model
-					(name,markup,billing_input_limit,billing_output_limit,billing_output_field,id,provider_id,model,input_cost,output_cost,legacy_prices_migrated)
-					VALUES (?,?,?,?,?,?,?,?,0,0,1)`, append(args, id, in.ProviderID, in.Model)...)
+					(name,markup,id,provider_id,model,input_cost,output_cost,legacy_prices_migrated)
+					VALUES (?,?,?,?,?,0,0,1)`, in.Name, in.Markup, id, in.ProviderID, in.Model)
 				return err
 			})
 		}
@@ -81,7 +72,7 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 			return err
 		}
 		out.ID = selected.ID
-		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=?,billing_input_limit=?,billing_output_limit=?,billing_output_field=? WHERE id=?`, append(args, selected.ID)...)
+		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=? WHERE id=?`, in.Name, in.Markup, selected.ID)
 		return err
 	})
 	return out, err
@@ -89,9 +80,8 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 
 func readAgentBilling(ctx context.Context, reader sqlRowReader, providerID int64, model string) (SelectedModel, error) {
 	var selected SelectedModel
-	err := reader.QueryRowContext(ctx, `SELECT id,name,markup,COALESCE(billing_input_limit,0),billing_output_limit,billing_output_field
-		FROM oa_model WHERE provider_id=? AND model=?`, providerID, model).Scan(&selected.ID, &selected.Name, &selected.Markup,
-		&selected.BillingLimits.InputLimit, &selected.BillingLimits.OutputLimit, &selected.BillingLimits.OutputField)
+	err := reader.QueryRowContext(ctx, `SELECT id,name,markup FROM oa_model WHERE provider_id=? AND model=?`,
+		providerID, model).Scan(&selected.ID, &selected.Name, &selected.Markup)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrModelNotFound
 	}
@@ -109,9 +99,6 @@ func checkAgentBilling(ctx context.Context, tx *sql.Tx, providerID int64, model 
 	}
 	if err != nil {
 		return err
-	}
-	if !selected.BillingLimits.Configured() {
-		return ErrAgentBilling
 	}
 	price, err := readPriceVersion(ctx, tx, selected.ID, time.Now())
 	if errors.Is(err, ErrPriceUnavailable) {

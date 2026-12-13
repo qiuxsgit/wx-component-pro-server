@@ -179,7 +179,7 @@ func (r *Repository) Begin(ctx context.Context, in BeginInput) (Entry, error) {
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if in.Budget > wallet.Available {
+		if in.Budget > wallet.Available || in.RequireBalance && wallet.Available == 0 {
 			return ErrInsufficient
 		}
 		wallet.Available -= in.Budget
@@ -220,9 +220,9 @@ func (r *Repository) changeEntryTx(ctx context.Context, workspaceID, entryID int
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE oa_credit_entry SET state=?,points=?,available_after=?,stages=?,
+		_, err = tx.ExecContext(ctx, `UPDATE oa_credit_entry SET state=?,held=?,points=?,available_after=?,stages=?,
 			reason=?,reconciled_by=?,updated_at=? WHERE tenant_id=? AND id=?`,
-			entry.State, entry.Points, entry.AvailableAfter, stages, entry.Reason, entry.ReconciledBy, time.Now().Unix(), workspaceID, entryID)
+			entry.State, entry.Held, entry.Points, entry.AvailableAfter, stages, entry.Reason, entry.ReconciledBy, time.Now().Unix(), workspaceID, entryID)
 		return err
 	})
 }
@@ -307,6 +307,12 @@ func (r *Repository) Finish(ctx context.Context, workspaceID, entryID int64) err
 			return errEntryUnchanged
 		}
 		points, err := entryPoints(entry)
+		if n := len(entry.Stages); n > 0 && entry.Stages[n-1].BalanceLimited {
+			if err != nil {
+				points, err = entry.Held, nil
+			}
+			points = min(points, entry.Held)
+		}
 		if err != nil || points > entry.Held || points > math.MaxInt64-wallet.Charged {
 			entry.State = Pending
 			return nil

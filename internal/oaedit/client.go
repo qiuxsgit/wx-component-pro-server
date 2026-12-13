@@ -27,39 +27,29 @@ func NewClient(endpoint, key, model string, httpClient *http.Client) *Client {
 }
 
 func (c *Client) Stream(ctx context.Context, system, user string, emit func(ModelDelta) error) error {
-	_, err := c.stream(ctx, system, user, UsageLimits{}, false, emit)
+	_, err := c.stream(ctx, system, user, UsageOptions{}, false, emit)
 	return err
 }
 
-func (c *Client) StreamUsage(ctx context.Context, system, user string, limits UsageLimits, emit func(ModelDelta) error) (UsageResult, error) {
-	if limits.OutputTokens < 0 || limits.OutputTokens > 0 && limits.OutputField != "max_tokens" && limits.OutputField != "max_completion_tokens" {
-		return UsageResult{}, errors.New("invalid AI output limit")
-	}
-	return c.stream(ctx, system, user, limits, true, emit)
+func (c *Client) StreamUsage(ctx context.Context, system, user string, options UsageOptions, emit func(ModelDelta) error) (UsageResult, error) {
+	return c.stream(ctx, system, user, options, true, emit)
 }
 
-func (c *Client) stream(ctx context.Context, system, user string, limits UsageLimits, trackUsage bool, emit func(ModelDelta) error) (UsageResult, error) {
+func (c *Client) stream(ctx context.Context, system, user string, options UsageOptions, trackUsage bool, emit func(ModelDelta) error) (UsageResult, error) {
 	var result UsageResult
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
 	input := struct {
-		Model               string          `json:"model"`
-		Messages            []message       `json:"messages"`
-		Stream              bool            `json:"stream"`
-		StreamOptions       map[string]bool `json:"stream_options,omitempty"`
-		MaxTokens           int64           `json:"max_tokens,omitempty"`
-		MaxCompletionTokens int64           `json:"max_completion_tokens,omitempty"`
-		ServiceTier         string          `json:"service_tier,omitempty"`
-	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true, ServiceTier: limits.ServiceTier}
-	if limits.OutputTokens > 0 {
+		Model         string          `json:"model"`
+		Messages      []message       `json:"messages"`
+		Stream        bool            `json:"stream"`
+		StreamOptions map[string]bool `json:"stream_options,omitempty"`
+		ServiceTier   string          `json:"service_tier,omitempty"`
+	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true, ServiceTier: options.ServiceTier}
+	if options.IncludeUsage {
 		input.StreamOptions = map[string]bool{"include_usage": true}
-		if limits.OutputField == "max_tokens" {
-			input.MaxTokens = limits.OutputTokens
-		} else {
-			input.MaxCompletionTokens = limits.OutputTokens
-		}
 	}
 	payload, err := json.Marshal(input)
 	if err != nil {
@@ -78,8 +68,8 @@ func (c *Client) stream(ctx context.Context, system, user string, limits UsageLi
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	if limits.ClientRequestID != "" {
-		req.Header.Set("X-Client-Request-Id", limits.ClientRequestID)
+	if options.ClientRequestID != "" {
+		req.Header.Set("X-Client-Request-Id", options.ClientRequestID)
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err

@@ -94,8 +94,7 @@ func TestSelectPriceTierByProviderAndModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM oa_ai_provider WHERE id=?", provider.ID) })
-		model, err := r.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "same-online-model", Markup: "1.2",
-			Limits: BillingLimits{InputLimit: 32000, OutputLimit: 1024, OutputField: "max_tokens"}})
+		model, err := r.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "same-online-model", Markup: "1.2"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"regexp"
 	"strconv"
 	"time"
@@ -50,7 +49,6 @@ type Run struct {
 	enabled    bool
 	steps      []pricedStep
 	next       int
-	charges    []Charge
 	OnEstimate func(oaedit.CreditProgress) error
 }
 
@@ -91,7 +89,7 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	}
 	now := time.Now()
 	deadline := now.Add(oaedit.TotalTimeout + 15*time.Second)
-	steps, upper, err := s.priceSteps(ctx, in, now, deadline, config.Enabled)
+	steps, err := s.priceSteps(ctx, in, now, deadline, config.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -100,15 +98,11 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 		return &Run{service: s, steps: steps, entry: Entry{WorkspaceID: in.WorkspaceID, ActorID: in.ActorID, AppID: in.AppID,
 			Operation: in.Request.Operation, requestKey: in.Key, DeadlineAt: deadline.Unix()}}, nil
 	}
-	budget, err := Points(upper, selected.Markup, config.PointValue)
-	if err != nil {
-		return nil, err
-	}
 	entry, err := s.repo.Begin(ctx, BeginInput{
 		WorkspaceID: in.WorkspaceID, ActorID: in.ActorID, AppID: in.AppID, RequestKey: in.Key,
 		Fingerprint: fingerprint, ModelID: selected.ID, ModelName: selected.Name,
 		Operation: in.Request.Operation, PointValue: config.PointValue, Markup: selected.Markup,
-		Budget: budget, Deadline: deadline,
+		RequireBalance: true, Deadline: deadline,
 	})
 	if err != nil {
 		return nil, err
@@ -116,13 +110,12 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 	return &Run{service: s, entry: entry, enabled: true, steps: steps}, nil
 }
 
-func (s *Service) priceSteps(ctx context.Context, in RunRequest, now, deadline time.Time, enabled bool) ([]pricedStep, []Charge, error) {
+func (s *Service) priceSteps(ctx context.Context, in RunRequest, now, deadline time.Time, enabled bool) ([]pricedStep, error) {
 	names := []string{in.Request.Operation}
 	if in.Request.Operation == "draft" || in.Request.Operation == "compose" {
 		names = []string{"write", "format", "review"}
 	}
 	var steps []pricedStep
-	var upper []Charge
 	versions := make(map[int64]oaedit.PriceVersion)
 	for _, stage := range names {
 		selected := in.Selected
@@ -133,101 +126,46 @@ func (s *Service) priceSteps(ctx context.Context, in RunRequest, now, deadline t
 			}
 			selected = &model
 		}
-		if selected == nil || selected.Client == nil || enabled && (selected.ID <= 0 || !selected.BillingLimits.Configured()) {
-			return nil, nil, ErrUnavailable
+		if selected == nil || selected.Client == nil || enabled && selected.ID <= 0 {
+			return nil, ErrUnavailable
 		}
 		version, ok := versions[selected.ID]
 		if !ok && selected.ID != 0 {
 			var err error
 			version, err = s.models.PriceVersionAt(ctx, selected.ID, now)
 			if err != nil && (enabled || !errors.Is(err, oaedit.ErrPriceUnavailable)) {
-				return nil, nil, err
+				return nil, err
 			}
 			versions[selected.ID] = version
 		}
 		if version.IsImage() {
-			return nil, nil, oaedit.ErrPriceUnavailable
+			return nil, oaedit.ErrPriceUnavailable
 		}
 		steps = append(steps, pricedStep{name: stage, model: *selected, version: version})
-		if enabled {
-			charge, err := ceilingTextCharge(version, *selected, now, deadline)
-			if err != nil {
-				return nil, nil, err
-			}
-			upper = append(upper, charge)
+		if enabled && !textPriceAvailable(version, now, deadline) {
+			return nil, oaedit.ErrPriceUnavailable
 		}
 	}
 	if len(steps) == 0 {
-		return nil, nil, ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	return steps, upper, nil
+	return steps, nil
 }
 
-func ceilingTextCharge(version oaedit.PriceVersion, model oaedit.SelectedModel, now, deadline time.Time) (Charge, error) {
-	limits := model.BillingLimits
+func textPriceAvailable(version oaedit.PriceVersion, from, until time.Time) bool {
 	if len(version.Tiers) == 0 {
-		result := version.PriceRates
-		for _, window := range version.Windows {
-			for at := now.Truncate(time.Minute); !at.After(deadline); at = at.Add(time.Minute) {
-				if window.Matches(at) {
-					result = maxRates(result, window.PriceRates)
-					break
-				}
-			}
-		}
-		charge := upperCharge(result, limits)
-		charge.Markup = model.Markup
-		return charge, nil
+		return true
 	}
-	var highest *big.Int
-	var result Charge
 	for _, tier := range version.Tiers {
-		if !tier.ActiveDuring(now, deadline) || !tier.Input.Contains(tier.Input.Cap(limits.InputLimit)) ||
-			!tier.Output.Contains(tier.Output.Cap(limits.OutputLimit)) || !tier.Pixels.Contains(0) ||
-			tier.ServiceTier != "" && !serviceTierReachable(version.ServiceTier, tier.ServiceTier) {
-			continue
-		}
-		charge := upperCharge(tier.PriceRates, oaedit.BillingLimits{InputLimit: tier.Input.Cap(limits.InputLimit), OutputLimit: tier.Output.Cap(limits.OutputLimit)})
-		amount, err := rateUsage(charge)
-		if err != nil {
-			return Charge{}, err
-		}
-		if highest == nil || amount.Cmp(highest) > 0 {
-			highest, result = amount, charge
+		if tier.ActiveDuring(from, until) && tier.Pixels.Contains(0) && serviceTierReachable(version.ServiceTier, tier.ServiceTier) {
+			return true
 		}
 	}
-	if highest == nil {
-		return Charge{}, oaedit.ErrPriceUnavailable
-	}
-	result.Markup = model.Markup
-	return result, nil
+	return false
 }
 
 func serviceTierReachable(requested, tier string) bool {
-	return requested == "" || requested == tier || tier == "default" && (requested == "fast" || requested == "priority")
-}
-
-func maxRates(a, b oaedit.PriceRates) oaedit.PriceRates {
-	return oaedit.PriceRates{InputHitCost: maxDecimal(a.InputHitCost, b.InputHitCost),
-		InputMissCost: maxDecimal(a.InputMissCost, b.InputMissCost), OutputCost: maxDecimal(a.OutputCost, b.OutputCost)}
-}
-
-func maxDecimal(a, b string) string {
-	x, _ := oaedit.DecimalUnits(a)
-	y, _ := oaedit.DecimalUnits(b)
-	if y > x {
-		return b
-	}
-	return a
-}
-
-func upperCharge(rates oaedit.PriceRates, limits oaedit.BillingLimits) Charge {
-	return Charge{Price: rates, Usage: &oaedit.TokenUsage{InputMiss: limits.InputLimit, Output: limits.OutputLimit, CacheUnknown: true}}
-}
-
-func exceedsLimits(usage *oaedit.TokenUsage, limits oaedit.BillingLimits) bool {
-	return usage != nil && (usage.InputMiss > limits.InputLimit || usage.InputHit > limits.InputLimit-usage.InputMiss ||
-		usage.Output > limits.OutputLimit)
+	return tier == "" || requested == "" || requested == tier || tier == "default" && (requested == "fast" || requested == "priority")
 }
 
 func (r *Run) Stream(ctx context.Context, system, user string, emit func(oaedit.ModelDelta) error) error {
@@ -246,10 +184,8 @@ func (r *Run) StreamStage(ctx context.Context, stage, system, user string, emit 
 	}
 	step := r.steps[r.next]
 	at := time.Now()
-	if r.enabled && len(step.version.Tiers) > 0 && step.version.RatedAt != oaedit.RateFinish {
-		if _, err := ceilingTextCharge(step.version, step.model, at, at); err != nil {
-			return err
-		}
+	if r.enabled && step.version.RatedAt != oaedit.RateFinish && !textPriceAvailable(step.version, at, at) {
+		return oaedit.ErrPriceUnavailable
 	}
 	r.next++
 	entryID, workspaceID := r.entry.ID, r.entry.WorkspaceID
@@ -268,8 +204,7 @@ func (r *Run) StreamStage(ctx context.Context, stage, system, user string, emit 
 		return err
 	}
 	var stageIndex int
-	limits := step.model.BillingLimits
-	var usageLimits oaedit.UsageLimits
+	var options oaedit.UsageOptions
 	if r.enabled {
 		stageIndex, err = r.service.repo.Stage(ctx, workspaceID, entryID, Stage{
 			Operation: stage, StartedAt: at, PriceVersion: &step.version, ClientRequestID: clientID,
@@ -279,45 +214,56 @@ func (r *Run) StreamStage(ctx context.Context, stage, system, user string, emit 
 		if err != nil {
 			return err
 		}
-		usageLimits = oaedit.UsageLimits{OutputTokens: limits.OutputLimit, OutputField: limits.OutputField,
-			ClientRequestID: clientID, ServiceTier: step.version.ServiceTier}
+		options = oaedit.UsageOptions{IncludeUsage: true, ClientRequestID: clientID, ServiceTier: step.version.ServiceTier}
 	}
-	var outputBytes int64
-	lastEstimate := at
-	result, streamErr := step.model.Client.StreamUsage(ctx, system, user, usageLimits, func(delta oaedit.ModelDelta) error {
+	var outputBytes, estimatedBytes int64
+	var lastEstimate time.Time
+	insufficient := &oaedit.StageError{Stage: stage, Code: "credits_insufficient"}
+	result, streamErr := step.model.Client.StreamUsage(ctx, system, user, options, func(delta oaedit.ModelDelta) error {
 		outputBytes += int64(len(delta.Content) + len(delta.Reasoning))
 		now := time.Now()
-		if r.enabled && r.OnEstimate != nil && now.Sub(lastEstimate) >= time.Second {
-			lastEstimate = now
-			receipt, _ := priceTextReceipt(step.version, at, now, oaedit.UsageResult{}, outputBytes, usageLimits.OutputTokens)
-			if err := r.notifyEstimate(receipt, step.model.Markup); err != nil {
-				return err
+		// Check large bursts immediately and limit wallet writes for small deltas.
+		if r.enabled && outputBytes > estimatedBytes && (now.Sub(lastEstimate) >= 250*time.Millisecond || outputBytes-estimatedBytes >= 4096) {
+			lastEstimate, estimatedBytes = now, outputBytes
+			receipt, quoteErr := priceTextReceipt(step.version, at, now, oaedit.UsageResult{}, outputBytes)
+			if quoteErr == nil {
+				points, shortfall, err := r.service.repo.updateTextHold(ctx, workspaceID, entryID, stageIndex, receipt, oaedit.UsageResult{}, false, false)
+				if err != nil {
+					return err
+				}
+				if shortfall {
+					return insufficient
+				}
+				if err := r.notifyEstimate(points); err != nil {
+					return err
+				}
 			}
 		}
 		return emit(delta)
 	})
-	finished := time.Now()
-	receipt, quoteErr := priceTextReceipt(step.version, at, finished, result, outputBytes, usageLimits.OutputTokens)
-	over := r.enabled && (exceedsLimits(receipt.text, limits) || quoteErr != nil && receipt.text != nil)
+	receipt, quoteErr := priceTextReceipt(step.version, at, time.Now(), result, outputBytes)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settlementWriteTimeout)
 	defer cancel()
+	var points int64
+	var shortfall bool
+	needsReview := quoteErr != nil && receipt.text != nil
 	if r.enabled {
-		result.Usage = receipt.text
-		err = r.service.repo.storePricedUsage(saveCtx, workspaceID, entryID, stageIndex, result, over, finished, &receipt.quote, receipt.source)
+		points, shortfall, err = r.service.repo.updateTextHold(saveCtx, workspaceID, entryID, stageIndex, receipt, result, true, needsReview)
 	}
 	if err := errors.Join(err, r.service.repo.finishUsageRecord(saveCtx, usageID, receipt)); err != nil {
 		return err
 	}
+	if shortfall {
+		return insufficient
+	}
 	if streamErr != nil {
 		return streamErr
 	}
-	if over {
+	if r.enabled && needsReview {
 		return &oaedit.StageError{Stage: stage, Code: "credits_pending"}
 	}
-	if r.enabled && receipt.quote.VersionID != 0 && receipt.text != nil {
-		err := r.notifyEstimate(receipt, step.model.Markup)
-		r.charges = append(r.charges, Charge{Usage: receipt.text, Price: receipt.quote.PriceRates, Markup: step.model.Markup})
-		return err
+	if r.enabled && receipt.text != nil {
+		return r.notifyEstimate(points)
 	}
 	return nil
 }
@@ -363,7 +309,7 @@ func actualUsageQuote(version oaedit.PriceVersion, in oaedit.PriceRequest, reque
 	return chosen, nil
 }
 
-func priceTextReceipt(version oaedit.PriceVersion, started, finished time.Time, result oaedit.UsageResult, outputBytes, outputLimit int64) (usageReceipt, error) {
+func priceTextReceipt(version oaedit.PriceVersion, started, finished time.Time, result oaedit.UsageResult, outputBytes int64) (usageReceipt, error) {
 	receipt := usageReceipt{finished: finished, requestID: result.RequestID, source: "unknown"}
 	var err error
 	switch {
@@ -372,11 +318,7 @@ func priceTextReceipt(version oaedit.PriceVersion, started, finished time.Time, 
 		receipt.quote, err = actualTextQuote(version, started, finished, result)
 	case outputBytes > 0:
 		receipt.source = "estimated"
-		output := (outputBytes + 3) / 4
-		if outputLimit > 0 {
-			output = min(output, outputLimit)
-		}
-		receipt.text = &oaedit.TokenUsage{Output: output}
+		receipt.text = &oaedit.TokenUsage{Output: (outputBytes + 3) / 4}
 		receipt.quote, err = version.EstimateTextOutput(oaedit.PriceRequest{
 			StartedAt: started, FinishedAt: finished, ServiceTier: result.ServiceTier, OutputTokens: receipt.text.Output,
 		})
@@ -384,22 +326,12 @@ func priceTextReceipt(version oaedit.PriceVersion, started, finished time.Time, 
 	return receipt, err
 }
 
-func (r *Run) notifyEstimate(receipt usageReceipt, markup string) error {
+func (r *Run) notifyEstimate(points int64) error {
 	if r.OnEstimate == nil {
 		return nil
 	}
-	charges := r.charges
-	if receipt.quote.VersionID != 0 && receipt.text != nil {
-		charges = append(charges, Charge{Usage: receipt.text, Price: receipt.quote.PriceRates, Markup: markup})
-	}
-	progress := r.InitialProgress()
-	if len(charges) > 0 {
-		if points, err := Points(charges, r.entry.Markup, r.entry.PointValue); err == nil {
-			value := strconv.FormatInt(points, 10)
-			progress.Points, progress.Status = &value, "estimated"
-		}
-	}
-	return r.OnEstimate(progress)
+	value := strconv.FormatInt(points, 10)
+	return r.OnEstimate(oaedit.CreditProgress{Enabled: true, Points: &value, Status: "estimated"})
 }
 
 func (r *Run) InitialProgress() oaedit.CreditProgress {

@@ -31,7 +31,7 @@ data: [DONE]
 	defer upstream.Close()
 	var got []ModelDelta
 	result, err := NewClient(upstream.URL, "test-key", "test-model", upstream.Client()).StreamUsage(t.Context(), "system", "user",
-		UsageLimits{OutputTokens: 20, OutputField: "max_tokens"}, func(delta ModelDelta) error {
+		UsageOptions{IncludeUsage: true}, func(delta ModelDelta) error {
 			got = append(got, delta)
 			return nil
 		})
@@ -119,7 +119,7 @@ func TestStreamUsage(t *testing.T) {
 						IncludeUsage bool `json:"include_usage"`
 					} `json:"stream_options"`
 				}
-				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload.MaxCompletion != 1024 || !payload.StreamOptions.IncludeUsage {
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload.MaxCompletion != 0 || !payload.StreamOptions.IncludeUsage {
 					t.Errorf("unexpected billable request: %+v, %v", payload, err)
 				}
 				w.Header().Set("X-Request-ID", "upstream-id")
@@ -130,7 +130,7 @@ func TestStreamUsage(t *testing.T) {
 			}))
 			defer upstream.Close()
 			client := NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
-			result, err := client.StreamUsage(t.Context(), "system", "user", UsageLimits{OutputTokens: 1024, OutputField: "max_completion_tokens"}, func(ModelDelta) error { return nil })
+			result, err := client.StreamUsage(t.Context(), "system", "user", UsageOptions{IncludeUsage: true}, func(ModelDelta) error { return nil })
 			if (err == nil) != tc.complete || !result.Started || result.RequestID != "upstream-id" {
 				t.Fatalf("unexpected result: %+v, %v", result, err)
 			}
@@ -159,7 +159,7 @@ func TestUncappedUsageKeepsLegacyRequestOptions(t *testing.T) {
 	}))
 	defer upstream.Close()
 	client := NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
-	result, err := client.StreamUsage(t.Context(), "system", "user", UsageLimits{}, func(ModelDelta) error { return nil })
+	result, err := client.StreamUsage(t.Context(), "system", "user", UsageOptions{}, func(ModelDelta) error { return nil })
 	if err != nil || calls.Load() != 1 || result.Usage == nil || result.Usage.Reasoning == nil || *result.Usage.Reasoning != 0 {
 		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
 	}
@@ -172,7 +172,7 @@ func TestStreamUsageConnectionFailureBeforeSend(t *testing.T) {
 		},
 	}}
 	result, err := NewClient("https://provider.example", "test-key", "test-model", client).
-		StreamUsage(t.Context(), "system", "user", UsageLimits{OutputTokens: 1024, OutputField: "max_tokens"}, func(ModelDelta) error { return nil })
+		StreamUsage(t.Context(), "system", "user", UsageOptions{IncludeUsage: true}, func(ModelDelta) error { return nil })
 	if err == nil || result.Started || result.Usage != nil {
 		t.Fatalf("unsent request: %+v, %v", result, err)
 	}

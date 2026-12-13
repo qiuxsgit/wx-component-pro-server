@@ -104,8 +104,8 @@ func TestAgentLifecycle(t *testing.T) {
 		testdb.Exec(t, db, `DELETE FROM oa_ai_provider WHERE id=?`, p.ID)
 		testdb.Exec(t, db, `DELETE FROM oa_prompt WHERE id=?`, asset.ID)
 	})
-	if _, err := models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: p.ID, Model: "model1", Markup: "1"}); !errors.Is(err, ErrModelBilling) {
-		t.Fatalf("saving without use limits = %v", err)
+	if _, err := models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: p.ID, Model: "model1", Markup: "1"}); err != nil {
+		t.Fatalf("saving a model without limits: %v", err)
 	}
 	makeAgent := func(name, role string, skills ...string) AgentSummary {
 		t.Helper()
@@ -209,8 +209,7 @@ func TestAgentLifecycle(t *testing.T) {
 		t.Fatalf("concurrent asset save and enable = %v, %v", firstErr, secondErr)
 	}
 
-	limits := BillingLimits{InputLimit: 8000, OutputLimit: 2000, OutputField: "max_tokens"}
-	billing, err := models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: p.ID, Model: "model1", Markup: "1", Limits: limits})
+	billing, err := models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: p.ID, Model: "model1", Markup: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -82,7 +82,7 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "model1", Markup: "1", Limits: BillingLimits{InputLimit: 1000, OutputLimit: 1000, OutputField: "max_tokens"}})
+	_, err = models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "model1", Markup: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}

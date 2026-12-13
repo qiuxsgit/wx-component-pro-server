@@ -17,7 +17,7 @@ var (
 	ErrAgentChanged  = errors.New("该角色的启用项已变更，请重新确认")
 	ErrAgentInUse    = errors.New("请先停用此 Agent")
 	ErrAgentInactive = errors.New("该角色暂未启用 Agent")
-	ErrAgentBilling  = errors.New("请先在 AI 模型定价中设置该模型的用量上限和有效价格")
+	ErrAgentBilling  = errors.New("请先在 AI 模型定价中设置该模型的有效文本价格")
 	ErrAIReferenced  = errors.New("此配置仍在使用，请先解除引用")
 )
 

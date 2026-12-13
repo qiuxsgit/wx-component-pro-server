@@ -132,6 +132,8 @@ func (e *StageError) Error() string {
 		return "AI 返回的内容格式无效，请重试。"
 	case "credits_pending":
 		return "本次 AI 用量待核对，操作已停止。"
+	case "credits_insufficient":
+		return "工作空间 AI 点数不足，已停止生成。"
 	case "price_changed":
 		return "AI 定价已变更，请重新发起操作。"
 	case "price_unavailable":

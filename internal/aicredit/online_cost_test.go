@@ -85,20 +85,13 @@ func TestImageChargesByCountOrTokens(t *testing.T) {
 	}
 }
 
-func TestHoldCoversReachableBandsAndPinsVersion(t *testing.T) {
+func TestTextPriceAvailabilityUsesTimeWindow(t *testing.T) {
 	now := time.Date(2026, 12, 11, 17, 59, 45, 0, time.FixedZone("CST", 8*60*60))
 	v := oaedit.PriceVersion{ID: 17, PriceInput: oaedit.PriceInput{ModelID: 3, Enabled: true, EffectiveAt: now.Add(-time.Minute),
 		Meter: oaedit.TextToken, RatedAt: oaedit.RateFinish, ServiceTier: "fast", Tiers: []oaedit.PriceTier{
-			{ServiceTier: "fast", Input: oaedit.PriceRange{Max: 20000}, PriceRates: oaedit.PriceRates{InputMissCost: "1", InputHitCost: "1", OutputCost: "1"}},
 			{ServiceTier: "default", StartMin: 1080, EndMin: 1200, Input: oaedit.PriceRange{Max: 20000}, PriceRates: oaedit.PriceRates{InputMissCost: "3", InputHitCost: "1", OutputCost: "2"}},
-			{ServiceTier: "default", Input: oaedit.PriceRange{Min: 20000}, PriceRates: oaedit.PriceRates{InputMissCost: "1000", InputHitCost: "1000", OutputCost: "1000"}},
 		}}}
-	model := oaedit.SelectedModel{ID: 3, Markup: "1.5", BillingLimits: oaedit.BillingLimits{InputLimit: 20000, OutputLimit: 1000}}
-	charge, err := ceilingTextCharge(v, model, now, now.Add(time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if points, err := Points([]Charge{charge}, "1", "0.01"); err != nil || points != 10 {
-		t.Fatalf("reachable upper hold = %d, %v", points, err)
+	if textPriceAvailable(v, now, now) || !textPriceAvailable(v, now, now.Add(time.Minute)) {
+		t.Fatal("the text price must become available when the window opens")
 	}
 }

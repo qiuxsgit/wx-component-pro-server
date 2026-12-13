@@ -42,20 +42,28 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	const role oaedit.AgentRole = -902102
 	var calls atomic.Int32
 	var interrupt atomic.Bool
-	var uncapped atomic.Bool
+	var exhaust atomic.Bool
+	var free atomic.Bool
+	upstreamStopped := make(chan struct{}, 1)
 	started := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var request struct {
-			Model string `json:"model"`
-			Max   int64  `json:"max_tokens"`
+			Model      string          `json:"model"`
+			Max        int64           `json:"max_tokens"`
+			Completion int64           `json:"max_completion_tokens"`
+			Options    map[string]bool `json:"stream_options"`
 		}
-		wantMax := int64(2000)
-		if uncapped.Load() {
-			wantMax = 0
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "model-test" || request.Max != 0 || request.Completion != 0 || request.Options["include_usage"] == free.Load() {
+			t.Errorf("request must ask for usage without a token limit: %+v, %v", request, err)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "model-test" || request.Max != wantMax {
-			t.Errorf("request must use the Agent model and its output cap: %+v, %v", request, err)
+		if exhaust.Load() {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"正文开头\"}}]}\n\n"+
+				"data: {\"choices\":[{\"delta\":{\"content\":\""+strings.Repeat("x", 8000)+"\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			upstreamStopped <- struct{}{}
+			return
 		}
 		if interrupt.Load() {
 			w.Header().Set("X-Request-ID", "interrupted-request")
@@ -104,9 +112,8 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		Request: oaedit.Request{Operation: "continue", Title: "标题", Instruction: "补一段"}}
 	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=0 WHERE id=?", item.ID)
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrUnavailable) || calls.Load() != 0 {
-		t.Fatalf("a model without billing limits must not call upstream: %v, %d", err, calls.Load())
+		t.Fatalf("a missing model must not call upstream: %v, %d", err, calls.Load())
 	}
-	testdb.Exec(t, db, "UPDATE oa_model SET billing_input_limit=8000 WHERE id=?", item.ID)
 	selected, err := models.SelectionForAgent(ctx, role)
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +135,9 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	run, err := service.Prepare(ctx, in)
 	if err != nil || run == nil {
 		t.Fatalf("prepare: %v", err)
+	}
+	if wallet, err := credits.Balance(ctx, workspace); err != nil || wallet != (Balance{Available: 10}) {
+		t.Fatalf("prepare must leave the balance unfrozen: %+v, %v", wallet, err)
 	}
 	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=NULL WHERE id=?", role)
 	testdb.Exec(t, db, "UPDATE oa_model SET markup=3,billing_output_limit=1 WHERE id=?", item.ID)
@@ -235,7 +245,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 
 	interrupt.Store(false)
-	uncapped.Store(true)
+	free.Store(true)
 	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0 WHERE id=-1")
 	in.Key = "92950bbb-aa5e-4549-ab4b-ca4981b6ecae"
 	freeRun, err := service.Prepare(ctx, in)
@@ -255,6 +265,64 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	}
 	if _, err := service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) {
 		t.Fatalf("replay after enabling: %v", err)
+	}
+	if _, err = credits.Adjust(ctx, Adjustment{WorkspaceID: workspace, ActorID: 3, RequestKey: "leave-two", Points: -7, Reason: "测试"}); err != nil {
+		t.Fatal(err)
+	}
+	in.Key = "38e211af-e169-4121-9fd7-05d87d96850f"
+	run, err = service.Prepare(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free.Store(false)
+	exhaust.Store(true)
+	limited, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var emitted string
+	err = run.Stream(limited, "system", "user", func(delta oaedit.ModelDelta) error { emitted += delta.Content; return nil })
+	var failure *oaedit.StageError
+	if !errors.As(err, &failure) || failure.Code != "credits_insufficient" || emitted != "正文开头" {
+		t.Fatalf("stream must stop at the balance and retain its prefix: %q, %v", emitted, err)
+	}
+	select {
+	case <-upstreamStopped:
+	case <-limited.Done():
+		t.Fatal("upstream request did not stop")
+	}
+	if got, err = credits.Balance(ctx, workspace); err != nil || got != (Balance{Frozen: 2, Charged: 7}) {
+		t.Fatalf("shortfall must hold the payable points until settlement: %+v, %v", got, err)
+	}
+	if err = run.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = credits.Balance(ctx, workspace); err != nil || got != (Balance{Charged: 9}) {
+		t.Fatalf("settlement must debit only the payable points: %+v, %v", got, err)
+	}
+
+	if _, err = credits.Adjust(ctx, Adjustment{WorkspaceID: workspace, ActorID: 3, RequestKey: "official-shortfall", Points: 2, Reason: "测试"}); err != nil {
+		t.Fatal(err)
+	}
+	in.Key = "7e5f45b1-6a20-42ae-957d-6525fd4d1bf9"
+	run, err = service.Prepare(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exhaust.Store(false)
+	err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil })
+	if !errors.As(err, &failure) || failure.Code != "credits_insufficient" {
+		t.Fatalf("the final official usage should stop the run if the balance cannot cover it: %v", err)
+	}
+	for range 2 {
+		if err = run.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err = credits.Balance(ctx, workspace); err != nil || got != (Balance{Charged: 11}) {
+		t.Fatalf("final usage must debit the remaining points once: %+v, %v", got, err)
+	}
+	if err := db.QueryRow(`SELECT source,cost,output_tokens FROM oa_ai_usage WHERE credit_id=?`, run.ID()).Scan(&source, &cost, &output); err != nil ||
+		source != "official" || cost != "0.02000000000000" || output != 1000 {
+		t.Fatalf("capped billing must retain official usage and cost: source=%s cost=%s output=%d err=%v", source, cost, output, err)
 	}
 }
 

@@ -10,9 +10,8 @@ type TokenUsage struct {
 	Reasoning    *int64 `json:"reasoning_tokens,omitempty"`
 }
 
-type UsageLimits struct {
-	OutputTokens    int64
-	OutputField     string
+type UsageOptions struct {
+	IncludeUsage    bool
 	ClientRequestID string
 	ServiceTier     string
 }

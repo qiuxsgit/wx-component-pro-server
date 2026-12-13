@@ -12,6 +12,15 @@ const decimalScale int64 = 100_000_000
 
 var ErrAmount = errors.New("AI 用量或计费金额无效")
 
+func maxDecimal(a, b string) string {
+	x, _ := oaedit.DecimalUnits(a)
+	y, _ := oaedit.DecimalUnits(b)
+	if y > x {
+		return b
+	}
+	return a
+}
+
 type Charge struct {
 	Price      oaedit.PriceRates
 	Usage      *oaedit.TokenUsage
