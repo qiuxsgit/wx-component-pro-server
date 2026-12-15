@@ -32,14 +32,16 @@ type Block struct {
 }
 
 type Request struct {
-	Operation      string  `json:"operation"`
-	Platform       bool    `json:"platform,omitempty"`
-	Title          string  `json:"title,omitempty"`
-	Blocks         []Block `json:"blocks,omitempty"`
-	Selection      string  `json:"selection,omitempty"`
-	ContextHeading string  `json:"context_heading,omitempty"`
-	Direction      string  `json:"direction,omitempty"`
-	Instruction    string  `json:"instruction,omitempty"`
+	Guided         string   `json:"guided,omitempty"`
+	ImagePreviews  []string `json:"image_previews,omitempty"`
+	Operation      string   `json:"operation"`
+	Platform       bool     `json:"platform,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Blocks         []Block  `json:"blocks,omitempty"`
+	Selection      string   `json:"selection,omitempty"`
+	ContextHeading string   `json:"context_heading,omitempty"`
+	Direction      string   `json:"direction,omitempty"`
+	Instruction    string   `json:"instruction,omitempty"`
 }
 
 type Change struct {
@@ -59,17 +61,18 @@ type Issue struct {
 }
 
 type Event struct {
-	Type      string          `json:"type"`
-	Stage     string          `json:"stage,omitempty"`
-	Text      string          `json:"text,omitempty"`
-	Changes   *[]Change       `json:"changes,omitempty"`
-	Issues    *[]Issue        `json:"issues,omitempty"`
-	Code      string          `json:"code,omitempty"`
-	Message   string          `json:"message,omitempty"`
-	Title     *string         `json:"title,omitempty"`
-	Digest    *string         `json:"digest,omitempty"`
-	ImageHint *string         `json:"image_hint,omitempty"`
-	Credit    *CreditProgress `json:"credit,omitempty"`
+	ImagePositions []int           `json:"image_positions,omitempty"`
+	Type           string          `json:"type"`
+	Stage          string          `json:"stage,omitempty"`
+	Text           string          `json:"text,omitempty"`
+	Changes        *[]Change       `json:"changes,omitempty"`
+	Issues         *[]Issue        `json:"issues,omitempty"`
+	Code           string          `json:"code,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	Title          *string         `json:"title,omitempty"`
+	Digest         *string         `json:"digest,omitempty"`
+	ImageHint      *string         `json:"image_hint,omitempty"`
+	Credit         *CreditProgress `json:"credit,omitempty"`
 }
 
 type CreditProgress struct {
@@ -146,6 +149,9 @@ func (e *StageError) Error() string {
 }
 
 func Validate(req Request) error {
+	if err := validateGuided(req); err != nil {
+		return err
+	}
 	switch req.Operation {
 	case "write", "continue", "draft", "compose":
 		if strings.TrimSpace(req.Instruction) == "" {

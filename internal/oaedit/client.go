@@ -39,7 +39,7 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 	var result UsageResult
 	type message struct {
 		Role    string `json:"role"`
-		Content string `json:"content"`
+		Content any    `json:"content"`
 	}
 	input := struct {
 		Model         string          `json:"model"`
@@ -47,7 +47,7 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 		Stream        bool            `json:"stream"`
 		StreamOptions map[string]bool `json:"stream_options,omitempty"`
 		ServiceTier   string          `json:"service_tier,omitempty"`
-	}{Model: c.model, Messages: []message{{"system", system}, {"user", user}}, Stream: true, ServiceTier: options.ServiceTier}
+	}{Model: c.model, Messages: []message{{"system", system}, {"user", userMessage(ctx, user)}}, Stream: true, ServiceTier: options.ServiceTier}
 	if options.IncludeUsage {
 		input.StreamOptions = map[string]bool{"include_usage": true}
 	}

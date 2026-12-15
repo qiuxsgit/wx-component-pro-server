@@ -9,8 +9,9 @@ import (
 
 func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error) error {
 	var body strings.Builder
-	var header string
+	var header strings.Builder
 	firstLine := true
+	var question string
 	title := req.Title
 	emitBody := func(text string) error {
 		if text == "" {
@@ -20,15 +21,21 @@ func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error
 		return emit(Event{Type: "delta", Text: text})
 	}
 	err := a.stage(ctx, "write", req, emit, func(text string) error {
+		if question != "" {
+			return nil
+		}
 		if !firstLine {
 			return emitBody(text)
 		}
-		header += text
-		line := strings.TrimLeft(header, " \t\r\n")
+		header.WriteString(text)
+		line := strings.TrimLeft(header.String(), " \t\r\n")
 		if line == "" {
 			return nil
 		}
 		if !strings.HasPrefix(line, "{") {
+			if req.Guided != "" {
+				return &StageError{"write", "invalid_output"}
+			}
 			firstLine = false
 			return emitBody(line)
 		}
@@ -38,25 +45,51 @@ func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error
 		}
 		firstLine = false
 		var fields struct {
-			Title     string `json:"title"`
-			Digest    string `json:"digest"`
-			ImageHint string `json:"image_hint"`
+			Question       string `json:"question"`
+			ImagePositions []int  `json:"image_positions"`
+			Title          string `json:"title"`
+			Digest         string `json:"digest"`
+			ImageHint      string `json:"image_hint"`
 		}
 		if json.Unmarshal([]byte(metadata), &fields) == nil {
+			if req.Guided == "ask" && strings.TrimSpace(fields.Question) != "" {
+				question = composeField(fields.Question, 300)
+				return nil
+			}
+			if req.Guided != "" && strings.TrimSpace(fields.Title) == "" {
+				return &StageError{"write", "invalid_output"}
+			}
+			if len(fields.ImagePositions) > 4 {
+				fields.ImagePositions = fields.ImagePositions[:4]
+			}
 			fields.Title = composeField(fields.Title, 32)
 			fields.Digest = composeField(fields.Digest, 128)
 			fields.ImageHint = composeField(fields.ImageHint, 500)
 			if title == "" {
 				title = fields.Title
 			}
-			if err := emit(Event{Type: "compose", Title: &fields.Title, Digest: &fields.Digest, ImageHint: &fields.ImageHint}); err != nil {
+			if err := emit(Event{Type: "compose", Title: &fields.Title, Digest: &fields.Digest, ImageHint: &fields.ImageHint, ImagePositions: fields.ImagePositions}); err != nil {
 				return err
 			}
+		} else if req.Guided != "" {
+			return &StageError{"write", "invalid_output"}
 		}
 		return emitBody(rest)
 	})
 	if err != nil {
 		return err
+	}
+	// A question-only response need not end in a newline.
+	if firstLine && req.Guided == "ask" {
+		var reply struct {
+			Question string `json:"question"`
+		}
+		if json.Unmarshal([]byte(header.String()), &reply) == nil {
+			question = composeField(reply.Question, 300)
+		}
+	}
+	if question != "" {
+		return emit(Event{Type: "question", Text: question})
 	}
 	var blocks []Block
 	for _, paragraph := range paragraphBreak.Split(body.String(), -1) {

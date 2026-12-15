@@ -73,6 +73,10 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 	}
 	stageCtx, cancel := context.WithTimeout(ctx, stageTimeout)
 	defer cancel()
+	if len(req.ImagePreviews) > 0 {
+		stageCtx = context.WithValue(stageCtx, previewKey{}, req.ImagePreviews)
+		req.ImagePreviews = nil
+	}
 	input, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -84,6 +88,9 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 		promptStage = "compose"
 	}
 	system := a.prompts.systemPrompt(promptStage)
+	if promptStage == "compose" && req.Guided != "" {
+		system += guidedPrompt(req.Guided)
+	}
 	err = a.model.Stream(stageCtx, system, string(input), func(delta ModelDelta) error {
 		if !startedContent && delta.Reasoning != "" {
 			if err := emit(Event{Type: "reasoning", Text: reasoningTail(delta.Reasoning)}); err != nil {
