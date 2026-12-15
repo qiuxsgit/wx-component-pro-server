@@ -104,7 +104,10 @@ func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error
 	if a.formatter == nil {
 		return &StageError{"format", "provider"}
 	}
-	return a.formatter.format(ctx, Request{Operation: "format", Title: title, Direction: req.Direction, Blocks: blocks}, emit)
+	return a.formatter.format(ctx, Request{
+		Operation: "format", Platform: req.Platform, Title: title, Blocks: blocks,
+		Direction: req.Direction, Instruction: req.Instruction,
+	}, emit)
 }
 
 func composeField(value string, maxRunes int) string {

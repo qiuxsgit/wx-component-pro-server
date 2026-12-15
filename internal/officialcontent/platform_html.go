@@ -17,6 +17,8 @@ var platformTags = []string{"p", "div", "span", "br", "b", "strong", "i", "em", 
 var platformLength = regexp.MustCompile(`^(0|[0-9]{1,3}(\.[0-9]{1,2})?(px|%|em)?)$`)
 var platformColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,20}|rgba?\([0-9., %]+\))$`)
 
+var platformBorder = regexp.MustCompile(`^[1-3]px solid (#[0-9a-fA-F]{6}|rgb\([0-9, ]+\))$`)
+
 func publicContentURL(raw string) bool {
 	uri, err := url.Parse(raw)
 	return err == nil && (uri.Scheme == "https" || uri.Scheme == "http") && uri.Hostname() != "" && uri.User == nil
@@ -39,6 +41,12 @@ func platformStyle(style string) string {
 		switch key {
 		case "text-align":
 			valid = slices.Contains([]string{"left", "center", "right", "justify"}, value)
+		case "font-family":
+			valid = slices.Contains([]string{"serif", "sans-serif", "monospace", "KaiTi"}, value)
+		case "border", "border-left", "border-bottom":
+			valid = platformBorder.MatchString(value)
+		case "padding":
+			valid = value == "12px"
 		case "color", "background-color":
 			valid = platformColor.MatchString(value)
 		case "line-height", "font-size", "margin-top", "margin-bottom", "width", "max-width", "height", "letter-spacing":

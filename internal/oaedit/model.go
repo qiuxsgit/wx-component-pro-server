@@ -44,11 +44,30 @@ type Request struct {
 	Instruction    string   `json:"instruction,omitempty"`
 }
 
+type TextStyle struct {
+	Bold       bool   `json:"bold,omitempty"`
+	Italic     bool   `json:"italic,omitempty"`
+	Underline  bool   `json:"underline,omitempty"`
+	FontFamily string `json:"font_family,omitempty"`
+	FontSize   int    `json:"font_size,omitempty"`
+	Color      string `json:"color,omitempty"`
+	Background string `json:"background,omitempty"`
+}
+
+type Highlight struct {
+	Quote string `json:"quote"`
+	TextStyle
+}
+
 type Change struct {
 	Block *int   `json:"block"`
 	Style string `json:"style,omitempty"`
 	Level int    `json:"level,omitempty"`
-	Bold  bool   `json:"bold,omitempty"`
+	TextStyle
+	Align       string      `json:"align,omitempty"`
+	Border      string      `json:"border,omitempty"`
+	BorderColor string      `json:"border_color,omitempty"`
+	Highlights  []Highlight `json:"highlights,omitempty"`
 }
 
 type Issue struct {

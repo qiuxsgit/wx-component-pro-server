@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -86,6 +87,9 @@ func (a *Agent) stage(ctx context.Context, stage string, req Request, emit func(
 	promptStage := stage
 	if stage == "write" && req.Operation == "compose" {
 		promptStage = "compose"
+	}
+	if stage == "format" && !req.Platform {
+		promptStage = "legacy_format"
 	}
 	system := a.prompts.systemPrompt(promptStage)
 	if promptStage == "compose" && req.Guided != "" {
@@ -194,12 +198,18 @@ func (a *Agent) format(ctx context.Context, req Request, emit func(Event) error)
 	if err != nil {
 		return err
 	}
-	allowed := make(map[int]bool, len(req.Blocks))
+	allowed := make(map[int]string, len(req.Blocks))
 	for _, block := range req.Blocks {
-		allowed[block.ID] = block.Kind == "paragraph" || block.Kind == "heading"
+		if block.Kind == "paragraph" || block.Kind == "heading" {
+			allowed[block.ID] = block.Text
+		}
 	}
 	for _, change := range changes {
-		if change.Block == nil || !allowed[*change.Block] || !validChange(change) {
+		if change.Block == nil {
+			return &StageError{"format", "invalid_output"}
+		}
+		text, ok := allowed[*change.Block]
+		if !ok || !validChange(change, text, req.Platform) {
 			return &StageError{"format", "invalid_output"}
 		}
 		delete(allowed, *change.Block)
@@ -207,16 +217,44 @@ func (a *Agent) format(ctx context.Context, req Request, emit func(Event) error)
 	return emit(Event{Type: "layout", Changes: &changes})
 }
 
-func validChange(change Change) bool {
-	switch change.Style {
-	case "heading":
-		return change.Level >= 1 && change.Level <= 6
-	case "paragraph", "bullet_list", "ordered_list", "blockquote":
-		return change.Level == 0
-	case "":
-		return change.Bold && change.Level == 0
+var layoutColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+func validTextStyle(style TextStyle, platform bool) bool {
+	if !platform {
+		return style.FontFamily == "" && style.FontSize == 0 && style.Color == "" && style.Background == ""
 	}
-	return false
+	return slices.Contains([]string{"", "serif", "sans-serif", "monospace", "KaiTi"}, style.FontFamily) &&
+		(style.FontSize == 0 || style.FontSize >= 12 && style.FontSize <= 24) &&
+		(style.Color == "" || layoutColor.MatchString(style.Color)) &&
+		(style.Background == "" || layoutColor.MatchString(style.Background))
+}
+
+func validChange(change Change, text string, platform bool) bool {
+	if !validTextStyle(change.TextStyle, platform) ||
+		!slices.Contains([]string{"", "left", "center", "right", "justify"}, change.Align) ||
+		!slices.Contains([]string{"", "left", "box", "bottom"}, change.Border) ||
+		change.BorderColor != "" && (change.Border == "" || !layoutColor.MatchString(change.BorderColor)) ||
+		!platform && (change.Style == "lead" || change.Border != "") {
+		return false
+	}
+	if change.Style == "heading" {
+		if change.Level < 1 || change.Level > 6 {
+			return false
+		}
+	} else if change.Level != 0 || !slices.Contains([]string{"", "paragraph", "lead", "bullet_list", "ordered_list", "blockquote"}, change.Style) {
+		return false
+	}
+	// Match the original words in reading order. Never rely on model-counted offsets.
+	end := 0
+	for _, h := range change.Highlights {
+		start := strings.Index(text, h.Quote)
+		if strings.TrimSpace(h.Quote) == "" || start < end || strings.Contains(text[start+1:], h.Quote) ||
+			h.TextStyle == (TextStyle{}) || !validTextStyle(h.TextStyle, platform) {
+			return false
+		}
+		end = start + len(h.Quote)
+	}
+	return change.Style != "" || change.Align != "" || change.Border != "" || change.TextStyle != (TextStyle{}) || len(change.Highlights) > 0
 }
 
 func (a *Agent) review(ctx context.Context, req Request, emit func(Event) error) error {

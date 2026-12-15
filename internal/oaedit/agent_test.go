@@ -81,3 +81,72 @@ func TestLayoutRequiresExplicitBlockID(t *testing.T) {
 		})
 	}
 }
+
+func TestComposeLayoutUsesInstructionsAndRichStyles(t *testing.T) {
+	writer := NewAgent(modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+		return emit("假期来读书。\n\n本周五截止报名。")
+	}))
+	formatter := NewAgent(modelFunc(func(_ context.Context, system, input string, emit func(string) error) error {
+		for _, key := range []string{"lead", "border", "background", "font_family", "highlights", "underline"} {
+			if !strings.Contains(system, key) {
+				t.Errorf("missing layout guidance for %s", key)
+			}
+		}
+		if !strings.Contains(input, "引言用衬线字体") || !strings.Contains(input, `"platform":true`) {
+			t.Errorf("missing layout context: %s", input)
+		}
+		return emit(`[{"block":0,"style":"lead","font_family":"serif","font_size":18,"border":"left","border_color":"#167765","background":"#effaf7","align":"left"},
+			{"block":1,"highlights":[{"quote":"本周五","underline":true,"color":"#AB3020","bold":true}]}]`)
+	}))
+	var count int
+	err := NewComposeAgent(writer, formatter).Run(t.Context(), Request{Operation: "compose", Platform: true, Instruction: "写活动通知，引言用衬线字体"}, func(event Event) error {
+		if event.Type == "layout" {
+			count = len(*event.Changes)
+		}
+		return nil
+	})
+	if err != nil || count != 2 {
+		t.Fatalf("layout count=%d err=%v", count, err)
+	}
+}
+
+func TestLayoutStyleValidation(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{`"underline":true`, true},
+		{`"border":"box","background":"#FFFAEE"`, true},
+		{`"highlights":[{"quote":"第二场","italic":true}]`, true},
+		{`"style":"heading","level":2,"color":"red;position:fixed"`, false},
+		{`"background":"url(x)"`, false},
+		{`"font_family":"custom"`, false},
+		{`"font_size":90`, false},
+		{`"border":"double"`, false},
+		{`"highlights":[{"quote":"第三场","bold":true}]`, false},
+		{`"highlights":[{"quote":"场","underline":true}]`, false},
+		{`"highlights":[{"quote":"第二场","bold":true},{"quote":"第二","italic":true}]`, false},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			a := NewAgent(modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+				return emit(`[{"block":4,` + tc.fields + `}]`)
+			}))
+			err := a.Run(t.Context(), Request{Operation: "format", Platform: true, Blocks: []Block{{4, "paragraph", "第一场和第二场"}}}, func(Event) error { return nil })
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v err=%v", tc.valid, err)
+			}
+		})
+	}
+}
+
+func TestLegacyLayoutOnlyAdvertisesSupportedStyles(t *testing.T) {
+	a := NewAgent(modelFunc(func(_ context.Context, system, _ string, emit func(string) error) error {
+		if strings.Contains(system, "border_color") || !strings.Contains(system, "underline") {
+			t.Error("legacy layout should only offer supported styles")
+		}
+		return emit(`[{"block":0,"highlights":[{"quote":"周五","underline":true}]}]`)
+	}))
+	if err := a.Run(t.Context(), Request{Operation: "format", Blocks: []Block{{0, "paragraph", "周五截止"}}}, func(Event) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}

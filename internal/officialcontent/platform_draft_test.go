@@ -95,3 +95,11 @@ func TestPlatformDraftHTMLKeepsStableAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformLayoutStyles(t *testing.T) {
+	got := sanitizePlatformContent(`<p style="border-left: 3px solid rgb(12, 78, 31); padding: 12px; background-color: #effaf7; font-family: serif; border: url(bad); position: fixed"><u><span style="color: #ab3020">周五</span></u></p>`)
+	want := `<p style="border-left: 3px solid rgb(12, 78, 31); padding: 12px; background-color: #effaf7; font-family: serif"><u><span style="color: #ab3020">周五</span></u></p>`
+	if got != want {
+		t.Fatalf("got %s", got)
+	}
+}
