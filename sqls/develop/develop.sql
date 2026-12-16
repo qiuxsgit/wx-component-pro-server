@@ -796,3 +796,20 @@ INSERT INTO oa_prompt (id,kind,stage,name,current_version_id,content) VALUES
     (-55,'skill','','对话技能',0,'先识别用户正在讨论还是已经决定修改。对“第二个不错”继续讨论；对“按第二个改”提取具体方案交给改稿技能。无法定位对应方案时先追问。')
 ON DUPLICATE KEY UPDATE id=oa_prompt.id;
 COMMIT;
+
+-- 公众号菜单草稿按空间共享，未确认的微信写操作跨空间阻断。
+CREATE TABLE IF NOT EXISTS official_menu_workspace (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    drafts JSON NOT NULL,
+    UNIQUE KEY uk_menu_workspace (tenant_id, appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_menu_pending (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    operation JSON NOT NULL,
+    UNIQUE KEY uk_menu_pending (appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
