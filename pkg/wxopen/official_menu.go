@@ -192,14 +192,10 @@ func (c *Client) CreateMenu(ctx context.Context, token string, buttons []MenuBut
 func (c *Client) AddConditional(ctx context.Context, token string, buttons []MenuButton, rule MenuRule) (OfficialID, error) {
 	var out struct {
 		MenuID OfficialID `json:"menuid"`
-		Code   int        `json:"errcode"`
 	}
 	err := c.menuJSON(ctx, token, "menu/addconditional", Menu{Button: buttons, MatchRule: &rule}, &out)
 	if err != nil {
 		return "", err
-	}
-	if out.Code != 0 {
-		return "", &APIError{ErrCode: out.Code}
 	}
 	if strings.TrimSpace(string(out.MenuID)) == "" {
 		return "", errors.New("微信未返回新建的个性化菜单 ID")
@@ -270,9 +266,6 @@ func (c *Client) menuWrite(ctx context.Context, token, endpoint string, input an
 	}
 	if out.Code == nil {
 		return fmt.Errorf("微信 %s 响应缺少操作结果", endpoint)
-	}
-	if *out.Code != 0 {
-		return &APIError{ErrCode: *out.Code}
 	}
 	return nil
 }

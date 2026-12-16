@@ -44,6 +44,13 @@ func TestOfficialMenuEndpoints(t *testing.T) {
 			_, err := c.GetMenus(context.Background(), "secret")
 			requireMenuError(t, err)
 		}},
+		{"get failure with malformed message", "GET", "menu/get", "", `{"errcode":40003,"errmsg":{},"menu":{"button":[{"name":"入口"}]}}`, func(t *testing.T, c *Client) {
+			got, err := c.GetMenus(context.Background(), "secret")
+			var api *APIError
+			if got.Menu != nil || !errors.As(err, &api) || api.ErrCode != 40003 {
+				t.Fatalf("get result = %+v, %v", got, err)
+			}
+		}},
 		{"missing conditional ID", "GET", "menu/get", "", `{"menu":{"button":[{"name":"菜单"}]},"conditionalmenu":[{"button":[{"name":"链接"}],"matchrule":{"tag_id":"42"}}]}`, func(t *testing.T, c *Client) {
 			_, err := c.GetMenus(context.Background(), "secret")
 			requireMenuError(t, err)

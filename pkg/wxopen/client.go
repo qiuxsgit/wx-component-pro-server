@@ -161,11 +161,14 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 
 	// 微信的错误响应 HTTP 状态仍是 200，错误码在 JSON 体里，必须先探一层。
 	var probe struct {
-		ErrCode int    `json:"errcode"`
-		ErrMsg  string `json:"errmsg"`
+		ErrCode int             `json:"errcode"`
+		ErrMsg  json.RawMessage `json:"errmsg"`
 	}
 	if err := json.Unmarshal(raw, &probe); err == nil && probe.ErrCode != 0 {
-		return &APIError{ErrCode: probe.ErrCode, ErrMsg: probe.ErrMsg}
+		apiErr := &APIError{ErrCode: probe.ErrCode}
+		// errmsg 格式异常时，仍保留有效的微信错误码。
+		_ = json.Unmarshal(probe.ErrMsg, &apiErr.ErrMsg)
+		return apiErr
 	}
 
 	if out != nil {
