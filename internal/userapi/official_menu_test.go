@@ -38,6 +38,7 @@ func TestOfficialMenuScope(t *testing.T) {
 	f.router = gin.New()
 	m := &menuAccess{scopeData: &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1}}
 	p := &officialProfileProbe{}
+	p.profile.AppID = "wxtest"
 	svc := officialcontent.New(officialcontent.Deps{Profiles: p, Cache: f.cache})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: m, Ownership: m, OfficialContent: svc, OfficialMenu: officialmenu.New(nil, nil, svc), Oplog: f.logs})
 	a.Register(f.router.Group("/api/v1"))
@@ -64,6 +65,9 @@ func TestOfficialMenuScope(t *testing.T) {
 		t.Fatalf("mini program: %+v", res)
 	}
 	p.profile.AccountType = 1
+	if alias, _ := f.request(t, "GET", "/tenants/1/authorizers/WxTest/menu/live", "", sid); alias.SubCode != 40401 {
+		t.Fatalf("case alias: %+v", alias)
+	}
 	check("tags", 40301)
 	m.key = "oa.menu.manage"
 	res, _ = f.request(t, "POST", base+"save", "{}", sid)

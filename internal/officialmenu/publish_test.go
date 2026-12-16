@@ -99,6 +99,14 @@ func TestVerifyRecoveredMenu(t *testing.T) {
 	if !p.verified(l, false) || p.NewID != "2" {
 		t.Fatal("missing unique match")
 	}
+	l.ConditionalMenu[1].Unsupported = true
+	if p.verified(l, false) || !p.verified(l, true) {
+		t.Fatal("known unsupported ID needs manual verification")
+	}
+	p.NewID = ""
+	if p.verified(l, true) {
+		t.Fatal("lost response must require matching content")
+	}
 	p = Pending{Action: "publish", Before: []wxopen.OfficialID{"1"}, Draft: &Draft{Kind: KindDefault, Button: m.Button}}
 	l = Live{MenuList: wxopen.MenuList{Menu: &wxopen.Menu{Button: m.Button}}}
 	if p.verified(l, false) {
@@ -157,7 +165,7 @@ func TestResolveMissingConditional(t *testing.T) {
 	}
 	resolution.Action = "verify"
 	st, err = s.Resolve(ctx, q, resolution)
-	if err != nil || st.Pending != nil || st.Drafts[0].MenuID != "3" || st.Drafts[0].PublishedVersion != 1 || st.Drafts[1].MenuID != "" || st.Drafts[1].PublishedVersion != 0 || st.Drafts[2].MenuID != "2" || st.Drafts[2].PublishedVersion != 1 {
+	if err != nil || st.Pending != nil || st.Drafts[0].MenuID != "3" || st.Drafts[0].PublishedVersion != 1 || st.Drafts[1].MenuID != "" || st.Drafts[1].PublishedVersion != 1 || st.Drafts[2].MenuID != "2" || st.Drafts[2].PublishedVersion != 1 {
 		t.Fatal(st, err)
 	}
 	op.Revision = resolution.Revision

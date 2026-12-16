@@ -196,6 +196,7 @@ func TestMenuPublish(t *testing.T) {
 	if err != nil || st.Pending == nil || st.Pending.NewID != "456" {
 		t.Fatal(st, err)
 	}
+	list.ConditionalMenu[1].Button = []wxopen.MenuButton{{Type: "click", Name: "已变更", Key: "changed"}}
 	op.Revision = revision()
 	if _, err = s.Publish(ctx, q, op); !errors.Is(err, ErrPending) || adds != 1 {
 		t.Fatal(err, adds)
@@ -211,8 +212,43 @@ func TestMenuPublish(t *testing.T) {
 	if err != nil || st.Pending != nil || st.Drafts[0].MenuID != "456" {
 		t.Fatal(st, err)
 	}
-	st, err = s.Remove(ctx, q, Operation{Action: "clear", Revision: revision()})
-	if err != nil || len(st.Drafts) != 1 || st.Drafts[0].MenuID != "" || st.Drafts[0].PublishedVersion != 0 {
+	if _, err = s.Remove(ctx, q, Operation{Action: "clear", Revision: revision()}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.Drafts(ctx, q)
+	if err != nil || len(st.Drafts) != 1 || st.Drafts[0].MenuID != "" || st.Drafts[0].PublishedVersion != op.Version {
+		t.Fatal(st, err)
+	}
+}
+
+func TestRemoveSingleMenu(t *testing.T) {
+	const menu = `{"button":[{"name":"入口","type":"click","key":"home"}],"menuid":"123","matchrule":{"tag_id":"1"}}`
+	live := `{"menu":{"button":[{"name":"入口","type":"click","key":"home"}]},"conditionalmenu":[` + menu + `]}`
+	s, q, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cgi-bin/menu/get":
+			_, _ = w.Write([]byte(live))
+		case "/cgi-bin/menu/delconditional":
+			live = `{"menu":{"button":[{"name":"入口","type":"click","key":"home"}]}}`
+			_, _ = w.Write([]byte(`{"errcode":0}`))
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	})
+	ctx := t.Context()
+	l, err := s.Live(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{Action: "delete", Kind: KindConditional, Name: "方案", Revision: l.Revision, MenuID: "123"}
+	if _, err = s.Import(ctx, q, op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Remove(ctx, q, op); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Drafts(ctx, q)
+	if err != nil || len(st.Drafts) != 1 || st.Drafts[0].MenuID != "" || st.Drafts[0].PublishedVersion != 1 {
 		t.Fatal(st, err)
 	}
 }

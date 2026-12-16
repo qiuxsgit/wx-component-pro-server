@@ -43,8 +43,17 @@ func (a *API) registerOfficialMenu(g *gin.RouterGroup) {
 			if q.Actor == "" {
 				q.Actor = tenantActor(currentUser(c)).Name
 			}
-			if _, err := a.deps.OfficialContent.Capabilities(c.Request.Context(), q.AppID); err != nil {
+			profile, err := a.deps.OfficialContent.Profiles.GetProfile(c.Request.Context(), q.AppID)
+			if err != nil {
 				menuError(c, err)
+				return
+			}
+			if profile.AppID != q.AppID {
+				fail(c, tenant.ErrNotFound)
+				return
+			}
+			if profile.AccountType != 1 {
+				menuError(c, officialcontent.ErrAccountType)
 				return
 			}
 			q.Recheck = func(ctx context.Context) error {

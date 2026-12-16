@@ -179,9 +179,9 @@ func matches(d *Draft, m *wxopen.Menu) bool {
 
 // When the create response was lost, only a unique new matching menu
 // identifies the result. An old menu with identical content never qualifies.
-func (p *Pending) findNew(l Live) wxopen.OfficialID {
+func (p *Pending) findNew(l Live, manual bool) wxopen.OfficialID {
 	if p.NewID != "" {
-		if matches(p.Draft, l.conditional(p.NewID)) {
+		if m := l.conditional(p.NewID); m != nil && (manual || matches(p.Draft, m)) {
 			return p.NewID
 		}
 		return ""
@@ -217,7 +217,7 @@ func (p *Pending) verified(l Live, manual bool) bool {
 		p.NewID = l.Menu.MenuID
 		return true
 	}
-	next := p.findNew(l)
+	next := p.findNew(l, manual)
 	if next == "" {
 		return false
 	}
@@ -247,7 +247,7 @@ func (s *Service) Resolve(ctx context.Context, q Scope, op Operation) (State, er
 		}
 		// 人工核对允许确认默认菜单已生效，即使微信同时移除了个性化菜单。
 		verified := p.verified(l, true)
-		both := p.Action == "publish" && p.OldID != "" && l.conditional(p.OldID) != nil && p.findNew(l) != ""
+		both := p.Action == "publish" && p.OldID != "" && l.conditional(p.OldID) != nil && p.NewID != "" && l.conditional(p.NewID) != nil
 		switch op.Action {
 		case "verify":
 			if !verified {
@@ -270,7 +270,7 @@ func (s *Service) Resolve(ctx context.Context, q Scope, op Operation) (State, er
 					return State{}, ErrPending
 				}
 				l, err = s.live(ctx, token)
-				if err != nil || !p.verified(l, false) {
+				if err != nil || !p.verified(l, true) {
 					return State{}, ErrPending
 				}
 			}
@@ -293,7 +293,6 @@ func (s *Service) finish(ctx context.Context, q Scope, p Pending, confirmed *Liv
 				case p.Action == "clear" || p.Action == "delete" && d.MenuID == p.OldID,
 					p.Action == "publish" && p.Draft.Kind == KindDefault && d.Kind == KindConditional && slices.Contains(p.Before, d.MenuID) && confirmed.conditional(d.MenuID) == nil:
 					d.MenuID = ""
-					d.PublishedVersion = 0
 				case p.Action == "publish" && d.ID == p.Draft.ID:
 					d.MenuID = p.NewID
 					d.PublishedVersion = p.Draft.Version
