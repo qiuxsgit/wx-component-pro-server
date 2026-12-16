@@ -11,7 +11,7 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
-var platformTags = []string{"p", "div", "span", "br", "b", "strong", "i", "em", "u", "s", "strike", "a", "ul", "ol", "li", "blockquote",
+var platformTags = []string{miniTag, profileTag, "p", "div", "span", "br", "b", "strong", "i", "em", "u", "s", "strike", "a", "ul", "ol", "li", "blockquote",
 	"h1", "h2", "h3", "h4", "h5", "h6", "hr", "img", "code", "pre", "section", "table", "thead", "tbody", "tr", "td", "th"}
 
 var platformLength = regexp.MustCompile(`^(0|[0-9]{1,3}(\.[0-9]{1,2})?(px|%|em)?)$`)
@@ -133,6 +133,12 @@ func cleanPlatformChildren(parent *html.Node) {
 }
 
 func cleanPlatformAttributes(node *html.Node) {
+	if isCard(node) {
+		node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool {
+			return attr.Namespace != "" || !cardAttribute(node, attr)
+		})
+		return
+	}
 	assetID := platformAssetID(node)
 	image := platformAttribute(node, "src")
 	if lazy := platformAttribute(node, "data-src"); !wechatContentImage(image) && wechatContentImage(lazy) {
@@ -181,7 +187,7 @@ func cleanPlatformAttributes(node *html.Node) {
 }
 
 func walkPlatformImages(node *html.Node, visit func(*html.Node) error) error {
-	if node.Type == html.ElementNode && node.Data == "img" {
+	if node.Type == html.ElementNode && (node.Data == "img" || node.Data == miniTag) {
 		if err := visit(node); err != nil {
 			return err
 		}

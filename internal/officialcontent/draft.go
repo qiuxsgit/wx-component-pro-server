@@ -16,6 +16,7 @@ import (
 )
 
 type Draft struct {
+	CardWarning     string                   `json:"card_warning,omitempty"`
 	MediaID         string                   `json:"media_id"`
 	Revision        string                   `json:"revision,omitempty"`
 	Articles        []wxopen.OfficialArticle `json:"articles"`
@@ -189,6 +190,11 @@ func (s *Service) CreateDraft(ctx context.Context, scope Scope, input DraftInput
 			base = original.Articles[i]
 		}
 		articles[i] = mergeArticle(base, edit)
+		if _, edited := edit["content"]; edited {
+			if err := prepareWechatCards(articles[i]); err != nil {
+				return Draft{}, err
+			}
+		}
 		if err := validateArticle(articles[i]); err != nil {
 			return Draft{}, err
 		}
@@ -202,14 +208,15 @@ func (s *Service) CreateDraft(ctx context.Context, scope Scope, input DraftInput
 	if err != nil {
 		return Draft{}, err
 	}
-	return s.readSavedDraft(ctx, scope, out.MediaID), nil
+	return s.readSavedDraft(ctx, scope, out.MediaID, articles, 0), nil
 }
 
-func (s *Service) readSavedDraft(ctx context.Context, scope Scope, id string) Draft {
+func (s *Service) readSavedDraft(ctx context.Context, scope Scope, id string, sent []wxopen.OfficialArticle, offset int) Draft {
 	draft, err := s.GetDraft(ctx, scope.AppID, id)
 	if err != nil {
-		return Draft{MediaID: id}
+		draft = Draft{MediaID: id}
 	}
+	draft.CardWarning = cardWarning(sent, draft.Articles, offset)
 	return draft
 }
 
@@ -235,6 +242,11 @@ func (s *Service) UpdateDraft(ctx context.Context, scope Scope, input DraftUpdat
 		return Draft{}, ErrRevision
 	}
 	article := mergeArticle(draft.Articles[input.Index], input.Article)
+	if _, edited := input.Article["content"]; edited {
+		if err := prepareWechatCards(article); err != nil {
+			return Draft{}, err
+		}
+	}
 	if err := validateArticle(article); err != nil {
 		return Draft{}, err
 	}
@@ -247,7 +259,7 @@ func (s *Service) UpdateDraft(ctx context.Context, scope Scope, input DraftUpdat
 	if err != nil {
 		return Draft{}, err
 	}
-	return s.readSavedDraft(ctx, scope, input.MediaID), nil
+	return s.readSavedDraft(ctx, scope, input.MediaID, []wxopen.OfficialArticle{article}, input.Index), nil
 }
 
 func (s *Service) DeleteDraft(ctx context.Context, scope Scope, id, version string) error {

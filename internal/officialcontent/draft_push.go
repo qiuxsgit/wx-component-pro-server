@@ -79,9 +79,9 @@ func canonicalWechatBody(body string) string {
 					}
 					parent.RemoveChild(child)
 				}
-			case "img":
+			case "img", miniTag:
 				for i := range child.Attr {
-					if child.Attr[i].Key == "src" && wechatContentImage(child.Attr[i].Val) {
+					if (child.Attr[i].Key == "src" || child.Attr[i].Key == miniCover) && wechatContentImage(child.Attr[i].Val) {
 						address, _ := url.Parse(child.Attr[i].Val)
 						query := address.Query()
 						for _, key := range []string{"wxfrom", "from", "wx_lazy", "tp"} {
@@ -238,11 +238,16 @@ func (s *Service) preparePushArticle(ctx context.Context, scope Scope, draftID i
 			return err
 		}
 		node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool { return attr.Key == "data-draft-asset" })
-		node.Attr = append(node.Attr, html.Attribute{Key: "src", Val: mapping})
+		key := "src"
+		if node.Data == miniTag {
+			key = miniCover
+		}
+		node.Attr = append(node.Attr, html.Attribute{Key: key, Val: mapping})
 		return nil
 	}); err != nil {
 		return nil, err
 	}
+	renderWechatCards(root)
 	renderWechatPresets(root)
 	local.Content = renderPlatformHTML(root)
 	if local.CoverAssetID != "" {
@@ -422,6 +427,9 @@ func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft Platf
 	}
 	readback := wechatDraftFingerprints(remote.Articles)
 	if !slices.Equal(readback, wechatDraftFingerprints(attempt.Articles)) {
+		if warning := cardWarning(attempt.Articles, remote.Articles, 0); warning != "" {
+			return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", warning, "")
+		}
 		return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", "微信回读的草稿与本次推送内容不一致", "")
 	}
 	attempt.Baseline = readback

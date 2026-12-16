@@ -167,6 +167,9 @@ func (s *Service) preparePlatformArticles(ctx context.Context, scope Scope, arti
 			len(article.Digest) > 8192 || len(article.ContentSourceURL) > 4096 || len(article.ImageHint) > 2400 {
 			return nil, InputError("图文内容超出平台草稿长度限制")
 		}
+		if err := validateCards(article.Content, true); err != nil {
+			return nil, err
+		}
 		article.Content = sanitizePlatformContent(article.Content)
 		ids := platformContentAssetIDs(article.Content)
 		if article.CoverAssetID != "" {
