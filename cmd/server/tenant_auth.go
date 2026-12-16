@@ -16,6 +16,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -34,6 +35,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	return userapi.New(userapi.Deps{
 		TemplatePolicies: templatePolicies,
 		OfficialContent:  registry.OfficialContent(),
+		OfficialMenu:     officialmenu.New(db, ids, registry.OfficialContent()),
 		Ownership:        profiles,
 		Claims:           profiles,
 		AuthFlow:         registry,
