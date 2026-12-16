@@ -73,6 +73,27 @@ func validCardImage(n *html.Node, key string, local bool) bool {
 	return wechatContentImage(platformAttribute(n, key)) || n.Data == "img" && wechatContentImage(platformAttribute(n, "data-src"))
 }
 
+func compactCard(n *html.Node) bool {
+	if n.Data != "a" || platformAttribute(n, miniApp) == "" || n.FirstChild == nil {
+		return false
+	}
+	icon, name, intro := n.FirstChild, n.FirstChild.NextSibling, n.LastChild
+	plain := func(node *html.Node, tag string) bool {
+		return node != nil && node.Type == html.ElementNode && node.Data == tag &&
+			node.FirstChild != nil && node.FirstChild == node.LastChild && node.FirstChild.Type == html.TextNode &&
+			strings.TrimSpace(node.FirstChild.Data) != ""
+	}
+	if !plain(name, "strong") || name.NextSibling != intro || !plain(intro, "span") {
+		return false
+	}
+	if icon.Type == html.ElementNode && icon.Data == "img" {
+		src := platformAttribute(icon, "src")
+		return src != "" && validAvatar(src) && platformAttribute(icon, "data-draft-asset") == ""
+	}
+	initial, _ := utf8.DecodeRuneInString(name.FirstChild.Data)
+	return plain(icon, "span") && icon.FirstChild.Data == string(initial)
+}
+
 func validateCards(body string, local bool) error {
 	for n := range parsePlatformHTML(body).Descendants() {
 		if !isCard(n) {
@@ -99,6 +120,9 @@ func validateCards(body string, local bool) error {
 		if href := platformAttribute(n, "href"); href != "" && !publicContentURL(href) {
 			return InputError("请检查小程序链接的备用地址")
 		}
+		if compactCard(n) {
+			continue
+		}
 		child := n.FirstChild
 		if child != nil && child.NextSibling == nil {
 			if child.Type == html.TextNode && strings.TrimSpace(child.Data) != "" {
@@ -108,15 +132,29 @@ func validateCards(body string, local bool) error {
 				continue
 			}
 		}
-		return InputError("小程序链接需要一段文字或一张正文图片")
+		return InputError("请检查小程序链接的文字、图片或小卡片内容")
 	}
 	return nil
 }
 
-// Keep editor labels in platform drafts only. WeChat resolves the mini program by AppID.
+// A compact card is a single mini program link. Only the outgoing copy needs inline styles.
+func styleCompactCard(n *html.Node) {
+	icon, name, intro := n.FirstChild, n.FirstChild.NextSibling, n.LastChild
+	n.Attr = slices.DeleteFunc(n.Attr, func(a html.Attribute) bool {
+		return a.Key != miniApp && a.Key != miniPath && a.Key != "href"
+	})
+	n.Attr = append(n.Attr, html.Attribute{Key: "style", Val: "display: block; overflow: hidden; box-sizing: border-box; max-width: 340px; margin: 14px auto; padding: 12px 14px; border: 1px solid #e7e7e7; border-radius: 7px; text-decoration: none; text-align: left; overflow-wrap: anywhere"})
+	icon.Attr = slices.DeleteFunc(icon.Attr, func(a html.Attribute) bool { return a.Key != "src" })
+	icon.Attr = append(icon.Attr, html.Attribute{Key: "style", Val: "float: left; width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: #33618b; color: white; text-align: center; font-size: 20px; line-height: 44px"})
+	name.Attr = []html.Attribute{{Key: "style", Val: "display: block; margin-left: 54px; color: #222; font-size: 15px; line-height: 1.45; font-weight: 600"}}
+	intro.Attr = []html.Attribute{{Key: "style", Val: "display: block; margin-left: 54px; margin-top: 4px; color: #777; font-size: 13px; line-height: 1.5"}}
+}
+
 func renderWechatCards(root *html.Node) {
 	for n := range root.Descendants() {
-		if isCard(n) {
+		if compactCard(n) {
+			styleCompactCard(n)
+		} else if isCard(n) {
 			n.Attr = slices.DeleteFunc(n.Attr, func(a html.Attribute) bool { return a.Key == "data-oa-name" || a.Key == "data-oa-avatar" })
 		}
 	}
@@ -127,7 +165,7 @@ func prepareWechatCards(article wxopen.OfficialArticle) error {
 	if err := validateCards(body, false); err != nil {
 		return err
 	}
-	if strings.Contains(body, "data-oa-name") || strings.Contains(body, "data-oa-avatar") {
+	if strings.Contains(body, miniApp) {
 		root := parsePlatformHTML(body)
 		renderWechatCards(root)
 		article["content"], _ = json.Marshal(renderPlatformHTML(root))
@@ -164,6 +202,8 @@ func changedCard(sent, got string) string {
 			return "小程序卡片"
 		case strings.HasPrefix(card, "<mp-common-profile"):
 			return "公众号名片"
+		case strings.Contains(card, "<strong"):
+			return "小程序小卡片"
 		case strings.Contains(card, "<img"):
 			return "小程序图片"
 		default:

@@ -88,3 +88,46 @@ func TestCardWechatWriteAndWarning(t *testing.T) {
 		t.Fatal("lost avatar")
 	}
 }
+
+func TestCompactCard(t *testing.T) {
+	const avatar = `<img src="https://wx.qlogo.cn/mmopen/avatar">`
+	const compact = `<a` + mpTarget + ` href="">` + avatar + `<strong>下单前</strong><span>先记一笔，再想想。</span></a>`
+	for _, body := range []string{compact, strings.Replace(compact, avatar, "<span>下</span>", 1)} {
+		if err := validateCards(body, true); err != nil {
+			t.Fatal(err)
+		}
+		clean := sanitizePlatformContent(body)
+		if canonicalWechatBody(clean) != canonicalWechatBody(body) {
+			t.Fatal(clean)
+		}
+		article := platformWechatArticle(PlatformArticle{Content: clean})
+		if err := prepareWechatCards(article); err != nil {
+			t.Fatal(err)
+		}
+		sent := articleText(article, "content")
+		if !strings.Contains(sent, "border-radius: 50%") || !strings.Contains(sent, mpTarget) || validateCards(sent, false) != nil {
+			t.Fatal(sent)
+		}
+		if canonicalWechatBody(sent) != canonicalWechatBody(sanitizePlatformContent(sent)) {
+			t.Fatal("cannot import the styled WeChat card into a platform draft")
+		}
+		if kind := changedCard(sent, strings.Replace(sent, "先记一笔", "换了", 1)); kind != "小程序小卡片" {
+			t.Fatal(kind)
+		}
+		root := parsePlatformHTML(clean)
+		renderWechatCards(root)
+		if renderPlatformHTML(root) != sent {
+			t.Fatal("platform push and direct save differ")
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(compact, "wx.qlogo.cn", "example.org", 1),
+		strings.Replace(compact, "先记一笔，再想想。", " ", 1),
+		strings.Replace(compact, "下单前", "<b>名称</b>", 1),
+		strings.Replace(compact, "<img", `<img data-draft-asset="123"`, 1),
+	} {
+		if validateCards(bad, true) == nil {
+			t.Fatal(bad)
+		}
+	}
+}

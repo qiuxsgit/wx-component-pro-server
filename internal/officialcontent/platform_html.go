@@ -134,9 +134,14 @@ func cleanPlatformChildren(parent *html.Node) {
 
 func cleanPlatformAttributes(node *html.Node) {
 	if isCard(node) {
+		styledCompact := platformAttribute(node, "style") != "" && compactCard(node)
 		node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool {
 			return attr.Namespace != "" || !cardAttribute(node, attr)
 		})
+		// Import our own WeChat markup without allowing arbitrary CSS.
+		if styledCompact {
+			styleCompactCard(node)
+		}
 		return
 	}
 	assetID := platformAssetID(node)
@@ -176,7 +181,7 @@ func cleanPlatformAttributes(node *html.Node) {
 		switch {
 		case assetID > 0:
 			kept = append(kept, html.Attribute{Key: "data-draft-asset", Val: strconv.FormatInt(assetID, 10)})
-		case wechatContentImage(image):
+		case wechatContentImage(image) || compactCard(node.Parent):
 			kept = append(kept, html.Attribute{Key: "src", Val: image})
 		default:
 			node.Parent.RemoveChild(node)
