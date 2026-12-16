@@ -243,6 +243,7 @@ func (s *Service) preparePushArticle(ctx context.Context, scope Scope, draftID i
 	}); err != nil {
 		return nil, err
 	}
+	renderWechatPresets(root)
 	local.Content = renderPlatformHTML(root)
 	if local.CoverAssetID != "" {
 		id, _ := strconv.ParseInt(local.CoverAssetID, 10, 64)

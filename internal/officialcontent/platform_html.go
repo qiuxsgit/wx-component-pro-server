@@ -17,7 +17,8 @@ var platformTags = []string{"p", "div", "span", "br", "b", "strong", "i", "em", 
 var platformLength = regexp.MustCompile(`^(0|[0-9]{1,3}(\.[0-9]{1,2})?(px|%|em)?)$`)
 var platformColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,20}|rgba?\([0-9., %]+\))$`)
 
-var platformBorder = regexp.MustCompile(`^[1-3]px solid (#[0-9a-fA-F]{6}|rgb\([0-9, ]+\))$`)
+var platformAccent = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+var platformBorder = regexp.MustCompile(`^[1-4]px solid (#[0-9a-fA-F]{6}|rgb\([0-9, ]+\))$`)
 
 func publicContentURL(raw string) bool {
 	uri, err := url.Parse(raw)
@@ -34,6 +35,7 @@ func wechatContentImage(raw string) bool {
 
 func platformStyle(style string) string {
 	var kept []string
+	var top string
 	for _, item := range strings.Split(style, ";") {
 		key, value, _ := strings.Cut(item, ":")
 		key, value = strings.TrimSpace(strings.ToLower(key)), strings.TrimSpace(value)
@@ -43,10 +45,15 @@ func platformStyle(style string) string {
 			valid = slices.Contains([]string{"left", "center", "right", "justify"}, value)
 		case "font-family":
 			valid = slices.Contains([]string{"serif", "sans-serif", "monospace", "KaiTi"}, value)
+		case "border-block-start":
+			// The top accent must follow the border shorthand, regardless of browser serialization order.
+			if platformBorder.MatchString(value) {
+				top = key + ": " + value
+			}
 		case "border", "border-left", "border-bottom":
 			valid = platformBorder.MatchString(value)
 		case "padding":
-			valid = value == "12px"
+			valid = slices.Contains([]string{"12px", "13px 15px", "12px 12px 11px 38px", "12px 14px"}, value)
 		case "color", "background-color":
 			valid = platformColor.MatchString(value)
 		case "line-height", "font-size", "margin-top", "margin-bottom", "width", "max-width", "height", "letter-spacing":
@@ -55,6 +62,9 @@ func platformStyle(style string) string {
 		if valid {
 			kept = append(kept, key+": "+value)
 		}
+	}
+	if top != "" {
+		kept = append(kept, top)
 	}
 	return strings.Join(kept, "; ")
 }
@@ -138,6 +148,14 @@ func cleanPlatformAttributes(node *html.Node) {
 			if style := platformStyle(attr.Val); style != "" {
 				kept = append(kept, html.Attribute{Key: "style", Val: style})
 			}
+		case "data-oa-preset":
+			if node.Data == "p" && slices.Contains([]string{"lead", "blockquote", "callout"}, attr.Val) {
+				kept = append(kept, attr)
+			}
+		case "data-oa-accent":
+			if node.Data == "p" && platformAccent.MatchString(attr.Val) {
+				kept = append(kept, attr)
+			}
 		case "href":
 			if node.Data == "a" && publicContentURL(attr.Val) {
 				kept = append(kept, attr)
@@ -188,4 +206,38 @@ func platformContentAssetIDs(body string) []int64 {
 		return nil
 	})
 	return ids
+}
+
+// WeChat does not receive the editor stylesheet. Materialize decorations only on the outgoing copy.
+func renderWechatPresets(root *html.Node) {
+	for node := range root.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "p" && !strings.HasPrefix(node.Data, "h") {
+			continue
+		}
+		preset := platformAttribute(node, "data-oa-preset")
+		accent := platformAttribute(node, "data-oa-accent")
+		style := platformAttribute(node, "style")
+		if preset == "" && accent == "" && !strings.Contains(style, "border-block-start:") {
+			continue
+		}
+		node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool {
+			return attr.Key == "data-oa-preset" || attr.Key == "data-oa-accent" || attr.Key == "style"
+		})
+		style = strings.ReplaceAll(style, "border-block-start:", "border-top:")
+		switch preset {
+		case "lead":
+			style += "; font-weight: 600"
+		case "blockquote":
+			if !platformAccent.MatchString(accent) {
+				accent = "#247568"
+			}
+			mark := &html.Node{Type: html.ElementNode, Data: "span", DataAtom: atom.Span,
+				Attr: []html.Attribute{{Key: "style", Val: "float: left; margin-left: -32px; font-family: Georgia, serif; font-size: 41px; line-height: 1; color: " + accent}}}
+			mark.AppendChild(&html.Node{Type: html.TextNode, Data: "“"})
+			node.InsertBefore(mark, node.FirstChild)
+		}
+		if style != "" {
+			node.Attr = append(node.Attr, html.Attribute{Key: "style", Val: style})
+		}
+	}
 }

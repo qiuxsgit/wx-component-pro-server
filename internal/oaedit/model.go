@@ -81,6 +81,7 @@ type Change struct {
 	TextStyle
 	Align       string      `json:"align,omitempty"`
 	Border      string      `json:"border,omitempty"`
+	Accent      string      `json:"accent,omitempty"`
 	BorderColor string      `json:"border_color,omitempty"`
 	Highlights  []Highlight `json:"highlights,omitempty"`
 }

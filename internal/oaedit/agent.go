@@ -238,16 +238,17 @@ func validTextStyle(style TextStyle, platform bool) bool {
 func validChange(change Change, text string, platform bool) bool {
 	if !validTextStyle(change.TextStyle, platform) ||
 		!slices.Contains([]string{"", "left", "center", "right", "justify"}, change.Align) ||
-		!slices.Contains([]string{"", "left", "box", "bottom"}, change.Border) ||
+		!slices.Contains([]string{"", "left", "box", "bottom", "top"}, change.Border) ||
 		change.BorderColor != "" && (change.Border == "" || !layoutColor.MatchString(change.BorderColor)) ||
-		!platform && (change.Style == "lead" || change.Border != "") {
+		change.Accent != "" && (!layoutColor.MatchString(change.Accent) || !slices.Contains([]string{"lead", "callout", "blockquote"}, change.Style)) ||
+		!platform && (change.Style == "lead" || change.Style == "callout" || change.Accent != "" || change.Border != "") {
 		return false
 	}
 	if change.Style == "heading" {
 		if change.Level < 1 || change.Level > 6 {
 			return false
 		}
-	} else if change.Level != 0 || !slices.Contains([]string{"", "paragraph", "lead", "bullet_list", "ordered_list", "blockquote"}, change.Style) {
+	} else if change.Level != 0 || !slices.Contains([]string{"", "paragraph", "lead", "callout", "bullet_list", "ordered_list", "blockquote"}, change.Style) {
 		return false
 	}
 	// Match the original words in reading order. Never rely on model-counted offsets.

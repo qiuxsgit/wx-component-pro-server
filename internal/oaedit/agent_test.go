@@ -150,3 +150,14 @@ func TestLegacyLayoutOnlyAdvertisesSupportedStyles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPlatformPresetFormat(t *testing.T) {
+	for _, change := range []Change{{Style: "callout"}, {Border: "top"}, {Style: "lead", Accent: "#247568"}} {
+		if !validChange(change, "提示", true) || validChange(change, "提示", false) {
+			t.Fatalf("wrong platform scope: %+v", change)
+		}
+	}
+	if validChange(Change{Style: "lead", Accent: "red"}, "提示", true) || !strings.Contains(formatOutputContract, "callout") {
+		t.Fatal("invalid preset contract")
+	}
+}

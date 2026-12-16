@@ -103,3 +103,25 @@ func TestPlatformLayoutStyles(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+func TestPlatformParagraphPreset(t *testing.T) {
+	raw := `<p data-oa-preset="lead" data-oa-accent="#247568" style="border-left:4px solid #247568;padding:13px 15px">开头</p><p data-oa-preset="blockquote" data-oa-accent="#123abc" style="padding:12px 12px 11px 38px"><a href="https://example.org">引用</a></p><p data-oa-preset="callout" style="border-block-start:3px solid #247568;border:1px solid #112233;padding:12px 14px">提示</p>`
+	body := sanitizePlatformContent(raw)
+	for _, want := range []string{"data-oa-preset=\"lead\"", "4px solid #247568", "13px 15px", "12px 12px 11px 38px", "border-block-start: 3px", "12px 14px"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("lost %s in %s", want, body)
+		}
+	}
+	if got := sanitizePlatformContent(`<p data-oa-preset="x" data-oa-accent="url(bad)" style="padding:50px;border-block-start:5px solid red">内容</p>`); got != "<p>内容</p>" {
+		t.Fatal(got)
+	}
+	root := parsePlatformHTML(body)
+	renderWechatPresets(root)
+	out := renderPlatformHTML(root)
+	if strings.Index(out, "border-top:") < strings.Index(out, "border: 1px solid") {
+		t.Fatal("top accent must override shorthand border", out)
+	}
+	if strings.Contains(out, "data-oa-") || !strings.Contains(out, "font-weight: 600") || !strings.Contains(out, "border-top: 3px") || !strings.Contains(out, "“</span><a") || !strings.Contains(out, "#123abc") {
+		t.Fatal(out)
+	}
+}
