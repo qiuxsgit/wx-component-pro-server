@@ -42,7 +42,15 @@ type ChatTurn struct {
 	Reply string `json:"reply"`
 }
 
+type ChatSettings struct {
+	Digest           string `json:"digest"`
+	ContentSourceURL string `json:"content_source_url"`
+	Comments         string `json:"comments"`
+	HasCover         bool   `json:"has_cover"`
+}
+
 type Request struct {
+	Settings        *ChatSettings           `json:"settings,omitempty"`
 	Cursor          *int                    `json:"cursor,omitempty"`
 	Skills          []string                `json:"skills,omitempty"`
 	History         []ChatTurn              `json:"history,omitempty"`
@@ -101,21 +109,24 @@ type ImageRequest struct {
 }
 
 type Event struct {
-	ImagePositions []int           `json:"image_positions,omitempty"`
-	Type           string          `json:"type"`
-	Skill          string          `json:"skill,omitempty"`
-	Instruction    string          `json:"instruction,omitempty"`
-	Stage          string          `json:"stage,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	Changes        *[]Change       `json:"changes,omitempty"`
-	Issues         *[]Issue        `json:"issues,omitempty"`
-	Code           string          `json:"code,omitempty"`
-	Message        string          `json:"message,omitempty"`
-	Title          *string         `json:"title,omitempty"`
-	Digest         *string         `json:"digest,omitempty"`
-	ImageHint      *string         `json:"image_hint,omitempty"`
-	ImageRequest   *ImageRequest   `json:"image_request,omitempty"`
-	Credit         *CreditProgress `json:"credit,omitempty"`
+	ImagePositions   []int           `json:"image_positions,omitempty"`
+	Type             string          `json:"type"`
+	Skill            string          `json:"skill,omitempty"`
+	Instruction      string          `json:"instruction,omitempty"`
+	Stage            string          `json:"stage,omitempty"`
+	Text             string          `json:"text,omitempty"`
+	Changes          *[]Change       `json:"changes,omitempty"`
+	Issues           *[]Issue        `json:"issues,omitempty"`
+	Code             string          `json:"code,omitempty"`
+	Message          string          `json:"message,omitempty"`
+	Title            *string         `json:"title,omitempty"`
+	Digest           *string         `json:"digest,omitempty"`
+	ContentSourceURL *string         `json:"content_source_url,omitempty"`
+	Comments         string          `json:"comments,omitempty"`
+	CoverPrompt      string          `json:"cover_prompt,omitempty"`
+	ImageHint        *string         `json:"image_hint,omitempty"`
+	ImageRequest     *ImageRequest   `json:"image_request,omitempty"`
+	Credit           *CreditProgress `json:"credit,omitempty"`
 }
 
 type CreditProgress struct {
@@ -192,8 +203,8 @@ func (e *StageError) Error() string {
 }
 
 func Validate(req Request) error {
-	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil) {
-		return errors.New("仅对话操作支持技能列表、对话记录和光标位置")
+	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil) {
+		return errors.New("仅对话操作支持技能列表、对话记录、文章设置和光标位置")
 	}
 	if err := validateGuided(req); err != nil {
 		return err
@@ -223,6 +234,9 @@ func Validate(req Request) error {
 	n := 0
 	for _, value := range []string{req.Title, req.Direction, req.Instruction, req.Selection, req.ContextHeading} {
 		n += utf8.RuneCountInString(value)
+	}
+	if req.Settings != nil {
+		n += utf8.RuneCountInString(req.Settings.Digest) + utf8.RuneCountInString(req.Settings.ContentSourceURL)
 	}
 	for _, turn := range req.History {
 		n += utf8.RuneCountInString(turn.User) + utf8.RuneCountInString(turn.Reply)

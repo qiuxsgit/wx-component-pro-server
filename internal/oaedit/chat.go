@@ -4,13 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
+
+func validComments(value string) bool {
+	return value == "off" || value == "all" || value == "fans"
+}
 
 func validateChat(req Request) error {
 	if strings.TrimSpace(req.Instruction) == "" {
 		return errors.New("请输入对话内容")
+	}
+	if req.Settings != nil && !validComments(req.Settings.Comments) {
+		return errors.New("留言权限无效")
 	}
 	if req.Cursor != nil && !slices.ContainsFunc(req.Blocks, func(b Block) bool { return b.ID == *req.Cursor }) {
 		return errors.New("光标所在段落无效")
@@ -33,12 +43,22 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	if err := a.stage(ctx, "chat", req, emit, func(s string) error { text.WriteString(s); return nil }); err != nil {
 		return err
 	}
-	var result map[string]string
+	var raw map[string]any
 	invalid := &StageError{"chat", "invalid_output"}
-	if err := json.Unmarshal([]byte(text.String()), &result); err != nil {
+	if err := json.Unmarshal([]byte(text.String()), &raw); err != nil {
 		return invalid
 	}
+	result := make(map[string]string, len(raw))
+	for key, value := range raw {
+		s, ok := value.(string)
+		if !ok {
+			return invalid
+		}
+		result[key] = s
+	}
 	switch result["type"] {
+	case "settings":
+		return chatSettings(req, result, emit)
 	case "reply", "clarify":
 		if len(result) != 2 || strings.TrimSpace(result["text"]) == "" {
 			return invalid
@@ -52,4 +72,61 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	default:
 		return invalid
 	}
+}
+
+func chatSettings(req Request, result map[string]string, emit func(Event) error) error {
+	invalid := &StageError{"chat", "invalid_output"}
+	if req.Settings == nil || len(result) < 2 {
+		return invalid
+	}
+	event := Event{Type: "settings"}
+	for key, value := range result {
+		switch key {
+		case "type":
+		case "digest":
+			if utf8.RuneCountInString(value) > 128 || value != strings.TrimSpace(value) {
+				return invalid
+			}
+			event.Digest = &value
+		case "content_source_url":
+			if value != "" && !providedSourceURL(req, value) {
+				return invalid
+			}
+			event.ContentSourceURL = &value
+		case "comments":
+			if !validComments(value) {
+				return invalid
+			}
+			event.Comments = value
+		case "cover_prompt":
+			if !req.Platform || !slices.Contains(req.Skills, "image") || strings.TrimSpace(value) == "" || len(value) > 2400 {
+				return invalid
+			}
+			event.CoverPrompt = value
+		default:
+			return invalid
+		}
+	}
+	return emit(event)
+}
+
+// 匹配完整链接，避免模型漏掉路径或查询参数。
+var chatURL = regexp.MustCompile(`(?i)https?://[^\s<>"“”「」【】（），。；！？、]+`)
+
+func providedSourceURL(req Request, value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || len(value) > 1024 || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	contains := func(text string) bool {
+		for _, link := range chatURL.FindAllString(text, -1) {
+			if link == value || strings.TrimRight(link, ".,;!)]'") == value {
+				return true
+			}
+		}
+		return false
+	}
+	return contains(req.Instruction) || slices.ContainsFunc(req.History, func(turn ChatTurn) bool {
+		return contains(turn.User)
+	})
 }

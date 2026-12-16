@@ -115,3 +115,85 @@ func TestRejectChatFieldsOnOtherOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestChatSettings(t *testing.T) {
+	var req Request
+	if err := json.Unmarshal([]byte(`{"operation":"chat","platform":true,"instruction":"重写摘要，生成封面，原文用 https://example.org/post?a=1&b=2，仅粉丝留言","settings":{"digest":"原摘要","comments":"all"},"skills":["image"]}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{
+		`{"type":"settings","digest":"三分钟学会记账","content_source_url":"https://example.org/post?a=1&b=2","comments":"fans","cover_prompt":"桌上的手账"}`,
+		`{"type":"settings","digest":"","content_source_url":"","comments":"off"}`,
+		`{"type":"settings","comments":"all"}`,
+	} {
+		model := modelFunc(func(_ context.Context, system, user string, emit func(string) error) error {
+			if !strings.Contains(system, "cover_prompt") || !strings.Contains(user, "原摘要") {
+				t.Error("missing settings context or output contract")
+			}
+			return emit(out)
+		})
+		var got string
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			b, err := json.Marshal(e)
+			got = string(b)
+			return err
+		})
+		if err != nil || got != strings.ReplaceAll(out, "&", `\u0026`) {
+			t.Errorf("want %s, got %s (%v)", out, got, err)
+		}
+	}
+}
+
+func TestChatRejectsInvalidSettings(t *testing.T) {
+	for _, fields := range []string{
+		`"comments":"friends"`, `"digest":null`, `"digest":"` + strings.Repeat("文", 129) + `"`,
+		`"content_source_url":"javascript:alert(1)"`, `"content_source_url":"https://invented.example"`,
+		`"cover_prompt":" "`, `"content":"替换"`, `"comments":"fans","publish":"true"`,
+	} {
+		var req Request
+		if err := json.Unmarshal([]byte(`{"operation":"chat","platform":true,"instruction":"设置 javascript:alert(1)","settings":{"comments":"off"},"skills":["image"]}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+			return emit(`{"type":"settings",` + fields + `}`)
+		})
+		if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil {
+			t.Errorf("accepted %s", fields)
+		}
+	}
+}
+
+func TestProvidedSourceURL(t *testing.T) {
+	req := Request{
+		Instruction: "原文用https://example.org/notes?a=1&b=2，开放留言",
+		History:     []ChatTurn{{User: "参考 https://example.org/guide", Reply: "https://example.org/invented"}},
+	}
+	for value, want := range map[string]bool{
+		"https://example.org/notes?a=1&b=2": true,
+		"https://example.org/guide":         true,
+		"https://example.org/invented":      false,
+		"https://example.org/notes?a=1":     false,
+		"https://example.org":               false,
+	} {
+		if providedSourceURL(req, value) != want {
+			t.Errorf("unexpected URL match for %s", value)
+		}
+	}
+}
+
+func TestChatSettingsRequireSupport(t *testing.T) {
+	settings := &ChatSettings{Comments: "off"}
+	for _, req := range []Request{
+		{Platform: true, Skills: []string{"image"}},
+		{Settings: settings, Skills: []string{"image"}},
+		{Settings: settings, Platform: true},
+	} {
+		req.Operation, req.Instruction = "chat", "生成封面"
+		model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+			return emit(`{"type":"settings","cover_prompt":"手绘账本"}`)
+		})
+		if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil {
+			t.Error("unsupported cover accepted")
+		}
+	}
+}
