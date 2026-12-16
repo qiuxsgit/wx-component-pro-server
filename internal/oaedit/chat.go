@@ -48,6 +48,13 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	if err := json.Unmarshal([]byte(text.String()), &raw); err != nil {
 		return invalid
 	}
+	if raw["type"] == "delete_text" {
+		var edit ChatDeleteText
+		if len(raw) != 3 || json.Unmarshal([]byte(text.String()), &edit) != nil || !edit.valid(req) {
+			return invalid
+		}
+		return emit(Event{Type: "delete_text", ChatDeleteText: &edit})
+	}
 	if raw["type"] == "image_edit" {
 		var edit ChatImageEdit
 		if json.Unmarshal([]byte(text.String()), &edit) != nil || !edit.valid(req, len(raw)) {
@@ -79,6 +86,23 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	default:
 		return invalid
 	}
+}
+
+func (edit ChatDeleteText) valid(req Request) bool {
+	if !req.CanDeleteText || edit.Block == nil || strings.TrimSpace(edit.Quote) == "" {
+		return false
+	}
+	for _, b := range req.Blocks {
+		if b.ID != *edit.Block || b.Kind == "image" || b.Kind == "other" {
+			continue
+		}
+		if req.Cursor != nil && *req.Cursor == b.ID && edit.Quote == req.Selection {
+			return true
+		}
+		first := strings.Index(b.Text, edit.Quote)
+		return first >= 0 && first == strings.LastIndex(b.Text, edit.Quote)
+	}
+	return false
 }
 
 func (edit ChatImageEdit) valid(req Request, fields int) bool {

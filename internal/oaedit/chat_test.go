@@ -105,6 +105,7 @@ func TestRejectChatFieldsOnOtherOperations(t *testing.T) {
 	cursor := 0
 	for field, req := range map[string]Request{
 		"attachment": {CanReplaceImage: true},
+		"delete":     {CanDeleteText: true},
 		"skills":     {Skills: []string{strings.Repeat("字", maxInput+1)}},
 		"history":    {History: []ChatTurn{{User: "问题", Reply: "建议"}}},
 		"cursor":     {Cursor: &cursor},
@@ -276,5 +277,51 @@ func TestChatReplaceImageRequiresAttachment(t *testing.T) {
 		if enabled && (err != nil || got != out) || !enabled && (err == nil || got != "") {
 			t.Errorf("attachment=%v, got %s (%v)", enabled, got, err)
 		}
+	}
+}
+
+func TestChatDeleteText(t *testing.T) {
+	const out = `{"type":"delete_text","block":0,"quote":"——以下为后台操作提示，发布前请删除——"}`
+	var req Request
+	if err := json.Unmarshal([]byte(`{"operation":"chat","can_delete_text":true,"instruction":"去掉这段内容 你直接做掉就行了","blocks":[{"id":0,"kind":"paragraph","text":"——以下为后台操作提示，发布前请删除——"},{"id":1,"kind":"image","text":"截图"},{"id":2,"kind":"paragraph","text":"重复重复"}]}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		result string
+		valid  bool
+	}{
+		{out, true},
+		{`{"type":"delete_text","block":0,"quote":"后台操作提示"}`, true},
+		{`{"type":"delete_text","block":1,"quote":"截图"}`, false},
+		{`{"type":"delete_text","block":2,"quote":"重复"}`, false},
+		{`{"type":"delete_text","block":0,"quote":"不存在"}`, false},
+		{`{"type":"delete_text","block":0,"quote":" "}`, false},
+		{`{"type":"delete_text","block":9,"quote":"后台操作提示"}`, false},
+		{`{"type":"delete_text","quote":"后台操作提示"}`, false},
+		{`{"type":"delete_text","block":0,"quote":"后台操作提示","all":true}`, false},
+	} {
+		model := modelFunc(func(_ context.Context, system, _ string, emit func(string) error) error {
+			if !strings.Contains(system, "delete_text") || !strings.Contains(system, "截图") {
+				t.Error("missing deletion instructions")
+			}
+			return emit(tc.result)
+		})
+		var got string
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			if e.Type != "stage" {
+				b, err := json.Marshal(e)
+				got = string(b)
+				return err
+			}
+			return nil
+		})
+		if tc.valid && (err != nil || got != tc.result) || !tc.valid && (err == nil || got != "") {
+			t.Errorf("result=%s got %s (%v)", tc.result, got, err)
+		}
+	}
+	model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error { return emit(out) })
+	req.Instruction, req.CanDeleteText = "给点建议", false
+	if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil {
+		t.Error("accepted unsolicited deletion")
 	}
 }

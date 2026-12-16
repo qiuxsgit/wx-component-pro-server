@@ -111,6 +111,19 @@ func TestWritingWithPastedImages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	req.Operation = "chat"
+	req.Instruction = "去掉截图中的操作提示"
+	req.CanDeleteText = true
+	agent := NewAgent(modelFunc(func(ctx context.Context, system, user string, emit func(string) error) error {
+		if strings.Contains(user, "base64") || ctx.Value(previewKey{}) == nil || !strings.Contains(system, "截图") {
+			t.Error("missing screenshot context")
+		}
+		return emit(`{"type":"clarify","text":"请选中要删除的文字。"}`)
+	}))
+	if err := agent.Run(t.Context(), req, func(Event) error { return nil }); err != nil {
+		t.Error(err)
+	}
+	req.CanDeleteText = false
 	for _, operation := range []string{"chat", "format", "review", "draft", "compose"} {
 		req.Operation = operation
 		if Validate(req) == nil {

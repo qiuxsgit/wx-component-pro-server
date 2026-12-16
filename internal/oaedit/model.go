@@ -50,6 +50,7 @@ type ChatSettings struct {
 }
 
 type Request struct {
+	CanDeleteText   bool                    `json:"can_delete_text,omitempty"`
 	CanReplaceImage bool                    `json:"can_replace_image,omitempty"`
 	Settings        *ChatSettings           `json:"settings,omitempty"`
 	Cursor          *int                    `json:"cursor,omitempty"`
@@ -115,10 +116,16 @@ type ChatImageEdit struct {
 	Target *int   `json:"target,omitempty"`
 }
 
+type ChatDeleteText struct {
+	Block *int   `json:"block"`
+	Quote string `json:"quote"`
+}
+
 type Event struct {
 	ImagePositions []int  `json:"image_positions,omitempty"`
 	Type           string `json:"type"`
 	*ChatImageEdit
+	*ChatDeleteText
 	Skill            string          `json:"skill,omitempty"`
 	Instruction      string          `json:"instruction,omitempty"`
 	Stage            string          `json:"stage,omitempty"`
@@ -211,8 +218,8 @@ func (e *StageError) Error() string {
 }
 
 func Validate(req Request) error {
-	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil || req.CanReplaceImage) {
-		return errors.New("仅对话操作支持技能列表、对话记录、文章设置、光标位置和换图附件")
+	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil || req.CanReplaceImage || req.CanDeleteText) {
+		return errors.New("仅对话操作支持技能列表、对话记录、文章设置、光标位置、正文删除和换图附件")
 	}
 	if err := validateGuided(req); err != nil {
 		return err
