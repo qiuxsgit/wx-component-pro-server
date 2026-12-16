@@ -104,9 +104,10 @@ func TestChatWithholdsActionOnStreamFailure(t *testing.T) {
 func TestRejectChatFieldsOnOtherOperations(t *testing.T) {
 	cursor := 0
 	for field, req := range map[string]Request{
-		"skills":  {Skills: []string{strings.Repeat("字", maxInput+1)}},
-		"history": {History: []ChatTurn{{User: "问题", Reply: "建议"}}},
-		"cursor":  {Cursor: &cursor},
+		"attachment": {CanReplaceImage: true},
+		"skills":     {Skills: []string{strings.Repeat("字", maxInput+1)}},
+		"history":    {History: []ChatTurn{{User: "问题", Reply: "建议"}}},
+		"cursor":     {Cursor: &cursor},
 	} {
 		req.Operation = "write"
 		req.Instruction = "写一段"
@@ -194,6 +195,86 @@ func TestChatSettingsRequireSupport(t *testing.T) {
 		})
 		if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil {
 			t.Error("unsupported cover accepted")
+		}
+	}
+}
+
+func TestChatImageEdit(t *testing.T) {
+	req := Request{Operation: "chat", Instruction: "我的页面的配图和统计页面的配图位置放反了", Blocks: []Block{
+		{0, "image", "我的截图"}, {1, "paragraph", "▲「统计」页面"},
+		{2, "image", ""}, {3, "paragraph", "▲「我的」页面"},
+	}}
+	for _, out := range []string{
+		`{"type":"image_edit","mode":"swap","source":0,"target":2}`,
+		`{"type":"image_edit","mode":"before","source":2,"target":1}`,
+		`{"type":"image_edit","mode":"after","source":2,"target":0}`,
+	} {
+		model := modelFunc(func(_ context.Context, system, user string, emit func(string) error) error {
+			if !strings.Contains(system, "image_edit") || !strings.Contains(system, "放反") || !strings.Contains(user, `"kind":"image"`) {
+				t.Error("missing image editing context or contract")
+			}
+			return emit(out)
+		})
+		var got string
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			b, err := json.Marshal(e)
+			got = string(b)
+			return err
+		})
+		if err != nil || got != out {
+			t.Errorf("want %s, got %s (%v)", out, got, err)
+		}
+	}
+}
+
+func TestChatRejectsInvalidImageEdit(t *testing.T) {
+	req := Request{Operation: "chat", Instruction: "调整配图", Blocks: []Block{
+		{0, "image", ""}, {1, "paragraph", "图注"}, {2, "image", ""},
+	}}
+	for _, fields := range []string{
+		`"mode":"swap","source":0,"target":1`, `"mode":"before","source":1,"target":2`,
+		`"mode":"after","source":2,"target":9`, `"mode":"swap","source":0,"target":0`,
+		`"mode":"delete","source":0,"target":2`, `"mode":"swap","target":2`,
+		`"mode":"swap","source":0,"target":2,"src":"https://example.org"`,
+	} {
+		model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+			return emit(`{"type":"image_edit",` + fields + `}`)
+		})
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			if e.Type != "stage" {
+				t.Errorf("unexpected %v", e)
+			}
+			return nil
+		})
+		var stage *StageError
+		if !errors.As(err, &stage) || stage.Code != "invalid_output" {
+			t.Errorf("%s: %v", fields, err)
+		}
+	}
+	req.Operation = "format"
+	if Validate(req) == nil {
+		t.Error("only chat supports image blocks")
+	}
+}
+
+func TestChatReplaceImageRequiresAttachment(t *testing.T) {
+	const out = `{"type":"image_edit","mode":"replace","source":0}`
+	model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+		return emit(out)
+	})
+	for _, enabled := range []bool{true, false} {
+		req := Request{Operation: "chat", Instruction: "用附件替换第一张图", CanReplaceImage: enabled, Blocks: []Block{{0, "image", ""}}}
+		var got string
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			if e.Type != "stage" {
+				b, err := json.Marshal(e)
+				got = string(b)
+				return err
+			}
+			return nil
+		})
+		if enabled && (err != nil || got != out) || !enabled && (err == nil || got != "") {
+			t.Errorf("attachment=%v, got %s (%v)", enabled, got, err)
 		}
 	}
 }

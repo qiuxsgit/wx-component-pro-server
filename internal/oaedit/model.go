@@ -50,6 +50,7 @@ type ChatSettings struct {
 }
 
 type Request struct {
+	CanReplaceImage bool                    `json:"can_replace_image,omitempty"`
 	Settings        *ChatSettings           `json:"settings,omitempty"`
 	Cursor          *int                    `json:"cursor,omitempty"`
 	Skills          []string                `json:"skills,omitempty"`
@@ -108,9 +109,16 @@ type ImageRequest struct {
 	AfterParagraph int    `json:"after_paragraph"`
 }
 
+type ChatImageEdit struct {
+	Mode   string `json:"mode"`
+	Source *int   `json:"source"`
+	Target *int   `json:"target,omitempty"`
+}
+
 type Event struct {
-	ImagePositions   []int           `json:"image_positions,omitempty"`
-	Type             string          `json:"type"`
+	ImagePositions []int  `json:"image_positions,omitempty"`
+	Type           string `json:"type"`
+	*ChatImageEdit
 	Skill            string          `json:"skill,omitempty"`
 	Instruction      string          `json:"instruction,omitempty"`
 	Stage            string          `json:"stage,omitempty"`
@@ -203,8 +211,8 @@ func (e *StageError) Error() string {
 }
 
 func Validate(req Request) error {
-	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil) {
-		return errors.New("仅对话操作支持技能列表、对话记录、文章设置和光标位置")
+	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil || req.CanReplaceImage) {
+		return errors.New("仅对话操作支持技能列表、对话记录、文章设置、光标位置和换图附件")
 	}
 	if err := validateGuided(req); err != nil {
 		return err
@@ -243,7 +251,7 @@ func Validate(req Request) error {
 	}
 	last := -1
 	for _, block := range req.Blocks {
-		if block.ID <= last || !validBlockKind(block.Kind) {
+		if block.ID <= last || !validBlockKind(block.Kind, req.Operation) {
 			return errors.New("正文分段无效")
 		}
 		last = block.ID
@@ -255,8 +263,10 @@ func Validate(req Request) error {
 	return nil
 }
 
-func validBlockKind(kind string) bool {
+func validBlockKind(kind, operation string) bool {
 	switch kind {
+	case "image":
+		return operation == "chat"
 	case "paragraph", "heading", "blockquote", "bulletList", "orderedList", "codeBlock", "other":
 		return true
 	}

@@ -48,6 +48,13 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	if err := json.Unmarshal([]byte(text.String()), &raw); err != nil {
 		return invalid
 	}
+	if raw["type"] == "image_edit" {
+		var edit ChatImageEdit
+		if json.Unmarshal([]byte(text.String()), &edit) != nil || !edit.valid(req, len(raw)) {
+			return invalid
+		}
+		return emit(Event{Type: "image_edit", ChatImageEdit: &edit})
+	}
 	result := make(map[string]string, len(raw))
 	for key, value := range raw {
 		s, ok := value.(string)
@@ -72,6 +79,26 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	default:
 		return invalid
 	}
+}
+
+func (edit ChatImageEdit) valid(req Request, fields int) bool {
+	if edit.Source == nil || !slices.ContainsFunc(req.Blocks, func(b Block) bool {
+		return b.ID == *edit.Source && b.Kind == "image"
+	}) {
+		return false
+	}
+	if edit.Mode == "replace" {
+		return fields == 3 && req.CanReplaceImage
+	}
+	if fields != 4 || edit.Target == nil || *edit.Source == *edit.Target {
+		return false
+	}
+	if edit.Mode != "swap" && edit.Mode != "before" && edit.Mode != "after" {
+		return false
+	}
+	return slices.ContainsFunc(req.Blocks, func(b Block) bool {
+		return b.ID == *edit.Target && (edit.Mode != "swap" || b.Kind == "image")
+	})
 }
 
 func chatSettings(req Request, result map[string]string, emit func(Event) error) error {
