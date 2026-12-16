@@ -104,7 +104,7 @@ var catalog = []Permission{
 	{TenantUpdate, "修改租户资料", RoleAdmin, true, false},
 	{MemberManage, "邀请或移除 user、撤回邀请", RoleAdmin, true, false},
 	{MemberAssign, "给 user 分配授权方", RoleAdmin, true, false},
-	{AuthorizerAuthorize, "发起授权新账号", RoleAdmin, true, false},
+	{AuthorizerAuthorize, "添加微信账号、重新授权和同步资料", RoleAdmin, true, false},
 	{AuthorizerUnbind, "解除授权方的归属", RoleAdmin, true, false},
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},

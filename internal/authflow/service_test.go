@@ -548,6 +548,31 @@ func TestGetAuthorizerInfoSelfHealsOnceOnTokenInvalid(t *testing.T) {
 	}
 }
 
+func TestSyncAuthorizedProfile(t *testing.T) {
+	wx := &fakeWx{info: &wxopen.AuthorizerInfo{NickName: "新名称", HeadImg: "https://img/new", FuncIDs: []int{17}}}
+	store := &recordingStore{getProfile: &authorizer.Profile{AppID: "wx", AuthStatus: authorizer.AuthStatusAuthorized}}
+	svc := newService(wx, store)
+	if err := svc.SyncAuthorizedProfile(context.Background(), "wx"); err != nil {
+		t.Fatal(err)
+	}
+	p := store.profile
+	if p == nil || p.AppID != "wx" || p.NickName != "新名称" || p.HeadImg != "https://img/new" || len(p.FuncIDs) != 1 || p.FuncIDs[0] != 17 {
+		t.Fatalf("profile = %+v", p)
+	}
+	if len(store.statusCalls) != 0 || store.accessToken != "" || store.refreshToken != "" {
+		t.Fatal("同步资料不应更改授权状态或令牌")
+	}
+}
+
+func TestSyncAuthorizedProfileRejectsRevokedAccount(t *testing.T) {
+	wx := &fakeWx{info: &wxopen.AuthorizerInfo{NickName: "新名称"}}
+	store := &recordingStore{getProfile: &authorizer.Profile{AppID: "wx", AuthStatus: authorizer.AuthStatusUnauthorized}}
+	err := newService(wx, store).SyncAuthorizedProfile(context.Background(), "wx")
+	if !errors.Is(err, authorizer.ErrNeedReauth) || len(wx.getInfoTokens) != 0 || store.profile != nil || len(store.statusCalls) != 0 {
+		t.Fatalf("revoked account: err=%v calls=%v", err, store.order)
+	}
+}
+
 // RefreshProfile 是缺账号信息的授权方唯一的补齐路径：不需要 auth_code，只要 appid。
 // 权限集与原文快照都必须落进去。
 func TestRefreshProfileSavesFullInfo(t *testing.T) {

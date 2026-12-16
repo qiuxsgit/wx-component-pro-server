@@ -34,6 +34,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
+		"POST /profile/refresh":          tenantperm.AuthorizerAuthorize,
 		"PUT /versions/:id/auto-release": tenantperm.MPRelease,
 		"POST /commit":                   tenantperm.MPCodeCommit,
 		"DELETE /ownership":              tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
@@ -238,9 +239,16 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	f := newFixture(t)
 	scopes := &scopeData{}
 	services := &matrixAuthorizers{}
+	flow := &claimBusiness{syncProfile: func(app string) error {
+		if app != "wx" {
+			t.Fatalf("unexpected profile appid: %s", app)
+		}
+		services.calls++
+		return nil
+	}}
 	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, Claims: services, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
+		Management: scopes, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
 	a.Register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)

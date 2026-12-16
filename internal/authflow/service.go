@@ -208,21 +208,20 @@ func (s *Service) completeAuthorization(ctx context.Context, authCode, expectedA
 	return auth.AuthorizerAppID, nil
 }
 
-// RefreshProfile 用已有授权关系把一个授权方的账号信息拉成最新并落库。
-//
-// 与 CompleteAuthorization 的区别在于**不需要 auth_code**：api_get_authorizer_info
-// 只要服务商令牌 + 授权方 appid。所以它是缺账号信息的授权方唯一的补齐路径——凭据（refresh_token）不可再生、
-// 只能靠授权拿到，账号信息与权限集则随时可以从微信重新拉。
-//
-// 权限集也在这里补：func_info 挂在响应里平级的 authorization_info 上，
-// 见 wxopen.GetAuthorizerInfo 的说明。
-//
-// [重要] 调用成功本身就是「该账号仍授权给本服务商」的证据——未授权时微信这条接口会失败。
-// 所以本地记着「已取消」时要把状态纠正回来：那意味着一次重新授权的事件丢了，
-// 而 auth_status=0 会让 /inner/authorizer 对一个完全正常的授权方报「需重新授权」。
-// 但**只在状态确实不对时才写**：SetAuthStatus 会刷新 authorized_at，
-// 无条件调用会把「最近一次授权成功时刻」变成「最近一次对账时刻」，那是另一个字段的含义。
-func (s *Service) RefreshProfile(ctx context.Context, appID string) error {
+// SyncAuthorizedProfile 供工作台同步资料。即使拉取期间收到取消授权事件，也不改写授权状态。
+func (s *Service) SyncAuthorizedProfile(ctx context.Context, appID string) error {
+	cur, err := s.store.GetProfile(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if cur.AuthStatus != authorizer.AuthStatusAuthorized {
+		return authorizer.ErrNeedReauth
+	}
+	return s.fetchAndSaveProfile(ctx, appID)
+}
+
+// api_get_authorizer_info 只需服务商令牌与 appid，权限集来自同一响应里的 authorization_info。
+func (s *Service) fetchAndSaveProfile(ctx context.Context, appID string) error {
 	if appID == "" {
 		return fmt.Errorf("authflow.RefreshProfile: appID 为空")
 	}
@@ -251,6 +250,16 @@ func (s *Service) RefreshProfile(ctx context.Context, appID string) error {
 	if err := s.store.SaveProfile(ctx, profile); err != nil {
 		return fmt.Errorf("authflow.RefreshProfile 落账号信息(%s): %w", appID, err)
 	}
+	s.logger.Info("authflow: 账号信息已刷新", "appid", appID, "func_count", len(info.FuncIDs))
+	return nil
+}
+
+// RefreshProfile 供平台对账补齐资料，并纠正重新授权事件丢失造成的状态偏差。
+// SetAuthStatus 会刷新 authorized_at，因此只在状态确实不对时写入。
+func (s *Service) RefreshProfile(ctx context.Context, appID string) error {
+	if err := s.fetchAndSaveProfile(ctx, appID); err != nil {
+		return err
+	}
 
 	// 放在 SaveProfile 之后读：新建行那条路径已经把状态置成已授权，这里读到的就是最终值。
 	cur, err := s.store.GetProfile(ctx, appID)
@@ -265,6 +274,5 @@ func (s *Service) RefreshProfile(ctx context.Context, appID string) error {
 			"appid", appID)
 	}
 
-	s.logger.Info("authflow: 账号信息已刷新", "appid", appID, "func_count", len(info.FuncIDs))
 	return nil
 }

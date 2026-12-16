@@ -18,6 +18,7 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 	const list = "/tenants/:tid/authorizers"
 	a.reg(g, "GET", "/tenants/:tid/auth-url", tenantperm.AuthorizerAuthorize, "", a.authURL)
 	a.reg(g, "POST", list+"/claim", tenantperm.AuthorizerAuthorize, "", a.claimAuthorizer)
+	a.reg(g, "POST", list+"/:appid/profile/refresh", tenantperm.AuthorizerAuthorize, "authorizer.profile.refresh", a.syncAuthorizerProfile)
 	a.reg(g, "DELETE", list+"/:appid/ownership", tenantperm.AuthorizerUnbind, "", a.unbindAuthorizer)
 	a.reg(g, "GET", list, PermMember, "", a.listAuthorizers)
 	canRelease := func(c *gin.Context) bool {

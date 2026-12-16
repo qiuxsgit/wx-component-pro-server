@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
@@ -20,6 +21,11 @@ type claimBusiness struct {
 	pre, exchanges, claims int
 	claimErr               error
 	afterExchange          func()
+	syncProfile            func(string) error
+}
+
+func (s *claimBusiness) SyncAuthorizedProfile(_ context.Context, app string) error {
+	return s.syncProfile(app)
 }
 
 func (s *claimBusiness) PreAuthCode(context.Context) (string, error) { s.pre++; return "fakepre", nil }
@@ -45,6 +51,27 @@ func (s *claimBusiness) ClaimOwnership(ctx context.Context, _ string, tid *int64
 }
 func (s *claimBusiness) UnbindOwnership(_ context.Context, _ string, tid int64) (authorizer.OwnershipChange, error) {
 	return authorizer.OwnershipChange{Previous: &tid}, nil
+}
+
+func TestTenantSyncProfile(t *testing.T) {
+	f := newFixture(t)
+	f.router = gin.New()
+	scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
+	var syncErr error
+	biz := &claimBusiness{syncProfile: func(string) error { return syncErr }}
+	New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache), Management: scopes,
+		Ownership: scopes, AuthFlow: biz, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+	sid := f.loginSMS(t)
+	const path = "/tenants/1/authorizers/wx/profile/refresh"
+	res, _ := f.request(t, "POST", path, "", sid)
+	if res.Code != 200 || len(f.logs.rows) != 1 || f.logs.rows[0].Action != "authorizer.profile.refresh" || f.logs.rows[0].Target.AppID != "wx" {
+		t.Fatalf("response=%+v logs=%v", res, f.logs.rows)
+	}
+	syncErr = authorizer.ErrNeedReauth
+	res, _ = f.request(t, "POST", path, "", sid)
+	if res.SubCode != httpx.SubNeedReauth {
+		t.Fatalf("revoked account: %+v", res)
+	}
 }
 
 func TestTenantAuthorizeClaim(t *testing.T) {

@@ -121,6 +121,14 @@ func (r *Registry) Exchange(ctx context.Context, code string) (string, error) {
 	return c.AuthFlow.Exchange(ctx, code)
 }
 
+func (r *Registry) SyncAuthorizedProfile(ctx context.Context, appID string) error {
+	c, err := r.Components(ctx)
+	if err != nil {
+		return err
+	}
+	return c.AuthFlow.SyncAuthorizedProfile(ctx, appID)
+}
+
 func (r *Registry) FastRegisterMiniProgram(ctx context.Context, token, ticket string) (wxopen.FastRegistration, error) {
 	return r.wx.FastRegisterMiniProgram(ctx, token, ticket)
 }

@@ -2,6 +2,7 @@ package userapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,6 +22,7 @@ type AuthorizationFlow interface {
 	PreAuthCode(context.Context) (string, error)
 	ComponentAppID() string
 	Exchange(context.Context, string) (string, error)
+	SyncAuthorizedProfile(context.Context, string) error
 }
 
 type ClaimStore interface {
@@ -109,6 +111,19 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, gin.H{"appid": app})
+}
+
+func (a *API) syncAuthorizerProfile(c *gin.Context) {
+	err := a.deps.AuthFlow.SyncAuthorizedProfile(c.Request.Context(), c.Param("appid"))
+	if errors.Is(err, authorizer.ErrNeedReauth) {
+		httpx.ErrorS(c, httpx.SubNeedReauth, "此账号的微信授权已失效，请重新授权。")
+		return
+	}
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	httpx.NoData(c)
 }
 
 func (a *API) unbindAuthorizer(c *gin.Context) {
