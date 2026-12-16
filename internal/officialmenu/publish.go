@@ -130,7 +130,7 @@ func (s *Service) execute(ctx context.Context, q Scope, op Operation, action str
 			if !errors.As(err, &api) {
 				return State{}, ErrPending
 			}
-			if _, clearErr := s.finish(ctx, q, p, false); clearErr != nil {
+			if _, clearErr := s.finish(ctx, q, p, nil); clearErr != nil {
 				return State{}, ErrPending
 			}
 			return State{}, err
@@ -149,10 +149,10 @@ func (s *Service) execute(ctx context.Context, q Scope, op Operation, action str
 			}
 		}
 		after, err := s.live(ctx, token)
-		if err != nil || !p.verified(after) {
+		if err != nil || !p.verified(after, false) {
 			return State{}, ErrPending
 		}
-		return s.finish(ctx, q, p, true)
+		return s.finish(ctx, q, p, &after)
 	})
 }
 
@@ -198,7 +198,7 @@ func (p *Pending) findNew(l Live) wxopen.OfficialID {
 	return candidate
 }
 
-func (p *Pending) verified(l Live) bool {
+func (p *Pending) verified(l Live, manual bool) bool {
 	switch p.Action {
 	case "clear":
 		return l.Menu == nil && l.Manual == nil
@@ -210,7 +210,7 @@ func (p *Pending) verified(l Live) bool {
 			return false
 		}
 		for _, id := range p.Before {
-			if l.conditional(id) == nil {
+			if !manual && l.conditional(id) == nil {
 				return false
 			}
 		}
@@ -243,9 +243,10 @@ func (s *Service) Resolve(ctx context.Context, q Scope, op Operation) (State, er
 			if op.Action != "release" {
 				return State{}, ErrConflict
 			}
-			return s.finish(ctx, q, p, false)
+			return s.finish(ctx, q, p, nil)
 		}
-		verified := p.verified(l)
+		// 人工核对允许确认默认菜单已生效，即使微信同时移除了个性化菜单。
+		verified := p.verified(l, true)
 		both := p.Action == "publish" && p.OldID != "" && l.conditional(p.OldID) != nil && p.findNew(l) != ""
 		switch op.Action {
 		case "verify":
@@ -256,7 +257,7 @@ func (s *Service) Resolve(ctx context.Context, q Scope, op Operation) (State, er
 			if both || verified {
 				return State{}, ErrPending
 			}
-			return s.finish(ctx, q, p, false)
+			return s.finish(ctx, q, p, nil)
 		case "keep", "cleanup":
 			if !both {
 				return State{}, ErrConflict
@@ -268,28 +269,29 @@ func (s *Service) Resolve(ctx context.Context, q Scope, op Operation) (State, er
 				if err = s.content.Wx.DeleteConditional(ctx, token, p.OldID); err != nil {
 					return State{}, ErrPending
 				}
-				after, err := s.live(ctx, token)
-				if err != nil || !p.verified(after) {
+				l, err = s.live(ctx, token)
+				if err != nil || !p.verified(l, false) {
 					return State{}, ErrPending
 				}
 			}
 		default:
 			return State{}, ErrInvalidDraft
 		}
-		return s.finish(ctx, q, p, true)
+		return s.finish(ctx, q, p, &l)
 	})
 }
 
-func (s *Service) finish(ctx context.Context, q Scope, p Pending, apply bool) (State, error) {
+func (s *Service) finish(ctx context.Context, q Scope, p Pending, confirmed *Live) (State, error) {
 	return s.store.update(ctx, q, func(st *State) error {
 		if st.Pending == nil || st.Pending.ID != p.ID || st.Pending.Transferred != p.Transferred {
 			return ErrConflict
 		}
-		if apply {
+		if confirmed != nil {
 			for i := range st.Drafts {
 				d := &st.Drafts[i]
 				switch {
-				case p.Action == "clear" || p.Action == "delete" && d.MenuID == p.OldID:
+				case p.Action == "clear" || p.Action == "delete" && d.MenuID == p.OldID,
+					p.Action == "publish" && p.Draft.Kind == KindDefault && d.Kind == KindConditional && slices.Contains(p.Before, d.MenuID) && confirmed.conditional(d.MenuID) == nil:
 					d.MenuID = ""
 					d.PublishedVersion = 0
 				case p.Action == "publish" && d.ID == p.Draft.ID:
