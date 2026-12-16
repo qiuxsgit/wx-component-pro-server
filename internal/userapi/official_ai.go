@@ -73,6 +73,10 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		ctx := c.Request.Context()
 		agent, err := a.deps.OfficialAI(ctx, role)
 		if errors.Is(err, oaedit.ErrAgentInactive) {
+			if operation == "chat" {
+				httpx.ErrorL(c, http.StatusServiceUnavailable, "对话 Agent 暂未启用，可手动选择技能")
+				return
+			}
 			httpx.ErrorL(c, http.StatusServiceUnavailable, err.Error())
 			return
 		}

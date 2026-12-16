@@ -1,0 +1,217 @@
+package mcp
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type identityKey struct{}
+
+type ToolsDependencies struct {
+	Tokens       TokenAuthenticator
+	PublicOrigin string
+	tools        []toolDefinition
+	audit        callAudit
+}
+
+type toolDefinition struct {
+	name, description string
+	permission        uint32
+	schema            any
+	run               func(context.Context, json.RawMessage, writeAudit) (any, error)
+}
+
+func NewPlatformHandler(tokens TokenAuthenticator, agents AgentConfigs, models ModelCatalog, db *sql.DB, ids *idgen.Generator, publicOrigin string) http.Handler {
+	return NewServer(ToolsDependencies{Tokens: tokens, PublicOrigin: publicOrigin, tools: aiConfigTools(agents, models), audit: newCallAudit(db, ids)})
+}
+
+func NewServer(deps ToolsDependencies) http.Handler {
+	registry := make(map[string]toolDefinition, len(deps.tools))
+	for _, tool := range deps.tools {
+		registry[tool.name] = tool
+	}
+	servers := make(map[uint32]*sdk.Server)
+	for mask := uint32(0); mask <= knownPermissions; mask++ {
+		if !validPermissions(mask) {
+			continue
+		}
+		s := sdk.NewServer(&sdk.Implementation{Name: "wxcp-agent-mcp", Version: "1.0.0"}, nil)
+		s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+			return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+				if method == "tools/call" {
+					if call, ok := req.(*sdk.CallToolRequest); ok && call.Params != nil {
+						id, _ := ctx.Value(identityKey{}).(TokenIdentity)
+						tool, found := registry[call.Params.Name]
+						if !found || id.Permissions&tool.permission == 0 {
+							name := tool.name
+							if !found {
+								name = "unknown_tool"
+							}
+							if deps.audit != nil {
+								requestID, _ := ctx.Value(requestIDKey{}).(string)
+								if err := deps.audit(ctx, nil, callRecord{TokenID: id.TokenID, ActorID: id.OwnerID, ToolName: name, RequestID: requestID, ResultCode: "FORBIDDEN"}); err != nil {
+									return toolResult("TEMPORARILY_UNAVAILABLE", "服务暂时不可用，请稍后重试", nil), nil
+								}
+							}
+							return toolResult("FORBIDDEN", "无权调用该工具", nil), nil
+						}
+					}
+				}
+				return next(ctx, method, req)
+			}
+		})
+		for _, def := range deps.tools {
+			if mask&def.permission == 0 {
+				continue
+			}
+			schema := def.schema
+			if schema == nil {
+				schema = map[string]any{"type": "object"}
+			}
+			s.AddTool(&sdk.Tool{Name: def.name, Description: def.description, InputSchema: schema}, deps.handler(def))
+		}
+		servers[mask] = s
+	}
+	public, err := url.Parse(deps.PublicOrigin)
+	if err != nil || deps.PublicOrigin != "" && !isOrigin(public) {
+		panic("invalid MCP public origin")
+	}
+	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		id, _ := r.Context().Value(identityKey{}).(TokenIdentity)
+		return servers[id.Permissions]
+	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true,
+		// In proxy mode the wrapper checks the configured public Host on every request.
+		DisableLocalhostProtection: public.Host != "",
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Origin")
+		scheme, authority := "http", r.Host
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if public.Host != "" {
+			if !strings.EqualFold(public.Host, r.Host) {
+				http.Error(w, "invalid host", http.StatusForbidden)
+				return
+			}
+			scheme, authority = public.Scheme, public.Host
+		}
+		origins := r.Header.Values("Origin")
+		if len(origins) > 1 {
+			http.Error(w, "invalid origin", http.StatusForbidden)
+			return
+		}
+		if len(origins) == 1 {
+			origin := origins[0]
+			u, err := url.Parse(origin)
+			if err != nil || !isOrigin(u) || u.Scheme != scheme || !strings.EqualFold(u.Host, authority) {
+				http.Error(w, "invalid origin", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID")
+			w.Header().Set("Access-Control-Expose-Headers", "MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		secret, err := BearerToken(r.Header)
+		if err != nil || deps.Tokens == nil {
+			unauthorized(w)
+			return
+		}
+		id, err := deps.Tokens.Authenticate(r.Context(), secret)
+		if err != nil && !errors.Is(err, ErrUnauthenticated) {
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil || !validPermissions(id.Permissions) {
+			unauthorized(w)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		requestID := w.Header().Get("X-Request-ID")
+		if len(requestID) > 64 {
+			requestID = ""
+		}
+		ctx = context.WithValue(ctx, requestIDKey{}, requestID)
+		stream.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="wxcp-agent-mcp"`)
+	http.Error(w, "invalid MCP token", http.StatusUnauthorized)
+}
+
+func (d ToolsDependencies) handler(def toolDefinition) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		id, _ := ctx.Value(identityKey{}).(TokenIdentity)
+		if id.Permissions&def.permission == 0 {
+			return toolResult("FORBIDDEN", "无权调用该工具", nil), nil
+		}
+		start := time.Now()
+		requestID, _ := ctx.Value(requestIDKey{}).(string)
+		record := callRecord{TokenID: id.TokenID, ActorID: id.OwnerID, ToolName: def.name, RequestID: requestID}
+		var recorded bool
+		audit := func(tx SQLExecutor, objectID int64) error {
+			if d.audit == nil {
+				return errAuditUnavailable
+			}
+			event := record
+			event.ObjectID = &objectID
+			event.ResultCode = "SUCCESS"
+			event.DurationMS = time.Since(start).Milliseconds()
+			if err := d.audit(ctx, tx, event); err != nil {
+				return err
+			}
+			recorded = true
+			return nil
+		}
+		value, err := def.run(ctx, req.Params.Arguments, audit)
+		code, message := toolError(err)
+		if err == nil && def.permission != MCPReadPermission && !recorded {
+			code, message = toolError(errAuditUnavailable)
+		}
+		if (err != nil || !recorded) && d.audit != nil {
+			record.ResultCode, record.DurationMS = code, time.Since(start).Milliseconds()
+			if auditErr := d.audit(ctx, nil, record); auditErr != nil {
+				code, message = toolError(auditErr)
+			}
+		}
+		if code != "SUCCESS" {
+			value = nil
+		}
+		return toolResult(code, message, value), nil
+	}
+}
+
+func toolResult(code, message string, data any) *sdk.CallToolResult {
+	value := struct {
+		Code    string `json:"code"`
+		Message string `json:"message,omitempty"`
+		Data    any    `json:"data"`
+	}{code, message, data}
+	text, err := json.Marshal(value)
+	if err != nil {
+		return toolResult("TEMPORARILY_UNAVAILABLE", "服务暂时不可用，请稍后重试", nil)
+	}
+	return &sdk.CallToolResult{StructuredContent: json.RawMessage(text), Content: []sdk.Content{&sdk.TextContent{Text: string(text)}}, IsError: code != "SUCCESS"}
+}
+
+func isOrigin(u *url.URL) bool {
+	return u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (u.Scheme == "http" || u.Scheme == "https")
+}

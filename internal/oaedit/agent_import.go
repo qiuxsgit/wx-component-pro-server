@@ -38,6 +38,9 @@ func (r *AgentRepository) ImportLegacy(ctx context.Context, endpoint, model, key
 			return err
 		}
 		for _, role := range agentRoles {
+			if role.operation == "chat" {
+				continue
+			} // 对话由管理员单独配置。
 			if err := importLegacyAgent(ctx, tx, role, providerID, model); err != nil {
 				return err
 			}

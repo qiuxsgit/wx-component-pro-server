@@ -35,6 +35,8 @@ const (
 	ActionOfficialAICreditUpdate            = "platform.ai-credit.update"
 	ActionOfficialAIPromptUpdate            = "platform.ai-agent.prompt.update"
 	ActionAIAgentUpdate                     = "platform.ai-agent.update"
+	ActionMCPTokenIssue                     = "platform.mcp-token.issue"
+	ActionMCPTokenRevoke                    = "platform.mcp-token.revoke"
 	ActionAIProviderUpdate                  = "platform.ai-provider.update"
 	ActionPlatformSettingsUpdate            = "platform.settings.update"
 	ActionPublicSiteUpdate                  = "platform.public_site.update"

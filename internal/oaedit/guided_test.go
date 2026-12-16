@@ -91,3 +91,42 @@ func TestGuidedVision(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWritingWithPastedImages(t *testing.T) {
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	preview := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg.Bytes())
+	req := Request{Operation: "write", Instruction: "参考图片写一句介绍", Title: "游记", ImagePreviews: []string{preview}}
+	for _, operation := range []string{"write", "continue"} {
+		req.Operation = operation
+		agent := NewAgent(modelFunc(func(ctx context.Context, system, user string, emit func(string) error) error {
+			if strings.Contains(user, "base64") || len(ctx.Value(previewKey{}).([]string)) != 1 {
+				t.Fatal("preview must only appear in multimodal content")
+			}
+			return emit("山中小路")
+		}))
+		if err := agent.RunText(t.Context(), req, func(Event) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, operation := range []string{"chat", "format", "review", "draft", "compose"} {
+		req.Operation = operation
+		if Validate(req) == nil {
+			t.Errorf("%s accepted unsupported previews", operation)
+		}
+	}
+	req.Operation = "write"
+	req.Guided = "ask"
+	if Validate(req) == nil {
+		t.Fatal("guided writing must stay limited to compose")
+	}
+	req.Guided = ""
+	for _, invalid := range [][]string{{"https://example.org"}, {preview, preview, preview, preview, preview}} {
+		req.ImagePreviews = invalid
+		if Validate(req) == nil {
+			t.Fatal("invalid previews accepted")
+		}
+	}
+}

@@ -105,6 +105,7 @@ type testEnv struct {
 	// auditSink 收写侧留痕，用例据它断言两个作废端点有没有记账。
 	auditSink *auditSink
 	aiCredits *aicredit.Repository
+	mcpTokens adminapi.MCPTokenManager
 }
 
 // fakeTokenAudit 顶替 *tokenaudit.Repository 的读侧。
@@ -602,6 +603,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 		TokenAudit:        env.auditSink,
 		OfficialAICredits: env.aiCredits,
+		MCPTokens:         env.mcpTokens,
 	})
 
 	r := gin.New()

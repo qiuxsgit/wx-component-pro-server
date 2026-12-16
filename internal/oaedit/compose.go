@@ -45,11 +45,12 @@ func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error
 		}
 		firstLine = false
 		var fields struct {
-			Question       string `json:"question"`
-			ImagePositions []int  `json:"image_positions"`
-			Title          string `json:"title"`
-			Digest         string `json:"digest"`
-			ImageHint      string `json:"image_hint"`
+			Question       string        `json:"question"`
+			ImagePositions []int         `json:"image_positions"`
+			Title          string        `json:"title"`
+			Digest         string        `json:"digest"`
+			ImageHint      string        `json:"image_hint"`
+			ImageRequest   *ImageRequest `json:"image_request"`
 		}
 		if json.Unmarshal([]byte(metadata), &fields) == nil {
 			if req.Guided == "ask" && strings.TrimSpace(fields.Question) != "" {
@@ -65,10 +66,16 @@ func (a *Agent) compose(ctx context.Context, req Request, emit func(Event) error
 			fields.Title = composeField(fields.Title, 32)
 			fields.Digest = composeField(fields.Digest, 128)
 			fields.ImageHint = composeField(fields.ImageHint, 500)
+			if fields.ImageRequest != nil {
+				fields.ImageRequest.Prompt = composeField(fields.ImageRequest.Prompt, 2400)
+				if fields.ImageRequest.AfterParagraph < 1 {
+					fields.ImageRequest = nil
+				}
+			}
 			if title == "" {
 				title = fields.Title
 			}
-			if err := emit(Event{Type: "compose", Title: &fields.Title, Digest: &fields.Digest, ImageHint: &fields.ImageHint, ImagePositions: fields.ImagePositions}); err != nil {
+			if err := emit(Event{Type: "compose", Title: &fields.Title, Digest: &fields.Digest, ImageHint: &fields.ImageHint, ImageRequest: fields.ImageRequest, ImagePositions: fields.ImagePositions}); err != nil {
 				return err
 			}
 		} else if req.Guided != "" {

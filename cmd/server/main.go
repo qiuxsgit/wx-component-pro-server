@@ -23,6 +23,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
@@ -135,6 +136,7 @@ func run() error {
 	models := oaedit.NewModelRepository(db, ids, box, cfg.OfficialAI.Endpoint, nil, "")
 	agents := oaedit.NewAgentRepository(models)
 	credits := aicredit.NewRepository(db, ids)
+	mcpTokens := mcp.NewTokenService(mcp.NewTokenRepository(db, ids))
 	adminAPI := adminapi.New(adminapi.Deps{
 		TemplatePolicies: templatePolicies,
 		Accounts:         account.NewRepository(db, ids),
@@ -157,6 +159,7 @@ func run() error {
 
 		OfficialAIModels:  models,
 		AIAgents:          agents,
+		MCPTokens:         mcpTokens,
 		OfficialAICredits: credits,
 	})
 
@@ -192,6 +195,7 @@ func run() error {
 		PublicSite:    settings,
 		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, imageJobs),
 		ToAPIsWebhook: newToAPIsWebhook(models, imageJobs),
+		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, cfg.MCPPublicOrigin),
 	})
 
 	srv := &http.Server{

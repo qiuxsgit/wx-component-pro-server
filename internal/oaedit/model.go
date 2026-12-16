@@ -31,17 +31,32 @@ type Block struct {
 	Text string `json:"text"`
 }
 
+type ImageGenerationRequest struct {
+	DraftID   int64  `json:"draft_id,string"`
+	ArticleID string `json:"article_id"`
+	RequestID string `json:"request_id"`
+}
+
+type ChatTurn struct {
+	User  string `json:"user"`
+	Reply string `json:"reply"`
+}
+
 type Request struct {
-	Guided         string   `json:"guided,omitempty"`
-	ImagePreviews  []string `json:"image_previews,omitempty"`
-	Operation      string   `json:"operation"`
-	Platform       bool     `json:"platform,omitempty"`
-	Title          string   `json:"title,omitempty"`
-	Blocks         []Block  `json:"blocks,omitempty"`
-	Selection      string   `json:"selection,omitempty"`
-	ContextHeading string   `json:"context_heading,omitempty"`
-	Direction      string   `json:"direction,omitempty"`
-	Instruction    string   `json:"instruction,omitempty"`
+	Cursor          *int                    `json:"cursor,omitempty"`
+	Skills          []string                `json:"skills,omitempty"`
+	History         []ChatTurn              `json:"history,omitempty"`
+	Guided          string                  `json:"guided,omitempty"`
+	ImagePreviews   []string                `json:"image_previews,omitempty"`
+	Operation       string                  `json:"operation"`
+	Platform        bool                    `json:"platform,omitempty"`
+	Title           string                  `json:"title,omitempty"`
+	Blocks          []Block                 `json:"blocks,omitempty"`
+	Selection       string                  `json:"selection,omitempty"`
+	ContextHeading  string                  `json:"context_heading,omitempty"`
+	ImageGeneration *ImageGenerationRequest `json:"image_generation,omitempty"`
+	Direction       string                  `json:"direction,omitempty"`
+	Instruction     string                  `json:"instruction,omitempty"`
 }
 
 type TextStyle struct {
@@ -79,9 +94,16 @@ type Issue struct {
 	Replacement string `json:"replacement,omitempty"`
 }
 
+type ImageRequest struct {
+	Prompt         string `json:"prompt"`
+	AfterParagraph int    `json:"after_paragraph"`
+}
+
 type Event struct {
 	ImagePositions []int           `json:"image_positions,omitempty"`
 	Type           string          `json:"type"`
+	Skill          string          `json:"skill,omitempty"`
+	Instruction    string          `json:"instruction,omitempty"`
 	Stage          string          `json:"stage,omitempty"`
 	Text           string          `json:"text,omitempty"`
 	Changes        *[]Change       `json:"changes,omitempty"`
@@ -91,6 +113,7 @@ type Event struct {
 	Title          *string         `json:"title,omitempty"`
 	Digest         *string         `json:"digest,omitempty"`
 	ImageHint      *string         `json:"image_hint,omitempty"`
+	ImageRequest   *ImageRequest   `json:"image_request,omitempty"`
 	Credit         *CreditProgress `json:"credit,omitempty"`
 }
 
@@ -168,10 +191,17 @@ func (e *StageError) Error() string {
 }
 
 func Validate(req Request) error {
+	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil) {
+		return errors.New("仅对话操作支持技能列表、对话记录和光标位置")
+	}
 	if err := validateGuided(req); err != nil {
 		return err
 	}
 	switch req.Operation {
+	case "chat":
+		if err := validateChat(req); err != nil {
+			return err
+		}
 	case "write", "continue", "draft", "compose":
 		if strings.TrimSpace(req.Instruction) == "" {
 			return errors.New("请填写写作或续写要求")
@@ -192,6 +222,9 @@ func Validate(req Request) error {
 	n := 0
 	for _, value := range []string{req.Title, req.Direction, req.Instruction, req.Selection, req.ContextHeading} {
 		n += utf8.RuneCountInString(value)
+	}
+	for _, turn := range req.History {
+		n += utf8.RuneCountInString(turn.User) + utf8.RuneCountInString(turn.Reply)
 	}
 	last := -1
 	for _, block := range req.Blocks {

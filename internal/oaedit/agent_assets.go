@@ -131,10 +131,6 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 	return out, err
 }
 
-func checkSharedAssetLength(ctx context.Context, tx *sql.Tx, id int64) error {
-	return checkSharedAssetLengthWithContent(ctx, tx, id, "")
-}
-
 func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64, replacement string) error {
 	rows, err := tx.QueryContext(ctx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE r.active_agent_id=a.id AND (`+assetReferences+`)`, id)
 	if err != nil {
@@ -205,6 +201,10 @@ func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64
 }
 
 func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, patch AssetPatch, expected *int) (AssetUpsertResult, error) {
+	return r.UpsertAssetAudited(ctx, kind, patch, expected, nil)
+}
+
+func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, patch AssetPatch, expected *int, audit ConfigAudit) (AssetUpsertResult, error) {
 	var out AssetUpsertResult
 	if !validAssetKind(kind) || !patch.NamePresent || strings.TrimSpace(patch.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(patch.Name)) > 40 {
 		return out, ErrAssetInput
@@ -242,7 +242,8 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 			}
 			item.UpdatedAt = time.Now()
 			out.Asset = item
-			return nil
+			out.Version = 1
+			return recordConfigWrite(tx, audit, item.ID)
 		}
 		if err != nil {
 			return err
@@ -294,8 +295,9 @@ func (r *AgentRepository) UpsertAssetByName(ctx context.Context, kind string, pa
 		}
 		item.UpdatedAt = time.Now()
 		out.Version = next
+		item.Version = next
 		out.Asset = item
-		return nil
+		return recordConfigWrite(tx, audit, item.ID)
 	})
 	return out, err
 }
@@ -314,6 +316,10 @@ func (r *AgentRepository) DeleteAsset(ctx context.Context, id int64, kind string
 	})
 }
 func (r *AgentRepository) DeleteAssetByName(ctx context.Context, kind, name string, expected int) error {
+	return r.DeleteAssetAudited(ctx, kind, name, expected, nil)
+}
+
+func (r *AgentRepository) DeleteAssetAudited(ctx context.Context, kind, name string, expected int, audit ConfigAudit) error {
 	return r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		var id int64
 		var version int
@@ -336,7 +342,9 @@ func (r *AgentRepository) DeleteAssetByName(ctx context.Context, kind, name stri
 		if refs != 0 {
 			return ErrAIReferenced
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE oa_prompt SET content=NULL,current_version_id=0 WHERE id=?`, id)
-		return err
+		if _, err = tx.ExecContext(ctx, `UPDATE oa_prompt SET content=NULL,current_version_id=0 WHERE id=?`, id); err != nil {
+			return err
+		}
+		return recordConfigWrite(tx, audit, id)
 	})
 }

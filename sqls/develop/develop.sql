@@ -622,31 +622,6 @@ CREATE TABLE IF NOT EXISTS oa_ai_usage (
     KEY idx_oa_ai_usage_credit (credit_id, round_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Task 2 Agent configuration versioning. Any duplicate-name rows must be resolved manually
--- before the unique indexes are applied. This report includes tombstoned prompts.
-SELECT kind,MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
-FROM oa_prompt
-GROUP BY kind,name COLLATE utf8mb4_unicode_ci
-HAVING COUNT(*) > 1;
-SELECT MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
-FROM oa_ai_agent
-GROUP BY name COLLATE utf8mb4_unicode_ci
-HAVING COUNT(*) > 1;
-
-ALTER TABLE oa_prompt ADD UNIQUE INDEX uk_oa_prompt_kind_name (kind,name);
-ALTER TABLE oa_ai_agent ADD UNIQUE INDEX uk_oa_ai_agent_name (name);
-ALTER TABLE oa_ai_agent ADD COLUMN version BIGINT NOT NULL DEFAULT 1;
-ALTER TABLE oa_ai_agent ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6);
-
--- 小程序每次提审独立选择发布方式，未启用的历史单不自动执行。
-ALTER TABLE mp_version ADD COLUMN auto_release TINYINT(1) NOT NULL DEFAULT 0;
-ALTER TABLE mp_version ADD COLUMN auto_release_status VARCHAR(16) NOT NULL DEFAULT 'none';
-ALTER TABLE mp_version ADD COLUMN auto_release_error VARCHAR(512) NOT NULL DEFAULT '';
-
-UPDATE mp_version a JOIN mp_version b ON b.authorizer_appid = a.authorizer_appid
- AND b.stage IN ('audit_ok','released','superseded') AND b.audited_at > a.audited_at
-SET a.stage = 'audit_expired' WHERE a.stage = 'audit_ok';
-
 -- 平台回调源地址属于运营 KV，不写入服务商凭据 singleton='X' 行。
 INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
 SELECT -8, NULL, 'platform_base_url', '', '平台对外访问地址；ToAPIs 回调仅使用 HTTPS', NOW(6), NOW(6)
@@ -664,6 +639,52 @@ ALTER TABLE oa_ai_provider
 ALTER TABLE oa_ai_provider
     ADD COLUMN webhook_previous_until DATETIME(3) NULL;
 
+-- Task 2 Agent configuration versioning. Any duplicate-name rows must be resolved manually
+-- before the unique indexes are applied. This report includes tombstoned prompts.
+SELECT kind,MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+FROM oa_prompt
+GROUP BY kind,name
+HAVING COUNT(*) > 1;
+SELECT MIN(name) AS name,GROUP_CONCAT(id ORDER BY id) AS colliding_ids,COUNT(*) AS row_count
+FROM oa_ai_agent
+GROUP BY name
+HAVING COUNT(*) > 1;
+
+ALTER TABLE oa_prompt ADD UNIQUE INDEX uk_oa_prompt_kind_name (kind,name);
+ALTER TABLE oa_ai_agent ADD UNIQUE INDEX uk_oa_ai_agent_name (name);
+ALTER TABLE oa_ai_agent ADD COLUMN version BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE oa_ai_agent ADD COLUMN updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6);
+
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+    id BIGINT NOT NULL,
+    token_hash BINARY(32) NOT NULL,
+    label VARCHAR(80) NOT NULL,
+    fingerprint CHAR(8) CHARACTER SET ascii NOT NULL,
+    permissions BIGINT NOT NULL,
+    ver BIGINT NOT NULL DEFAULT 1,
+    created_by BIGINT NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NULL,
+    last_used_at DATETIME(6) NULL,
+    revoked_at DATETIME(6) NULL,
+    updated_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_mcp_tokens_hash (token_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mcp_call_logs (
+    id BIGINT NOT NULL,
+    token_id BIGINT NOT NULL,
+    actor_id BIGINT NOT NULL,
+    tool_name VARCHAR(80) NOT NULL,
+    result_code VARCHAR(64) NOT NULL,
+    object_id BIGINT NULL,
+    request_id VARCHAR(64) NOT NULL,
+    duration_ms BIGINT NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_mcp_calls_token_created (token_id,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS official_image_job_request (
     id BIGINT NOT NULL,
@@ -755,4 +776,23 @@ CREATE TABLE IF NOT EXISTS official_image_job_webhook_event (
     KEY idx_official_image_webhook_task (platform,provider_id,task_id,created_at,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 小程序每次提审独立选择发布方式，未启用的历史单不自动执行。
+ALTER TABLE mp_version ADD COLUMN auto_release TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE mp_version ADD COLUMN auto_release_status VARCHAR(16) NOT NULL DEFAULT 'none';
+ALTER TABLE mp_version ADD COLUMN auto_release_error VARCHAR(512) NOT NULL DEFAULT '';
 
+UPDATE mp_version a JOIN mp_version b ON b.authorizer_appid = a.authorizer_appid
+ AND b.stage IN ('audit_ok','released','superseded') AND b.audited_at > a.audited_at
+SET a.stage = 'audit_expired' WHERE a.stage = 'audit_ok';
+
+-- 对话角色独立配置，保留现有启用关系和已编辑的提示词。
+START TRANSACTION;
+INSERT INTO oa_ai_role (id,legacy_seed_done) VALUES (-5,1)
+ON DUPLICATE KEY UPDATE id=oa_ai_role.id;
+
+INSERT INTO oa_prompt (id,kind,stage,name,current_version_id,content) VALUES
+    (-25,'persona','','对话编辑人设',0,'你是微信公众号作者的写作伙伴，熟悉文章结构和读者的阅读习惯。'),
+    (-35,'work','','对话工作内容',0,'结合当前文章和近期对话回答作者的问题。仅在作者明确要求动笔时选择本轮可用的技能，不声称操作已完成。'),
+    (-55,'skill','','对话技能',0,'先识别用户正在讨论还是已经决定修改。对“第二个不错”继续讨论；对“按第二个改”提取具体方案交给改稿技能。无法定位对应方案时先追问。')
+ON DUPLICATE KEY UPDATE id=oa_prompt.id;
+COMMIT;

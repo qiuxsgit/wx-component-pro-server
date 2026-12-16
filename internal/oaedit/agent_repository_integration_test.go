@@ -32,8 +32,8 @@ func TestAgentSchemaMigration(t *testing.T) {
 		t.Fatalf("replay Agent migration: %v", err)
 	}
 	var roles int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM oa_ai_role WHERE id IN (-1,-2,-3,-4)`).Scan(&roles); err != nil || roles != 4 {
-		t.Fatalf("expected four provisioned roles: count=%d err=%v", roles, err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM oa_ai_role WHERE id IN (-1,-2,-3,-4,-5)`).Scan(&roles); err != nil || roles != 5 {
+		t.Fatalf("expected five provisioned roles: count=%d err=%v", roles, err)
 	}
 	var personas int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM oa_prompt WHERE kind='persona' AND content IS NOT NULL`).Scan(&personas); err != nil || personas == 0 {
@@ -117,6 +117,16 @@ func TestAgentLifecycle(t *testing.T) {
 	}
 	first := makeAgent("标准版", "write", "-51")
 	second := makeAgent("精简版", "write", "-51")
+	chat := makeAgent("对话测试", "chat", "-55")
+	if _, err := repo.SetActive(ctx, chat.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if runtime, err := repo.Resolve(ctx, -5); err != nil || runtime.AgentID != chat.ID || runtime.Prompts.Skills["chat"] == "" {
+		t.Fatalf("chat role: %d, %v", runtime.AgentID, err)
+	}
+	if _, err := repo.SetActive(ctx, chat.ID, false, &chat.ID); err != nil {
+		t.Fatal(err)
+	}
 	format := makeAgent("排版", "format", "-52")
 	if _, err := repo.SetActive(ctx, format.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -180,7 +190,7 @@ func TestAgentLifecycle(t *testing.T) {
 
 	var skillIDs []string
 	for i := 0; i < 4; i++ {
-		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能", strings.Repeat("字", 3830))
+		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能"+strconv.Itoa(i), strings.Repeat("字", 3830))
 		if err != nil {
 			t.Fatal(err)
 		}

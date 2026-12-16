@@ -56,6 +56,7 @@ type Deps struct {
 
 	PublicSite    PublicSiteReader
 	ToAPIsWebhook http.Handler
+	MCP           http.Handler
 
 	// Ops 为空时不注册 /ops。
 	//
@@ -129,6 +130,9 @@ func New(d Deps) *gin.Engine {
 
 	if d.ToAPIsWebhook != nil {
 		r.POST(platformsetting.ToAPIsCallbackPath, gin.WrapH(d.ToAPIsWebhook))
+	}
+	if d.MCP != nil {
+		r.Any("/mcp", gin.WrapH(d.MCP))
 	}
 	return r
 }

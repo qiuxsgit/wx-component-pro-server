@@ -118,6 +118,10 @@ func TestOfficialAIRoles(t *testing.T) {
 			t.Fatalf("%s: role=%d body=%s", item.operation, selected, body)
 		}
 	}
+	disabled = -5
+	if body := request("chat"); !strings.Contains(body, "可手动选择技能") || calls != 4 {
+		t.Fatalf("disabled chat: %s", body)
+	}
 	disabled = -2
 	if body := request("format"); !strings.Contains(body, "该角色暂未启用 Agent") || calls != 4 {
 		t.Fatalf("disabled role sent request: calls=%d body=%s", calls, body)
@@ -328,7 +332,7 @@ func TestOfficialAISendsTextBeforeParagraphEnds(t *testing.T) {
 
 func TestOfficialAIReasoningRequiresOptInAndPrecedesOutput(t *testing.T) {
 	for _, op := range []struct{ name, content, result string }{
-		{"write", "正文", "delta"}, {"format", "[]", "layout"}, {"review", "[]", "review"},
+		{"write", "正文", "delta"}, {"format", "[]", "layout"}, {"review", "[]", "review"}, {"chat", `{"type":"reply","text":"建议"}`, "reply"},
 	} {
 		t.Run(op.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

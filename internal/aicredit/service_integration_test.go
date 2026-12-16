@@ -119,6 +119,11 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Selected = &selected
+	chat := in
+	chat.Request = oaedit.Request{Operation: "chat", Instruction: "给两个思路"}
+	if _, err := service.Prepare(ctx, chat); !errors.Is(err, ErrInsufficient) || calls.Load() != 0 {
+		t.Fatalf("chat without credits must not call upstream: %v, %d", err, calls.Load())
+	}
 	if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrInsufficient) || calls.Load() != 0 {
 		t.Fatalf("insufficient must not call upstream: %v, %d", err, calls.Load())
 	}

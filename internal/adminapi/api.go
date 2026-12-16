@@ -71,6 +71,7 @@ type Deps struct {
 
 	OfficialAIModels  *oaedit.ModelRepository
 	AIAgents          *oaedit.AgentRepository
+	MCPTokens         MCPTokenManager
 	OfficialAICredits *aicredit.Repository
 
 	// AdminSession 是管理员登录会话；SetupSession 是初始化向导解锁后的短会话。
@@ -165,6 +166,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerOfficialAIModels(auth)
 	a.registerOfficialAIPrices(auth)
 	a.registerAIAgents(auth)
+	a.registerMCPTokens(auth)
 	if a.d.OfficialAICredits != nil {
 		a.registerOfficialAICredits(auth)
 	}

@@ -82,10 +82,6 @@ func TestNamedAgentPartialMergeAndActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = models.SaveModelBilling(ctx, ModelBillingInput{ProviderID: provider.ID, Model: "model1", Markup: "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	assets := make(map[string]AgentAsset)
 	for _, asset := range []struct{ kind, name, body string }{
 		{"persona", "Task2 Agent Persona", "人设"},

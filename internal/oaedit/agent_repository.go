@@ -40,6 +40,7 @@ var agentRoles = []agentRoleOption{
 	{-2, "format", "排版", -6, agentSeed{-22, -32, -52, []int64{-42}}},
 	{-3, "continue", "续写", -5, agentSeed{-23, -33, -53, []int64{-42, -41}}},
 	{-4, "review", "审稿", -7, agentSeed{-24, -34, -54, []int64{-42}}},
+	{-5, "chat", "对话", 0, agentSeed{}},
 }
 
 func RoleForOperation(operation string) (AgentRole, bool) {
@@ -398,6 +399,10 @@ func (r *AgentRepository) Resolve(ctx context.Context, role AgentRole) (AgentRun
 }
 
 func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatch, expected *int) (AgentSummary, error) {
+	return r.UpsertAgentAudited(ctx, patch, expected, nil)
+}
+
+func (r *AgentRepository) UpsertAgentAudited(ctx context.Context, patch AgentPatch, expected *int, audit ConfigAudit) (AgentSummary, error) {
 	var out AgentSummary
 	if !patch.NamePresent || strings.TrimSpace(patch.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(patch.Name)) > 80 {
 		return out, ErrAgentInput
@@ -498,22 +503,18 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 		if !validUpstreamModel(model) {
 			return ErrAgentInput
 		}
-		if providerID == 0 || patch.ProviderNamePresent || patch.ModelPresent {
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM oa_model WHERE provider_id=? AND model=?)`, providerID, model).Scan(&exists); err != nil {
+		if old.ID == 0 || providerID != old.ProviderID || model != old.Model {
+			// The provider catalog validates the binding. Local billing rows are
+			// required only when activating an Agent under enabled billing.
+			if !expectedProviderFound || model != expectedModel {
+				return ErrAgentChanged
+			}
+			current, err := readProvider(ctx, tx, providerID)
+			if err != nil {
 				return err
 			}
-			if !exists {
-				return ErrModelNotFound
-			}
-			if expectedProviderFound {
-				current, err := readProvider(ctx, tx, providerID)
-				if err != nil {
-					return err
-				}
-				if current.ID != expectedProvider.ID || current.Name != expectedProvider.Name || current.BaseURL != expectedProvider.BaseURL || current.Protocol != expectedProvider.Protocol || current.key != expectedProvider.key || current.legacyEndpoint != expectedProvider.legacyEndpoint {
-					return ErrAgentChanged
-				}
+			if current.ID != expectedProvider.ID || current.Name != expectedProvider.Name || current.BaseURL != expectedProvider.BaseURL || current.Protocol != expectedProvider.Protocol || current.key != expectedProvider.key || current.legacyEndpoint != expectedProvider.legacyEndpoint {
+				return ErrAgentChanged
 			}
 		}
 		modelName := old.ModelName
@@ -620,7 +621,7 @@ func (r *AgentRepository) UpsertAgentByName(ctx context.Context, patch AgentPatc
 		}
 		candidate.UpdatedAt = time.Now()
 		out = candidate
-		return nil
+		return recordConfigWrite(tx, audit, candidate.ID)
 	})
 	return out, err
 }

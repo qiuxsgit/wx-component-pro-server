@@ -25,7 +25,9 @@ func validateGuided(req Request) error {
 	if req.Guided == "" && len(req.ImagePreviews) == 0 {
 		return nil
 	}
-	if req.Operation != "compose" || (req.Guided != "ask" && req.Guided != "write") || len(req.ImagePreviews) > 4 {
+	compose := req.Operation == "compose" && (req.Guided == "ask" || req.Guided == "write")
+	writing := (req.Operation == "write" || req.Operation == "continue") && req.Guided == ""
+	if (!compose && !writing) || len(req.ImagePreviews) > 4 {
 		return errors.New("创作参数无效，最多支持 4 张图片")
 	}
 	for _, preview := range req.ImagePreviews {
