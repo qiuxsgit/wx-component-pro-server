@@ -83,7 +83,14 @@ func (s *Service) publish(ctx context.Context, v *mpversion.Version, token strin
 	// 微信调用和结果落库分别限时，避免网络超时或者客户端离开导致无法保存结果。
 	ctx = context.WithoutCancel(ctx)
 	call, cancel := context.WithTimeout(ctx, 15*time.Second)
-	err := s.d.Wx.Release(call, token)
+	// 手动同步和手动发布复用查单令牌，回调到实际发布时才需要取令牌。
+	var err error
+	if token == "" {
+		token, err = s.miniProgramToken(call, v.AuthorizerAppID)
+	}
+	if err == nil {
+		err = s.d.Wx.Release(call, token)
+	}
 	cancel()
 	save, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
@@ -92,7 +99,9 @@ func (s *Service) publish(ctx context.Context, v *mpversion.Version, token strin
 			v.AutoReleaseStatus = mpversion.AutoFailed
 			v.AutoReleaseError = mpversion.ReleaseUnknown
 			var apiErr *wxopen.APIError
-			if errors.As(err, &apiErr) {
+			if token == "" {
+				v.AutoReleaseError = "获取小程序令牌失败，未发起发布"
+			} else if errors.As(err, &apiErr) {
 				reason := []rune(fmt.Sprintf("微信接口返回错误：%d %s", apiErr.ErrCode, apiErr.ErrMsg))
 				v.AutoReleaseError = string(reason[:min(len(reason), 512)])
 			}

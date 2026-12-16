@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
@@ -111,15 +112,11 @@ func TestAutoReleaseFailureAndManual(t *testing.T) {
 	}
 }
 
-func TestAutoReleaseCallbackChecksAuditAndExcludesConcurrentRelease(t *testing.T) {
+func TestAutoReleaseCallbackSkipsAuditQueryAndExcludesConcurrentRelease(t *testing.T) {
 	svc, wx, vs := autoFixture(t)
 	h := mpdev.NewAuditSuccessHandler(svc, discardLogger())
-	msg := &callback.Message{AuthorizerAppid: testAppID, SuccTime: 1700000013}
-	wx.latestAudit.AuditID = 10
-	if err := h.Handle(t.Context(), msg); err != nil || vs.rows[0].Stage != mpversion.StageAuditing || wx.releaseCalls != 0 {
-		t.Fatal(err, vs.rows[0])
-	}
-	wx.latestAudit.AuditID = 11
+	msg := &callback.Message{AuthorizerAppid: testAppID, SuccTime: time.Now().Unix()}
+	wx.latestAudit.Status = wxopen.AuditStatusPending
 	entered, finish := make(chan struct{}), make(chan struct{})
 	wx.releaseHook = func(ctx context.Context) {
 		close(entered)
@@ -136,6 +133,9 @@ func TestAutoReleaseCallbackChecksAuditAndExcludesConcurrentRelease(t *testing.T
 	cancel()
 	select {
 	case <-entered:
+		if wx.latestCalls != 0 || vs.rows[0].AutoReleaseStatus != mpversion.AutoRunning {
+			t.Errorf("审核查询次数 %d，版本 %+v", wx.latestCalls, vs.rows[0])
+		}
 	case <-time.After(time.Second):
 		t.Fatal("release did not start")
 	}
@@ -157,9 +157,33 @@ func TestAutoReleaseCallbackChecksAuditAndExcludesConcurrentRelease(t *testing.T
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if wx.releaseCalls != 1 || vs.rows[0].Stage != mpversion.StageReleased {
+	if err := h.Handle(t.Context(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if wx.releaseCalls != 1 || vs.rows[0].Stage != mpversion.StageReleased || vs.rows[0].AutoReleaseStatus != mpversion.AutoSuccess {
 		t.Fatal(wx.releaseCalls, vs.rows[0])
 	}
+}
+
+func TestAutoReleaseCallbackTokenFailureKeepsApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, wx, vs := autoFixture(t)
+		svc := mpdev.NewService(mpdev.Deps{
+			Wx: wx, Versions: vs, Profiles: &fakeProfiles{accountType: 2},
+			AuthToken: fakeAuthToken{err: context.DeadlineExceeded}, Logger: discardLogger(),
+		})
+		h := mpdev.NewAuditSuccessHandler(svc, discardLogger())
+		msg := &callback.Message{AuthorizerAppid: testAppID, SuccTime: time.Now().Unix()}
+		if err := h.Handle(t.Context(), msg); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		v := vs.rows[0]
+		if v.Stage != mpversion.StageAuditOK || v.AutoReleaseStatus != mpversion.AutoFailed ||
+			!strings.Contains(v.AutoReleaseError, "令牌") || wx.releaseCalls != 0 {
+			t.Fatal(v, wx.releaseCalls)
+		}
+	})
 }
 
 func TestAutoReleaseExpiredRunning(t *testing.T) {
@@ -182,10 +206,13 @@ func TestLateSuccessAfterSyncDoesNotApproveNextAudit(t *testing.T) {
 	if _, err := svc.SetAutoRelease(ctx, testAppID, 1, 11, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SyncFromWeixin(ctx, testAppID); err != nil {
+	if _, err := svc.Commit(ctx, testAppID, mpdev.CommitInput{UserVersion: "B"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Commit(ctx, testAppID, mpdev.CommitInput{UserVersion: "B"}); err != nil {
+	// B 在 A 审核期间已上传，A 的通过通知晚于手动同步和 B 提审到达。
+	committed := time.Unix(1700000000, 0)
+	vs.rows[1].CommittedAt = &committed
+	if _, err := svc.SyncFromWeixin(ctx, testAppID); err != nil {
 		t.Fatal(err)
 	}
 	wx.auditID = 12

@@ -1,6 +1,7 @@
 package mpdev
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -19,8 +20,7 @@ import (
 // [重要] 这三个事件走的是**授权方**回调（MsgType=event + Event），
 // 报文体里没有 authorizer_appid —— 它由管线从 URL 路径补进 Message.AuthorizerAppid。
 
-// auditResultHandler 处理审核通过 / 驳回。两者只差落哪个 stage 与取哪个时间戳，
-// 因此共用一个类型：结构上就不可能日后各自漂移。
+// auditResultHandler 处理审核通过和驳回，共用账号锁和审核结果写入逻辑。
 type auditResultHandler struct {
 	svc    *Service
 	stage  string
@@ -62,30 +62,39 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 		return err
 	}
 
-	// 事件不带单号。同步后迟到的旧事件不能套到下一张审核单上。
-	token, err := h.svc.miniProgramToken(ctx, appID)
-	if err != nil {
-		h.logger.Warn("未能取号核验审核单，请同步审核", "appid", appID)
-		return nil
+	// 微信查询结果可能滞后于通知。通过事件直接推进当前在审版本。
+	var row *mpversion.Version
+	if h.stage == mpversion.StageAuditOK {
+		row, err = latestOrNil(h.svc.d.Versions.LatestByStage(ctx, appID, mpversion.StageAuditing))
+		if err != nil {
+			return err
+		}
+		if row != nil && row.CommittedAt != nil && at.Unix() < row.CommittedAt.Unix() {
+			return nil
+		}
 	}
-	audit, err := h.svc.d.Wx.GetLatestAuditStatus(ctx, token)
-	if err != nil || audit == nil || audit.AuditID == 0 {
-		h.logger.Warn("未能核验微信审核单，请同步审核", "appid", appID)
-		return nil
-	}
-	if stage, done := stageFromAuditStatus(audit.Status); !done || stage != h.stage || at.Unix() < audit.SubmitAuditTime {
-		return nil
-	}
-	row, err := h.svc.rowForAudit(ctx, appID, audit.AuditID, audit.UserVersion)
-	if err != nil || row == nil {
-		return err
-	}
-	reason, screenshot := audit.Reason, audit.ScreenShot
-	if reason == "" {
-		reason = m.Reason
-	}
-	if screenshot == "" {
-		screenshot = m.ScreenShot
+	reason, screenshot := m.Reason, m.ScreenShot
+	if row == nil {
+		// 驳回时取微信反馈，本地无在审记录时查单号补录外部提审。
+		token, err := h.svc.miniProgramToken(ctx, appID)
+		if err != nil {
+			h.logger.Warn("未能取号核验审核单，请同步审核", "appid", appID)
+			return nil
+		}
+		audit, err := h.svc.d.Wx.GetLatestAuditStatus(ctx, token)
+		if err != nil || audit == nil || audit.AuditID == 0 {
+			h.logger.Warn("未能核验微信审核单，请同步审核", "appid", appID)
+			return nil
+		}
+		if stage, done := stageFromAuditStatus(audit.Status); !done || stage != h.stage || at.Unix() < audit.SubmitAuditTime {
+			return nil
+		}
+		row, err = h.svc.rowForAudit(ctx, appID, audit.AuditID, audit.UserVersion)
+		if err != nil || row == nil {
+			return err
+		}
+		reason = cmp.Or(audit.Reason, reason)
+		screenshot = cmp.Or(audit.ScreenShot, screenshot)
 	}
 	applied, err = h.svc.recordAudit(ctx, row, h.stage, reason, screenshot, at)
 	if err != nil || !applied {
@@ -96,7 +105,8 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 		background = true
 		go func() {
 			defer unlock()
-			_ = h.svc.autoRelease(ctx, row, token, "callback")
+			// 发布结果由 autoRelease 记录，回调无需重推。
+			_ = h.svc.autoRelease(ctx, row, "", "callback")
 		}()
 	}
 	return nil
@@ -106,17 +116,14 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 // 重推窗口只有 20 秒，最近几行足够；回放更久以前的事件时多看一些行也不贵。
 const recentAuditScan = 20
 
-// alreadyApplied 判断同一条审核结果是否已经落在某个版本行上：
-// 该行已离开审核中（通过、驳回或之后已发布），且审核时间与事件时间相同。
-//
-// 报文里没有 audit_id，事件时间（SuccTime / FailTime）是唯一能对上号的值。
+// 回调不带单号。手动同步记的是同步时间，早于这次同步的通过通知也属于旧单。
 func (h *auditResultHandler) alreadyApplied(ctx context.Context, appID string, at time.Time) (bool, error) {
 	rows, err := h.svc.d.Versions.List(ctx, appID, false, recentAuditScan, 0)
 	if err != nil {
 		return false, fmt.Errorf("mpdev.auditResultHandler 查已记结果: %w", err)
 	}
 	for _, r := range rows {
-		if r.Stage != mpversion.StageAuditing && r.AuditedAt != nil && r.AuditedAt.Unix() == at.Unix() {
+		if r.Stage != mpversion.StageAuditing && r.AuditedAt != nil && r.AuditedAt.Unix() >= at.Unix() {
 			return true, nil
 		}
 	}

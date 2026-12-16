@@ -16,7 +16,8 @@ func TestAuditSuccessHandlerMovesRowToAuditOK(t *testing.T) {
 	_ = vs.Insert(ctx, &mpversion.Version{
 		AuthorizerAppID: testAppID, Stage: mpversion.StageAuditing, AuditID: 11, UserVersion: "1.0",
 	})
-	h := mpdev.NewAuditSuccessHandler(newService(t, &fakeWx{latestAudit: &wxopen.AuditStatus{AuditID: 11}}, vs), discardLogger())
+	wx := &fakeWx{latestErr: context.DeadlineExceeded}
+	h := mpdev.NewAuditSuccessHandler(newService(t, wx, vs), discardLogger())
 
 	err := h.Handle(ctx, &callback.Message{
 		MsgType: "event", Event: callback.EventWeappAuditSuccess,
@@ -27,6 +28,9 @@ func TestAuditSuccessHandlerMovesRowToAuditOK(t *testing.T) {
 	}
 	if vs.rows[0].Stage != mpversion.StageAuditOK {
 		t.Errorf("stage = %s, want audit_ok", vs.rows[0].Stage)
+	}
+	if wx.latestCalls != 0 || wx.releaseCalls != 0 {
+		t.Errorf("关闭自动发布时查询审核 %d 次，发布 %d 次", wx.latestCalls, wx.releaseCalls)
 	}
 	// 用事件自带的时间戳，重放历史事件时时间才对。
 	if vs.rows[0].AuditedAt == nil || vs.rows[0].AuditedAt.Unix() != 1700000000 {

@@ -142,6 +142,7 @@ type fakeWx struct {
 	revertCalls   int
 	revertArg     string
 	latestAudit   *wxopen.AuditStatus
+	latestCalls   int
 	latestErr     error
 	history       []wxopen.HistoryVersion
 	historyErr    error
@@ -189,6 +190,7 @@ func (f *fakeWx) UndoCodeAudit(context.Context, string) error {
 }
 
 func (f *fakeWx) GetLatestAuditStatus(context.Context, string) (*wxopen.AuditStatus, error) {
+	f.latestCalls++
 	return f.latestAudit, f.latestErr
 }
 
