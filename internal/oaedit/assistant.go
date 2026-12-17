@@ -78,6 +78,7 @@ type ToolCall struct {
 }
 type ToolResult struct {
 	ToolCall
+	Status    string     `json:"status,omitempty"`
 	NameLabel string     `json:"-"`
 	Text      string     `json:"text,omitempty"`
 	Items     []Material `json:"items,omitempty"`
@@ -134,6 +135,9 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 	req.Assistant = &input
 	progress := ""
 	for round := 0; round < MaxChatRounds; round++ {
+		if err := Validate(req); err != nil {
+			return &StageError{"chat", "material_limit"}
+		}
 		if err := req.Tools.Recheck(ctx, req.Materials); err != nil {
 			return err
 		}
@@ -178,7 +182,7 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 					return err
 				}
 				req.Assistant.Vision = false
-				req.Materials = append(req.Materials, ToolResult{ToolCall: result.ToolCall, NameLabel: "vision_disabled"})
+				req.Materials = append(req.Materials, ToolResult{ToolCall: result.ToolCall, Status: "vision_disabled"})
 				continue
 			}
 			res, preview, err := req.Tools.Browse(ctx, result.ToolCall)
@@ -194,9 +198,6 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 			progress = res.NameLabel
 			req.Materials = append(req.Materials, res)
 
-			if err = Validate(req); err != nil {
-				return &StageError{"chat", "material_limit"}
-			}
 			continue
 		case "clarify", "request_access", "ask_user":
 			qs := result.Questions

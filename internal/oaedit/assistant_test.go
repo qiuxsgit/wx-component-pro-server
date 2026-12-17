@@ -89,3 +89,17 @@ func TestAssistantFallsBackToText(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantDisabledVisionAlsoChecksBudget(t *testing.T) {
+	f := new(assistantFixture)
+	calls := 0
+	model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error {
+		calls++
+		return emit(`{"type":"tool","name":"view_image","project_id":"3","node_id":"7"}`)
+	})
+	req := Request{Operation: "chat", Tools: f, Assistant: &AssistantInput{}}
+	req.Instruction = strings.Repeat("字", maxInput-assistantSize(req))
+	if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}
