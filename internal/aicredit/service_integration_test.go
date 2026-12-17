@@ -330,6 +330,34 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		source != "official" || cost != "0.02000000000000" || output != 1000 {
 		t.Fatalf("capped billing must retain official usage and cost: source=%s cost=%s output=%d err=%v", source, cost, output, err)
 	}
+
+	t.Run("assistant tool rounds settle once before waiting", func(t *testing.T) {
+		if _, err := credits.Adjust(ctx, Adjustment{WorkspaceID: workspace, ActorID: 3, RequestKey: "assistant-topup", Points: 100, Reason: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		in.Key = "7e5f45b1-6a20-42ae-957d-6525fd4d1bed"
+		in.Request = oaedit.Request{Operation: "chat", Instruction: "查看资料", Assistant: &oaedit.AssistantInput{Conversation: "c", Article: "a", Revision: "v"}}
+		r, err := service.Prepare(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := calls.Load()
+		for range 2 {
+			if err := r.Stream(ctx, "test", "{}", func(oaedit.ModelDelta) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) {
+			t.Fatal(err)
+		}
+		entry, err := credits.Entry(ctx, workspace, r.ID())
+		if err != nil || entry.State != Settled || len(entry.Stages) != 2 || entry.Points != 6 || calls.Load()-before != 2 {
+			t.Fatalf("rounds=%d points=%d calls=%d err=%v", len(entry.Stages), entry.Points, calls.Load()-before, err)
+		}
+	})
 }
 
 func TestImageQuoteAndSettlementAtomicallyUsePinnedPrice(t *testing.T) {
