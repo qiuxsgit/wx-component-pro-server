@@ -36,6 +36,13 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.GET("/domain", a.mpGetDomain)
 	a.write(mp, http.MethodPost, "/domain", string(tenantperm.MPDomain), a.mpSetDomain)
 	mp.GET("/privacy", a.mpGetPrivacy)
+	for _, r := range a.categoryRoutes("") {
+		if r.Method == http.MethodGet {
+			mp.GET(r.Path, r.Handler)
+		} else {
+			a.write(mp, r.Method, r.Path, string(r.Permission), r.Handler)
+		}
+	}
 	a.write(mp, http.MethodPost, "/privacy", string(tenantperm.MPPrivacy), a.mpSetPrivacy)
 	a.write(mp, http.MethodPost, "/privacy/file", "mp.privacy.file.upload", a.mpUploadPrivacyFile)
 	a.write(mp, http.MethodPost, "/sync", string(tenantperm.MPAudit), a.mpSync)
@@ -222,6 +229,10 @@ func (a *API) mpSubmitAudit(c *gin.Context, canRelease func(*gin.Context) bool) 
 		return
 	}
 
+	if len(req.ItemList) > 5 {
+		httpx.ErrorL(c, http.StatusBadRequest, "最多选择 5 个提审类目")
+		return
+	}
 	if req.AutoRelease {
 		if canRelease != nil && !canRelease(c) {
 			return

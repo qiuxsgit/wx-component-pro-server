@@ -833,3 +833,23 @@ func (f *fakeRegistry) Reconcile(context.Context) (*reconcile.Report, error) {
 	}
 	return &reconcile.Report{}, nil
 }
+
+func (*fakeMPDev) Categories(ctx context.Context, appID string) (*wxopen.CategoryList, error) {
+	return &wxopen.CategoryList{}, nil
+}
+
+func (*fakeMPDev) CategoryOptions(ctx context.Context, appID string) ([]wxopen.CategoryOption, error) {
+	return nil, nil
+}
+
+func (*fakeMPDev) AuditCategories(ctx context.Context, appID string) ([]wxopen.AuditCategory, error) {
+	return nil, nil
+}
+
+func (*fakeMPDev) ChangeCategory(ctx context.Context, appID, action string, in wxopen.CategoryInput) error {
+	return nil
+}
+
+func (*fakeMPDev) UploadCategoryFile(ctx context.Context, appID, name string, file io.Reader) (string, error) {
+	return "temp", nil
+}

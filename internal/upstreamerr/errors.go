@@ -30,6 +30,8 @@ func MPFail(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusConflict, mpdev.ErrVersionChanged.Error())
 	case errors.Is(err, mpdev.ErrVersionBusy):
 		httpx.ErrorL(c, http.StatusConflict, mpdev.ErrVersionBusy.Error())
+	case errors.Is(err, mpdev.ErrCategoryPermission), errors.Is(err, mpdev.ErrAuditCategoryPermission):
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, mpdev.ErrNotMiniProgram):
 		// 公众号访问小程序端点：400 而不是静默返回空（设计 §10）。
 		httpx.ErrorS(c, httpx.SubNotMiniProgram, "该授权方不是小程序，没有代小程序开发能力")

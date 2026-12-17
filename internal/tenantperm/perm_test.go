@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 16 {
-		t.Errorf("清单有 %d 项，want 16", len(seen))
+	if len(seen) != 17 {
+		t.Errorf("清单有 %d 项，want 17", len(seen))
 	}
 }
 
@@ -60,8 +60,8 @@ func TestGrantable(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 16 {
-		t.Errorf("admin 默认 %d 项，want 16", len(got))
+	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 17 {
+		t.Errorf("admin 默认 %d 项，want 17", len(got))
 	}
 	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPAudit}
 	if got := tenantperm.Defaults(tenantperm.RoleUser); !reflect.DeepEqual(got, want) {

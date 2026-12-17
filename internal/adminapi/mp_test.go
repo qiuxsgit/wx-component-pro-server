@@ -383,3 +383,63 @@ func TestAutoReleaseAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestMPCategoryValidation(t *testing.T) {
+	r := mpRouterWith(t, &fakeMPDev{})
+	for _, tt := range []struct {
+		action, body string
+		code         int
+	}{
+		{"add", `{"first":1,"second":2}`, 200},
+		{"delete", `{"first":1}`, 400},
+		{"modify", `{"first":1,"second":2}`, 400},
+		{"modify", `{"first":1,"second":2,"certificates":[{"key":"证件","value":"temp"}]}`, 200},
+		{"add", `{"first":1,"second":2,"certificates":[{"key":"证件","value":""}]}`, 400},
+	} {
+		e := decode(t, doAuthed(r, "POST", "/api/admin/v1/authorizers/"+mpAppID+"/categories/"+tt.action, tt.body))
+		if e.Code != tt.code {
+			t.Errorf("%s %s: %+v", tt.action, tt.body, e)
+		}
+	}
+}
+
+func TestMPAuditCategoryLimit(t *testing.T) {
+	r := mpRouterWith(t, &fakeMPDev{})
+	e := decode(t, doAuthed(r, "POST", "/api/admin/v1/authorizers/"+mpAppID+"/audit", `{"item_list":[{},{},{},{},{},{}]}`))
+	if e.Code != 400 {
+		t.Fatalf("超过 5 个提审类目: %+v", e)
+	}
+}
+
+func TestMPCategoryFiles(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		code    int
+	}{
+		{"\x89PNG\r\n\x1a\n" + strings.Repeat("a", 2<<20-8), 200},
+		{"\x89PNG\r\n\x1a\n" + strings.Repeat("a", 2<<20), 400},
+		{"<html>bad</html>", 400},
+	} {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		part, err := form.CreateFormFile("file", "license.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(tc.payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/api/admin/v1/authorizers/"+mpAppID+"/categories/file", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		req.AddCookie(&http.Cookie{Name: adminsession.CookieAdmin, Value: testAdminSessionID})
+		w := httptest.NewRecorder()
+		mpRouterWith(t, &fakeMPDev{}).ServeHTTP(w, req)
+		e := decode(t, w)
+		if e.Code != tc.code {
+			t.Fatalf("code=%d want %d", e.Code, tc.code)
+		}
+	}
+}

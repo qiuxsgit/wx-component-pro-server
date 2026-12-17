@@ -103,6 +103,7 @@ func (f *fakeVersions) Update(_ context.Context, v *mpversion.Version) error {
 
 // fakeProfiles 只回答"这个 appid 是什么类型的账号"。
 type fakeProfiles struct {
+	funcIDs     []int
 	accountType int8
 	notFound    bool
 }
@@ -111,7 +112,7 @@ func (f *fakeProfiles) GetProfile(_ context.Context, appID string) (*authorizer.
 	if f.notFound {
 		return nil, authorizer.ErrNotFound
 	}
-	return &authorizer.Profile{AppID: appID, AccountType: f.accountType}, nil
+	return &authorizer.Profile{AppID: appID, AccountType: f.accountType, FuncIDs: f.funcIDs}, nil
 }
 
 type fakeToken struct {
@@ -302,4 +303,24 @@ func (f *fakeVersions) MarkReleased(ctx context.Context, v *mpversion.Version, n
 		}
 	}
 	return nil
+}
+
+func (*fakeWx) Categories(ctx context.Context, appID string) (*wxopen.CategoryList, error) {
+	return &wxopen.CategoryList{}, nil
+}
+
+func (*fakeWx) CategoryOptions(ctx context.Context, appID string) ([]wxopen.CategoryOption, error) {
+	return nil, nil
+}
+
+func (*fakeWx) AuditCategories(ctx context.Context, appID string) ([]wxopen.AuditCategory, error) {
+	return nil, nil
+}
+
+func (*fakeWx) ChangeCategory(ctx context.Context, appID, action string, in wxopen.CategoryInput) error {
+	return nil
+}
+
+func (*fakeWx) UploadCategoryFile(ctx context.Context, appID, name string, file io.Reader) (string, error) {
+	return "temp", nil
 }

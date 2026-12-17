@@ -34,7 +34,7 @@ type AuthorizerRoute struct {
 // Routes are relative to the tenant's /authorizers/:appid. userapi adds scope and audit.
 func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Context) int64) []AuthorizerRoute {
 	a := &h.api
-	return []AuthorizerRoute{
+	return append(a.categoryRoutes(member), []AuthorizerRoute{
 		{"GET", "", member, a.getAuthorizer},
 		{"GET", "/funcinfo", member, a.getAuthorizerFuncInfo},
 		{"GET", "/slots", member, a.mpSlots},
@@ -54,7 +54,7 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 		{"DELETE", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.deleteEndpointFor(c, &id) }},
 		{"POST", "/endpoint/secret", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.rotateEndpointFor(c, &id) }},
 		{"POST", "/token/refresh", tenantperm.TokenRefresh, h.refreshToken},
-	}
+	}...)
 }
 
 // CommitIfVisible validates the parsed template ID before invoking the upload service.

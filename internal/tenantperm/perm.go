@@ -65,6 +65,7 @@ const (
 	AuthorizerUnbind      Key = "authorizer.unbind"
 	OplogView             Key = "oplog.view"
 	MPCodeCommit          Key = "mp.code.commit"
+	MPCategoryManage      Key = "mp.category.manage"
 	MPAudit               Key = "mp.audit"
 	MPRelease             Key = "mp.release"
 	DispatchManage        Key = "dispatch.manage"
@@ -109,6 +110,7 @@ var catalog = []Permission{
 	{AuthorizerUnbind, "解除授权方的归属", RoleAdmin, true, false},
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},
+	{MPCategoryManage, "管理小程序服务类目和资质", RoleUser, true, false},
 	{MPAudit, "提审、撤回审核、与微信校准", RoleUser, true, true},
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
