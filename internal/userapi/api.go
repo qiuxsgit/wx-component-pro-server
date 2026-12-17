@@ -23,6 +23,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -56,6 +57,7 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	Projects   *project.Store
 	AccessKeys AccessKeyStore
 	KeyBox     *secretbox.Box
 	KeyTokens  interface {
@@ -130,6 +132,8 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
 	a.registerAccessKeys(g, protected)
+	a.registerProjects(protected)
+	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)
 	a.registerAuthorizers(protected)
 	a.registerOfficialContent(protected)

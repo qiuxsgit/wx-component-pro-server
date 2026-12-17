@@ -1,0 +1,54 @@
+package userapi
+
+import (
+	"strconv"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"github.com/gin-gonic/gin"
+)
+
+func (a *API) registerProjectTokens(g *gin.RouterGroup) {
+	const base = "/tenants/:tid/mcp-tokens"
+	s := a.deps.Projects
+	a.reg(g, "GET", base, PermMember, "", func(c *gin.Context) {
+		items, err := s.Tokens(c.Request.Context(), projectActor(c))
+		projectResult(c, gin.H{"items": items}, err)
+	})
+	mutate := func(c *gin.Context) {
+		if c.GetHeader("X-Workspace-Request") != "1" {
+			httpx.ErrorL(c, 400, "请在工作台内操作")
+			return
+		}
+		actor, ctx := projectActor(c), c.Request.Context()
+		var id int64
+		if c.Param("id") != "" {
+			var ok bool
+			id, ok = parseID(c, c.Param("id"))
+			if !ok {
+				return
+			}
+			if c.Request.Method == "POST" {
+				oplog.SetDetail(c, gin.H{"token_id": c.Param("id")})
+				projectResult(c, nil, s.Revoke(ctx, actor, id))
+				return
+			}
+		}
+		var token project.Token
+		if !bind(c, &token) {
+			return
+		}
+		token.ID = id
+		secret, err := s.SaveToken(ctx, actor, &token)
+		out := gin.H{"id": strconv.FormatInt(token.ID, 10)}
+		oplog.SetDetail(c, gin.H{"token_id": out["id"]})
+		if secret != "" {
+			out["secret"] = secret
+		}
+		projectResult(c, out, err)
+	}
+	a.reg(g, "POST", base, PermMember, "project.token.create", mutate)
+	a.reg(g, "PUT", base+"/:id", PermMember, "project.token.update", mutate)
+	a.reg(g, "POST", base+"/:id/revoke", PermMember, "project.token.revoke", mutate)
+}

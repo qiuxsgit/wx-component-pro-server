@@ -19,6 +19,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
@@ -35,6 +36,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
+		Projects:         &project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS},
 		KeyBox:           box,
 		AccessKeys:       tenants,
 		KeyTokens:        registry.AuthorizerTokenProvider(),

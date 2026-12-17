@@ -23,6 +23,16 @@ const columns = `id, actor_type, actor_id, actor_name, tenant_id, authorizer_app
 
 // Append 分配主键并追加操作日志。
 func (r *Repository) Append(ctx context.Context, rec Record) error {
+	return r.appendTo(ctx, r.db, rec)
+}
+
+func (r *Repository) AppendTx(ctx context.Context, tx *sql.Tx, rec Record) error {
+	return r.appendTo(ctx, tx, rec)
+}
+
+func (r *Repository) appendTo(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, rec Record) error {
 	var detail []byte
 	if rec.Detail != nil {
 		var err error
@@ -37,7 +47,7 @@ func (r *Repository) Append(ctx context.Context, rec Record) error {
 		requestID = string(runes[:64])
 	}
 	return r.ids.Insert(ctx, "operation_log", func(id int64) error {
-		_, err := r.db.ExecContext(ctx, `INSERT INTO operation_log (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := db.ExecContext(ctx, `INSERT INTO operation_log (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, rec.Actor.Type, rec.Actor.ID, rec.Actor.Name, rec.Target.TenantID, rec.Target.AppID,
 			rec.Action, detail, rec.Result, rec.ErrorCode, requestID, rec.IP, rec.CreatedAt.Local())
 		return err

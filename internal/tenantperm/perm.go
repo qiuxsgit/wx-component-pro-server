@@ -58,6 +58,10 @@ type Key string
 
 // 可配置的权限点。owner 专属操作（转让、注销、改权限、管 admin、改角色）不在此列。
 const (
+	ProjectRead           Key = "project.read"
+	ProjectEdit           Key = "project.edit"
+	ProjectCreate         Key = "project.create"
+	ProjectAssign         Key = "project.assign"
 	TenantUpdate          Key = "tenant.update"
 	MemberManage          Key = "member.manage"
 	MemberAssign          Key = "member.assign"
@@ -104,6 +108,10 @@ type Permission struct {
 // catalog 的顺序就是接口返回与落库的顺序。上限为 admin 的都与「管人、管归属」有关，
 // user 永远拿不到，所以 user 没有办法给自己提权。
 var catalog = []Permission{
+	{ProjectRead, "查看已分配的项目和资料", RoleUser, false, false},
+	{ProjectEdit, "编辑项目和资料", RoleUser, false, false},
+	{ProjectCreate, "创建项目", RoleAdmin, false, false},
+	{ProjectAssign, "分配项目成员", RoleAdmin, false, false},
 	{TenantUpdate, "修改租户资料", RoleAdmin, true, false},
 	{MemberManage, "邀请或移除 user、撤回邀请", RoleAdmin, true, false},
 	{MemberAssign, "给 user 分配授权方", RoleAdmin, true, false},

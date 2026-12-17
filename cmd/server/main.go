@@ -30,6 +30,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/projectmcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/router"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -195,6 +197,7 @@ func run() error {
 		PublicSite:    settings,
 		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, imageJobs),
 		ToAPIsWebhook: newToAPIsWebhook(models, imageJobs),
+		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS}, oplog.NewRepository(db, ids), cfg.ProjectMCPOrigin),
 		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, cfg.MCPPublicOrigin),
 	})
 

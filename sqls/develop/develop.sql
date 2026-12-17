@@ -920,3 +920,42 @@ title 应让读者知道这篇文章能回答什么，并与正文一致，最�
 ) AS s(id,kind,stage,name,content)
 LEFT JOIN oa_prompt p ON p.kind=s.kind AND p.name=s.name
 WHERE p.id IS NULL;
+
+-- 工作空间项目。成员绑定 tenant_member.id，离开再加入不会恢复旧授权。
+CREATE TABLE IF NOT EXISTS workspace_project (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL, name VARCHAR(128) NOT NULL,
+ icon VARCHAR(32) NOT NULL DEFAULT '', description TEXT NOT NULL, creator_id BIGINT NOT NULL,
+ version INT NOT NULL DEFAULT 1, created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+ UNIQUE KEY uk_project_name (tenant_id,name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS project_member (
+ id BIGINT NOT NULL PRIMARY KEY, project_id BIGINT NOT NULL, member_id BIGINT NOT NULL,
+ UNIQUE KEY uk_project_member(project_id,member_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS project_authorizer (
+ id BIGINT NOT NULL PRIMARY KEY, project_id BIGINT NOT NULL, appid VARCHAR(32) NOT NULL,
+ UNIQUE KEY uk_project_app(project_id,appid), KEY idx_project_app(appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS project_node (
+ id BIGINT NOT NULL PRIMARY KEY, project_id BIGINT NOT NULL, parent_id BIGINT NOT NULL DEFAULT 0,
+ name VARCHAR(128) NOT NULL, kind VARCHAR(12) NOT NULL, body MEDIUMTEXT NULL,
+ gfs_id BIGINT NULL, gfs_origin VARCHAR(512) NULL, version INT NOT NULL DEFAULT 1,
+ updated_at DATETIME(6) NOT NULL, UNIQUE KEY uk_project_node(project_id,parent_id,name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS project_mcp_token (
+ id BIGINT NOT NULL PRIMARY KEY, member_id BIGINT NOT NULL, name VARCHAR(64) NOT NULL,
+ digest BINARY(32) NOT NULL, fingerprint CHAR(8) NOT NULL,
+ all_projects BOOLEAN NOT NULL, project_ids JSON NOT NULL, can_write BOOLEAN NOT NULL,
+ version INT NOT NULL DEFAULT 1, created_at DATETIME(6) NOT NULL, revoked_at DATETIME(6) NULL,
+ UNIQUE KEY uk_project_digest(digest), KEY idx_project_token_owner(member_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -130,'tool','project_mcp','project_list_projects',0,'列出当前用户和令牌同时有权读取的项目，包含项目简介、图标与可见微信账号。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_list_projects');
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -131,'tool','project_mcp','project_list_files',0,'传入 project_id 获取目录树节点，parent_id 为字符串 0 表示根目录。可用 query 搜索名称和正文。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_list_files');
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -132,'tool','project_mcp','project_read_file',0,'按 project_id 与节点 id 读取正文 text 或原图 image（Base64）及当前版本 version。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_read_file');
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -133,'tool','project_mcp','project_create_file',0,'在 project_id 和 parent_id 下创建文件或目录。根目录使用字符串 0。kind 为 dir、text 或 image。name 带扩展名，Markdown 和 TXT 用 text，PNG 和 JPEG 用 image（原图 Base64）。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_create_file');
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -134,'tool','project_mcp','project_update_file',0,'更新 project_id 下指定 id 的文件或目录，使用读取到的 version、kind、目标 parent_id 及 name。省略 text 和 image 只移动或改名，传入时替换全文或 Base64 原图。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_update_file');
+INSERT INTO oa_prompt(id,kind,stage,name,current_version_id,content) SELECT -135,'tool','project_mcp','project_delete_file',0,'按 project_id、节点 id 和读取到的 version 删除资料。目录会连同子项一起删除，仅在用户明确要求删除时调用。' WHERE NOT EXISTS(SELECT 1 FROM oa_prompt WHERE kind='tool' AND name='project_delete_file');
