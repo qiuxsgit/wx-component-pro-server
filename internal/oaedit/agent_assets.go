@@ -30,10 +30,17 @@ type AgentAsset struct {
 }
 
 func validAssetKind(kind string) bool {
-	return kind == "persona" || kind == "work" || kind == "rule" || kind == "skill"
+	return sharedFragment(kind) || kind == "persona" || kind == "work" || kind == "rule" || kind == "skill"
 }
 
-const assetReferences = `a.persona_id=p.id OR a.work_id=p.id OR
+func sharedFragment(kind string) bool {
+	return kind == "common" || kind == "output" || kind == "tool" || kind == "scene"
+}
+
+const assetReferences = `(p.kind IN ('common','output','tool','scene') AND
+ (p.stage='all' OR p.stage='writing' AND a.role_id IN (-1,-3) OR p.stage=CASE a.role_id
+ WHEN -1 THEN 'write' WHEN -2 THEN 'format' WHEN -3 THEN 'continue' WHEN -4 THEN 'review' WHEN -5 THEN 'chat' END))
+ OR a.persona_id=p.id OR a.work_id=p.id OR
 	JSON_CONTAINS(a.rule_ids,CAST(p.id AS JSON)) OR JSON_CONTAINS(a.skill_ids,CAST(p.id AS JSON))`
 
 func (r *AgentRepository) ListAssets(ctx context.Context, kind string) ([]AgentAsset, error) {
@@ -84,6 +91,9 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 	var out AgentAsset
 	err = r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		if id == 0 {
+			if sharedFragment(kind) {
+				return ErrAssetInput
+			}
 			out = AgentAsset{Kind: kind, Name: name, Content: body, Version: 1, UpdatedAt: time.Now()}
 			return r.models.ids.Insert(ctx, "oa_prompt", func(newID int64) error {
 				out.ID = newID
@@ -102,17 +112,17 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 		var version int
 		var updated sql.NullTime
 		var references int
-		if err := tx.QueryRowContext(ctx, `SELECT p.content,COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),
+		if err := tx.QueryRowContext(ctx, `SELECT p.name,p.content,COALESCE((SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),0),(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id),
 			(SELECT COUNT(*) FROM oa_ai_agent a WHERE `+assetReferences+`)
 			FROM oa_prompt p WHERE p.id=? AND p.kind=? FOR UPDATE`, id, kind).
-			Scan(&currentContent, &version, &updated, &references); err != nil {
+			Scan(&out.Name, &currentContent, &version, &updated, &references); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrPromptNotFound
 			}
 			return err
 		}
-		if err := checkSharedAssetLengthWithContent(ctx, tx, id, body); err != nil {
-			return err
+		if sharedFragment(kind) && name != out.Name {
+			return ErrAssetInput
 		}
 		versionID, err := r.models.ids.Next(ctx, "oa_prompt_version")
 		if err != nil {
@@ -125,75 +135,34 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 		if _, err := tx.ExecContext(ctx, `UPDATE oa_prompt SET name=?,content=?,current_version_id=? WHERE id=?`, name, body, versionID, id); err != nil {
 			return err
 		}
+		if err := checkReferencingAgents(ctx, tx, id); err != nil {
+			return err
+		}
 		out = AgentAsset{ID: id, Kind: kind, Name: name, Content: body, References: references, Version: next, UpdatedAt: time.Now()}
 		return nil
 	})
 	return out, err
 }
 
-func checkSharedAssetLengthWithContent(ctx context.Context, tx *sql.Tx, id int64, replacement string) error {
-	rows, err := tx.QueryContext(ctx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE r.active_agent_id=a.id AND (`+assetReferences+`)`, id)
+func checkReferencingAgents(ctx context.Context, tx *sql.Tx, id int64) error {
+	rows, err := tx.QueryContext(ctx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE (`+assetReferences+`)`, id)
 	if err != nil {
 		return err
 	}
 	defer rows.Close() //nolint:errcheck // Read-only cursor.
-	var active []AgentSummary
+	var agents []AgentSummary
 	for rows.Next() {
 		item, err := scanAgent(rows)
 		if err != nil {
 			return err
 		}
-		active = append(active, item)
+		agents = append(agents, item)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, item := range active {
-		prompts, err := readAgentPrompts(ctx, tx, item)
-		if err != nil {
-			return err
-		}
-		if replacement != "" {
-			if item.PersonaID == id {
-				prompts.Persona = replacement
-			}
-			if item.WorkID == id {
-				prompts.Work = replacement
-			}
-			rules, err := stringsToIDs(item.RuleIDs)
-			if err != nil {
-				return err
-			}
-			ruleBodies := make([]string, 0, len(rules))
-			for _, ruleID := range rules {
-				var ruleBody string
-				if err := tx.QueryRowContext(ctx, `SELECT content FROM oa_prompt WHERE id=? AND kind='rule' AND content IS NOT NULL`, ruleID).Scan(&ruleBody); err != nil {
-					return err
-				}
-				if ruleID == id {
-					ruleBody = replacement
-				}
-				ruleBodies = append(ruleBodies, ruleBody)
-			}
-			prompts.Rules = ruleBodies
-			skills, err := stringsToIDs(item.SkillIDs)
-			if err != nil {
-				return err
-			}
-			skillBodies := make([]string, 0, len(skills))
-			for _, skillID := range skills {
-				var skillBody string
-				if err := tx.QueryRowContext(ctx, `SELECT content FROM oa_prompt WHERE id=? AND content IS NOT NULL`, skillID).Scan(&skillBody); err != nil {
-					return err
-				}
-				if skillID == id {
-					skillBody = replacement
-				}
-				skillBodies = append(skillBodies, skillBody)
-			}
-			prompts.Skills[item.Role] = strings.Join(skillBodies, "\n\n")
-		}
-		if err := validateAgentLength(prompts, item.Role); err != nil {
+	for _, item := range agents {
+		if _, err := readAgentPrompts(ctx, tx, item); err != nil {
 			return err
 		}
 	}
@@ -220,6 +189,9 @@ func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, p
 			(SELECT MAX(hv.created_at) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
 			FROM oa_prompt p WHERE p.kind=? AND p.name=? FOR UPDATE`, kind, name).Scan(&item.ID, &item.Kind, &item.Name, &content, &item.References, &out.Version, &updated)
 		if errors.Is(err, sql.ErrNoRows) {
+			if sharedFragment(kind) {
+				return ErrPromptNotFound
+			}
 			if expected != nil || !patch.ContentPresent {
 				return ErrPromptConflict
 			}
@@ -273,11 +245,6 @@ func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, p
 		} else {
 			item.Content = content.String
 		}
-		if patch.ContentPresent || !content.Valid {
-			if err := checkSharedAssetLengthWithContent(ctx, tx, item.ID, item.Content); err != nil {
-				return err
-			}
-		}
 		if item.Content == "" {
 			return ErrAssetInput
 		}
@@ -293,6 +260,9 @@ func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, p
 		if _, err := tx.ExecContext(ctx, `UPDATE oa_prompt SET content=?,current_version_id=? WHERE id=?`, item.Content, versionID, item.ID); err != nil {
 			return err
 		}
+		if err := checkReferencingAgents(ctx, tx, item.ID); err != nil {
+			return err
+		}
 		item.UpdatedAt = time.Now()
 		out.Version = next
 		item.Version = next
@@ -304,6 +274,9 @@ func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, p
 
 func (r *AgentRepository) DeleteAsset(ctx context.Context, id int64, kind string) error {
 	return r.models.aiWrite(ctx, func(tx *sql.Tx) error {
+		if sharedFragment(kind) {
+			return ErrAIReferenced
+		}
 		refs, err := assetRefCount(ctx, tx, id, kind)
 		if err != nil {
 			return err
@@ -334,6 +307,9 @@ func (r *AgentRepository) DeleteAssetAudited(ctx context.Context, kind, name str
 		}
 		if version != expected {
 			return ErrPromptConflict
+		}
+		if sharedFragment(kind) {
+			return ErrAIReferenced
 		}
 		refs, err := assetRefCount(ctx, tx, id, kind)
 		if err != nil {

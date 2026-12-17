@@ -21,7 +21,7 @@ type ToAPIsImageSubmitter func(context.Context, oaedit.SelectedImageModel, oaedi
 type ToAPIsImageDownloader func(context.Context, string) ([]byte, error)
 
 // ToAPIsImageSubmitter and ToAPIsImageDownloader are injectable seams for the async provider.
-func (j ImageJobs) startToAPIs(ctx context.Context, scope Scope, actorID int64, in ImageJobInput, model oaedit.SelectedImageModel) (ImageJob, error) {
+func (j ImageJobs) startToAPIs(ctx context.Context, scope Scope, actorID int64, in ImageJobInput, model oaedit.SelectedImageModel, fingerprint string) (ImageJob, error) {
 	if model.Meter != oaedit.ImageCount {
 		return ImageJob{}, oaedit.ErrPriceUnavailable
 	}
@@ -29,22 +29,12 @@ func (j ImageJobs) startToAPIs(ctx context.Context, scope Scope, actorID int64, 
 		return ImageJob{}, err
 	}
 	key := revision([]string{"official-image", strconv.FormatInt(actorID, 10), in.RequestID})
-	fingerprint := revision([]string{scope.AppID, strconv.FormatInt(in.DraftID, 10), in.ArticleID, in.Purpose, in.Prompt})
-	existing, err := j.Content.Jobs.imageJobByKey(ctx, scope, actorID, in.RequestID)
-	if err == nil {
-		if existing.fingerprint != fingerprint {
-			return ImageJob{}, aicredit.ErrDuplicate
-		}
-		return j.recover(ctx, scope, existing)
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return ImageJob{}, err
-	}
 	deadline := time.Now().Add(oaedit.TotalTimeout).UTC()
 	operation := "generate_image"
 	if in.Purpose == "cover" {
 		operation = "generate_cover"
 	}
+	var err error
 	callbackURL := ""
 	if j.ToAPIsCallback != nil {
 		callbackURL, err = j.ToAPIsCallback(ctx, model.WebhookConfigured)

@@ -49,6 +49,8 @@ func toolError(err error) (string, string) {
 		return "VERSION_CONFLICT", "配置已变更，请重新读取后再保存"
 	case errors.Is(err, oaedit.ErrAIReferenced):
 		return "AI_CONFIG_REFERENCED", "配置仍被 Agent 引用"
+	case errors.Is(err, oaedit.ErrPromptMissing):
+		return "AI_PROMPT_MISSING", err.Error()
 	case errors.Is(err, oaedit.ErrPromptTooLong):
 		return "AI_PROMPT_TOO_LONG", "组装后的提示词超过长度限制"
 	case errors.Is(err, oaedit.ErrAgentBilling):

@@ -140,6 +140,32 @@ func TestDocumentBaseline(t *testing.T) {
 		if _, err := sqlscript.Execute(t.Context(), db, databaseName, statements, io.Discard); err != nil {
 			t.Fatalf("Agent migration: %v", err)
 		}
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, agent := range agents {
+			item := AgentSummary{AgentInput: AgentInput{Role: AgentRole(agent.RoleID).operation(), PersonaID: agent.Persona, WorkID: agent.Work, RuleIDs: stringifyIDs(agent.Rules), SkillIDs: stringifyIDs(agent.Skills)}}
+			if _, err := readAgentPrompts(t.Context(), tx, item); err != nil {
+				t.Fatalf("assemble migrated Agent %d: %v", agent.ID, err)
+			}
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		for key, body := range defaultPrompts().Fragments {
+			doc, err := readMarkdownResource(filepath.Join(docsDir, "fragments", key+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var content string
+			if err := db.QueryRow("SELECT content FROM oa_prompt WHERE kind=? AND name=?", doc["kind"], key).Scan(&content); err != nil {
+				t.Fatal(err)
+			}
+			if doc["name"] != key || normalizeDocumentBody(doc["body"]) != normalizeDocumentBody(body) || content != body {
+				t.Errorf("fragment %s differs from seed", key)
+			}
+		}
 		if err := assertDatabaseSeed(t, db); err != nil {
 			t.Fatal(err)
 		}
@@ -185,6 +211,9 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	}
 	const customPrompt = "测试环境的自定义材料规则"
 	const customAgent = "测试环境自定义 Agent"
+	if err := execBaseline(t, db, "UPDATE oa_prompt SET content=? WHERE name='common'", customPrompt); err != nil {
+		t.Fatal(err)
+	}
 	if err := execBaseline(t, db, `UPDATE oa_prompt SET content=? WHERE id=-42`, customPrompt); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +234,9 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 		t.Fatalf("second Agent migration replay: %v", err)
 	}
 	var content sql.NullString
+	if err := db.QueryRow("SELECT content FROM oa_prompt WHERE name='common'").Scan(&content); err != nil || content.String != customPrompt {
+		t.Fatalf("custom common reset: %v %v", content, err)
+	}
 	if err := db.QueryRowContext(t.Context(), `SELECT content FROM oa_prompt WHERE id=-42`).Scan(&content); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +264,7 @@ func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	if err := db.QueryRowContext(t.Context(), `SELECT a.persona_id,a.provider_id,a.model,a.model_name,p.name FROM oa_ai_agent a JOIN oa_ai_provider p ON p.id=a.provider_id WHERE a.id=-12`).Scan(&preservedPersona, &providerID, &upstreamModel, &modelName, &providerName); err != nil {
 		t.Fatal(err)
 	}
-	if preservedPersona != -21 || providerID != 101 || upstreamModel != "test-model" || modelName != "test-model" || providerName != "测试模型 #101" {
+	if preservedPersona != -21 || providerID != 101 || upstreamModel != "test-model" || modelName != "test-model" || providerName != "测试模型 #-101" {
 		t.Fatalf("Agent -12 mapping changed: persona=%d provider=%d model=%q model_name=%q provider_name=%q", preservedPersona, providerID, upstreamModel, modelName, providerName)
 	}
 }
@@ -323,12 +355,17 @@ func mustReadFile(t *testing.T, path string) []byte {
 func agentBaselineMigrationStatements(t *testing.T, path string) ([]sqlscript.Statement, error) {
 	t.Helper()
 	data := mustReadFile(t, path)
-	const marker = "-- Role-based AI agents."
+	const marker = "-- Role-based AI agents. All DDL precedes the atomic data migration."
 	section, ok := between(string(data), marker, "COMMIT;")
 	if !ok {
 		return nil, fmt.Errorf("Agent migration transaction not found")
 	}
-	return sqlscript.Split([]byte(section + "COMMIT;"))
+	fragments, ok := between(string(data), "-- Shared Agent fragments.", "WHERE p.id IS NULL;")
+	if !ok {
+		return nil, fmt.Errorf("shared fragment seed not found")
+	}
+	_, fragments, _ = strings.Cut(fragments, "\n")
+	return sqlscript.Split([]byte(section + "COMMIT;\n" + fragments + "WHERE p.id IS NULL;"))
 }
 
 func assertSeedPromptIDs(t *testing.T, seed map[int64]documentBaselineResource) {
@@ -414,6 +451,9 @@ func assertBaselineInventory(t *testing.T, docsDir string) {
 		"skills/continuing.md": true, "skills/formatting.md": true, "skills/reviewing.md": true, "skills/writing.md": true,
 		"workflow.md": true,
 	}
+	for key := range defaultPrompts().Fragments {
+		expected["fragments/"+key+".md"] = true
+	}
 	actual := make(map[string]bool)
 	err := filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -426,7 +466,9 @@ func assertBaselineInventory(t *testing.T, docsDir string) {
 		if err != nil {
 			return err
 		}
-		actual[filepath.ToSlash(rel)] = true
+		if !strings.HasPrefix(filepath.ToSlash(rel), "tools/") {
+			actual[filepath.ToSlash(rel)] = true
+		}
 		return nil
 	})
 	if err != nil {
@@ -660,7 +702,7 @@ func readMarkdownResource(path string) (map[string]string, error) {
 		if line == "" || strings.TrimSpace(line) != line {
 			return nil, fmt.Errorf("%s has malformed front matter line %q", path, line)
 		}
-		key, value, ok := strings.Cut(line, ":")
+		key, value, ok := strings.Cut(line, ": ")
 		if !ok || key == "" || value == "" || strings.TrimSpace(key) != key || strings.TrimSpace(value) != value || strings.Contains(value, ":") {
 			return nil, fmt.Errorf("%s has malformed front matter line %q", path, line)
 		}
@@ -681,7 +723,7 @@ func readMarkdownResource(path string) (map[string]string, error) {
 
 func validBaselineKind(kind string) bool {
 	switch kind {
-	case "persona", "work", "rule", "skill":
+	case "persona", "work", "rule", "skill", "common", "output", "scene", "tool":
 		return true
 	default:
 		return false

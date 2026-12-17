@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -238,14 +239,11 @@ func (r *AgentRepository) Save(ctx context.Context, id int64, in AgentInput) (Ag
 			}
 		}
 		out = AgentSummary{AgentInput: in, ID: id, ProviderName: providerName, Enabled: old.Enabled, Version: old.Version + 1}
-		prompts, err := readAgentPrompts(ctx, tx, out)
+		_, err = readAgentPrompts(ctx, tx, out)
 		if err != nil {
 			return err
 		}
 		if old.Enabled {
-			if err := validateAgentLength(prompts, in.Role); err != nil {
-				return err
-			}
 			if old.ProviderID != in.ProviderID || old.Model != in.Model {
 				if err := checkAgentBilling(ctx, tx, in.ProviderID, in.Model); err != nil {
 					return err
@@ -298,11 +296,8 @@ func (r *AgentRepository) SetActive(ctx context.Context, id int64, enabled bool,
 			if _, err := r.models.providerModel(provider, item.Model); err != nil {
 				return err
 			}
-			prompts, err := readAgentPrompts(ctx, tx, item)
+			_, err = readAgentPrompts(ctx, tx, item)
 			if err != nil {
-				return err
-			}
-			if err := validateAgentLength(prompts, item.Role); err != nil {
 				return err
 			}
 			if err := checkAgentBilling(ctx, tx, item.ProviderID, item.Model); err != nil {
@@ -552,14 +547,11 @@ func (r *AgentRepository) UpsertAgentAudited(ctx context.Context, patch AgentPat
 		if patch.EnabledPresent {
 			candidate.Enabled = patch.Enabled
 		}
-		prompts, err := readAgentPrompts(ctx, tx, candidate)
+		_, err = readAgentPrompts(ctx, tx, candidate)
 		if err != nil {
 			return err
 		}
 		if candidate.Enabled {
-			if err := validateAgentLength(prompts, candidate.Role); err != nil {
-				return err
-			}
 			provider, err := readProvider(ctx, tx, providerID)
 			if err != nil {
 				return err
@@ -683,16 +675,6 @@ func stringifyIDs(ids []int64) []string {
 	return out
 }
 
-func validateAgentLength(prompts PromptSnapshot, stage string) error {
-	if utf8.RuneCountInString(prompts.systemPrompt(stage)) > 16000 {
-		return ErrPromptTooLong
-	}
-	if stage == "write" && utf8.RuneCountInString(prompts.systemPrompt("compose")) > 16000 {
-		return ErrPromptTooLong
-	}
-	return nil
-}
-
 func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (PromptSnapshot, error) {
 	rules, err := parseAIIDs(item.RuleIDs)
 	if err != nil {
@@ -738,6 +720,9 @@ func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (Promp
 		if err := rows.Scan(&id, &kind, &content); err != nil {
 			return PromptSnapshot{}, err
 		}
+		if strings.TrimSpace(content) == "" {
+			return PromptSnapshot{}, fmt.Errorf("%w：%s %d", ErrPromptMissing, kind, id)
+		}
 		if wanted[id] != kind {
 			return PromptSnapshot{}, ErrAgentInput
 		}
@@ -756,8 +741,8 @@ func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (Promp
 	if err := rows.Err(); err != nil {
 		return PromptSnapshot{}, err
 	}
-	if len(wanted) != 0 {
-		return PromptSnapshot{}, ErrAgentInput
+	for id, kind := range wanted {
+		return PromptSnapshot{}, fmt.Errorf("%w：%s %d", ErrPromptMissing, kind, id)
 	}
 	out := PromptSnapshot{Persona: personaText, Work: workText, Skills: map[string]string{}}
 	for _, id := range rules {
@@ -768,5 +753,9 @@ func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (Promp
 		skillsBody = append(skillsBody, skillText[id])
 	}
 	out.Skills[item.Role] = strings.Join(skillsBody, "\n\n")
-	return out, nil
+	out.Fragments, err = ReadFragments(ctx, tx, item.Role)
+	if err != nil {
+		return PromptSnapshot{}, err
+	}
+	return out, validateAgentLength(out, item.Role)
 }

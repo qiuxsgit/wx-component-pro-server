@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -21,17 +22,18 @@ type ToolsDependencies struct {
 	PublicOrigin string
 	tools        []toolDefinition
 	audit        callAudit
+	descriptions func(context.Context) (map[string]string, error)
 }
 
 type toolDefinition struct {
-	name, description string
-	permission        uint32
-	schema            any
-	run               func(context.Context, json.RawMessage, writeAudit) (any, error)
+	name, descriptionKey string
+	permission           uint32
+	schema               any
+	run                  func(context.Context, json.RawMessage, writeAudit) (any, error)
 }
 
 func NewPlatformHandler(tokens TokenAuthenticator, agents AgentConfigs, models ModelCatalog, db *sql.DB, ids *idgen.Generator, publicOrigin string) http.Handler {
-	return NewServer(ToolsDependencies{Tokens: tokens, PublicOrigin: publicOrigin, tools: aiConfigTools(agents, models), audit: newCallAudit(db, ids)})
+	return NewServer(ToolsDependencies{Tokens: tokens, PublicOrigin: publicOrigin, tools: aiConfigTools(agents, models), descriptions: func(ctx context.Context) (map[string]string, error) { return oaedit.ReadFragments(ctx, db, "mcp") }, audit: newCallAudit(db, ids)})
 }
 
 func NewServer(deps ToolsDependencies) http.Handler {
@@ -66,7 +68,24 @@ func NewServer(deps ToolsDependencies) http.Handler {
 						}
 					}
 				}
-				return next(ctx, method, req)
+				result, err := next(ctx, method, req)
+				if method == "tools/list" && deps.descriptions != nil && err == nil {
+					descriptions, err := deps.descriptions(ctx)
+					if err != nil {
+						return nil, errors.New("工具说明加载失败，请联系管理员")
+					}
+					list := result.(*sdk.ListToolsResult)
+					for i, tool := range list.Tools {
+						copy := *tool
+						key := registry[tool.Name].descriptionKey
+						copy.Description = descriptions[key]
+						if strings.TrimSpace(copy.Description) == "" {
+							return nil, errors.New("请联系管理员补齐工具说明 " + key)
+						}
+						list.Tools[i] = &copy
+					}
+				}
+				return result, err
 			}
 		})
 		for _, def := range deps.tools {
@@ -77,7 +96,7 @@ func NewServer(deps ToolsDependencies) http.Handler {
 			if schema == nil {
 				schema = map[string]any{"type": "object"}
 			}
-			s.AddTool(&sdk.Tool{Name: def.name, Description: def.description, InputSchema: schema}, deps.handler(def))
+			s.AddTool(&sdk.Tool{Name: def.name, InputSchema: schema}, deps.handler(def))
 		}
 		servers[mask] = s
 	}

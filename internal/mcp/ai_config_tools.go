@@ -144,7 +144,7 @@ func decodeAgentPatch(raw json.RawMessage) (oaedit.AgentPatch, *int, error) {
 	return p, v, nil
 }
 
-func defineTool(name, description string, mask uint32, properties map[string]any, required []string, run func(context.Context, arguments, writeAudit) (any, error)) toolDefinition {
+func defineTool(name, descriptionKey string, mask uint32, properties map[string]any, required []string, run func(context.Context, arguments, writeAudit) (any, error)) toolDefinition {
 	if properties == nil {
 		properties = map[string]any{}
 	}
@@ -152,7 +152,7 @@ func defineTool(name, description string, mask uint32, properties map[string]any
 	if len(required) > 0 {
 		schema["required"] = required
 	}
-	return toolDefinition{name: name, description: description, permission: mask, schema: schema, run: func(ctx context.Context, raw json.RawMessage, audit writeAudit) (any, error) {
+	return toolDefinition{name: name, descriptionKey: descriptionKey, permission: mask, schema: schema, run: func(ctx context.Context, raw json.RawMessage, audit writeAudit) (any, error) {
 		in, err := parseArguments(raw)
 		if err != nil {
 			return nil, err
@@ -170,10 +170,10 @@ func txAudit(audit writeAudit) oaedit.ConfigAudit {
 func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 	nameArg := map[string]any{"name": argType("string")}
 	var tools []toolDefinition
-	for _, pair := range []struct{ singular, plural string }{{"persona", "personas"}, {"work", "works"}, {"rule", "rules"}, {"skill", "skills"}} {
+	for _, pair := range []struct{ singular, plural string }{{"persona", "personas"}, {"work", "works"}, {"rule", "rules"}, {"skill", "skills"}, {"common", "commons"}, {"output", "outputs"}, {"tool", "tools"}, {"scene", "scenes"}} {
 		kind := pair.singular
 		tools = append(tools,
-			defineTool("list_ai_"+pair.plural, "List prompt resources without full bodies.", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
+			defineTool("list_ai_"+pair.plural, "mcp_list_asset", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
 				items, err := agents.ListAssets(ctx, kind)
 				if err != nil {
 					return nil, err
@@ -188,7 +188,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 				}
 				return map[string]any{"items": summaries}, nil
 			}),
-			defineTool("get_ai_"+kind, "Read one prompt resource by name.", MCPReadPermission, nameArg, []string{"name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
+			defineTool("get_ai_"+kind, "mcp_get_asset", MCPReadPermission, nameArg, []string{"name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
 				name, err := requiredName(in, "name")
 				if err != nil {
 					return nil, err
@@ -204,7 +204,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 				}
 				return nil, oaedit.ErrPromptNotFound
 			}),
-			defineTool("upsert_ai_"+kind, "Write one prompt resource. Existing resources require the observed expected_version; content replaces the full body.", MCPWritePermission, map[string]any{"name": argType("string"), "content": argType("string"), "expected_version": argType("integer")}, []string{"name", "content"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
+			defineTool("upsert_ai_"+kind, "mcp_upsert_asset", MCPWritePermission, map[string]any{"name": argType("string"), "content": argType("string"), "expected_version": argType("integer")}, []string{"name", "content"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
 				name, err := requiredName(in, "name")
 				if err != nil {
 					return nil, err
@@ -220,17 +220,21 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 				out, err := agents.UpsertAssetAudited(ctx, kind, oaedit.AssetPatch{NamePresent: true, Name: name, ContentPresent: true, Content: content}, v, txAudit(audit))
 				return out.Asset, err
 			}),
-			defineTool("delete_ai_"+kind, "Delete an unreferenced prompt resource using its observed version.", MCPDeletePermission, map[string]any{"name": argType("string"), "expected_version": argType("integer")}, []string{"name", "expected_version"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
-				name, err := requiredName(in, "name")
-				if err != nil {
-					return nil, err
-				}
-				v, err := expectedVersion(in)
-				if err != nil || v == nil {
-					return nil, errInvalidArguments
-				}
-				return nil, agents.DeleteAssetAudited(ctx, kind, name, *v, txAudit(audit))
-			}),
+		)
+		if kind == "common" || kind == "output" || kind == "scene" || kind == "tool" {
+			continue
+		}
+		tools = append(tools, defineTool("delete_ai_"+kind, "mcp_delete_asset", MCPDeletePermission, map[string]any{"name": argType("string"), "expected_version": argType("integer")}, []string{"name", "expected_version"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
+			name, err := requiredName(in, "name")
+			if err != nil {
+				return nil, err
+			}
+			v, err := expectedVersion(in)
+			if err != nil || v == nil {
+				return nil, errInvalidArguments
+			}
+			return nil, agents.DeleteAssetAudited(ctx, kind, name, *v, txAudit(audit))
+		}),
 		)
 	}
 	array := map[string]any{"type": "array", "items": argType("string")}
@@ -239,7 +243,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 		patchArgs[key] = argType("string")
 	}
 	tools = append(tools,
-		defineTool("list_ai_agents", "List Agent configurations and observed active IDs by role.", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
+		defineTool("list_ai_agents", "mcp_list_agents", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
 			list, err := agents.List(ctx)
 			if err != nil {
 				return nil, err
@@ -256,7 +260,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 			}
 			return map[string]any{"items": items, "roles": list.Roles}, nil
 		}),
-		defineTool("get_ai_agent", "Read an Agent configuration by name, including resource names and its role's active ID.", MCPReadPermission, nameArg, []string{"name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
+		defineTool("get_ai_agent", "mcp_get_agent", MCPReadPermission, nameArg, []string{"name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
 			name, err := requiredName(in, "name")
 			if err != nil {
 				return nil, err
@@ -276,7 +280,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 			}
 			return nil, oaedit.ErrAgentNotFound
 		}),
-		defineTool("upsert_ai_agent", "Create or patch an Agent by name. Updates require expected_version. When setting enabled, pass expected_active_id from a read, or explicit null for an empty role.", MCPWritePermission, patchArgs, []string{"name"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
+		defineTool("upsert_ai_agent", "mcp_upsert_agent", MCPWritePermission, patchArgs, []string{"name"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
 			raw, err := json.Marshal(in)
 			if err != nil {
 				return nil, err
@@ -287,7 +291,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 			}
 			return agents.UpsertAgentAudited(ctx, patch, v, txAudit(audit))
 		}),
-		defineTool("list_ai_providers", "List configured provider names only.", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
+		defineTool("list_ai_providers", "mcp_list_providers", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
 			providers, err := models.Providers(ctx)
 			if err != nil {
 				return nil, err
@@ -298,7 +302,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 			}
 			return map[string]any{"items": items}, nil
 		}),
-		defineTool("list_ai_models", "List model IDs and display names for a configured provider.", MCPReadPermission, map[string]any{"provider_name": argType("string")}, []string{"provider_name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
+		defineTool("list_ai_models", "mcp_list_models", MCPReadPermission, map[string]any{"provider_name": argType("string")}, []string{"provider_name"}, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
 			name, err := requiredName(in, "provider_name")
 			if err != nil {
 				return nil, err

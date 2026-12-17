@@ -254,7 +254,7 @@ func aiAdminError(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
 	case errors.Is(err, oaedit.ErrProviderCatalog):
 		httpx.ErrorL(c, http.StatusBadGateway, err.Error())
-	case errors.Is(err, oaedit.ErrAgentInput), errors.Is(err, oaedit.ErrAssetInput), errors.Is(err, oaedit.ErrPromptTooLong),
+	case errors.Is(err, oaedit.ErrPromptMissing), errors.Is(err, oaedit.ErrAgentInput), errors.Is(err, oaedit.ErrAssetInput), errors.Is(err, oaedit.ErrPromptTooLong),
 		errors.Is(err, oaedit.ErrProviderInput), errors.Is(err, oaedit.ErrAgentBilling),
 		errors.Is(err, oaedit.ErrModelInput), errors.Is(err, oaedit.ErrModelPrice), errors.Is(err, oaedit.ErrModelBilling),
 		errors.Is(err, oaedit.ErrModelKeyRequired), errors.Is(err, oaedit.ErrModelKeyInvalid), errors.Is(err, oaedit.ErrModelEndpoint):

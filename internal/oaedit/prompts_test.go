@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -14,7 +16,7 @@ func TestComposeUsesSeparateOutputContract(t *testing.T) {
 	for _, operation := range []string{"compose", "write"} {
 		t.Run(operation, func(t *testing.T) {
 			writer := NewAgent(modelFunc(func(_ context.Context, system, _ string, emit func(string) error) error {
-				oldContract := strings.Contains(system, outputContracts["write"])
+				oldContract := strings.Contains(system, defaultPrompts().Fragments["output_write"])
 				if oldContract != (operation == "write") {
 					t.Fatalf("ordinary write contract present=%v in %s", oldContract, operation)
 				}
@@ -80,13 +82,13 @@ func TestPromptOrderOnWire(t *testing.T) {
 	if first[0].Role != "system" || first[1].Role != "user" || first[0] != second[0] {
 		t.Fatal("changing the request changed its system message")
 	}
-	common, skill, ok := strings.Cut(first[0].Content, "\n\n## 输出约定\n")
-	if !ok || !strings.Contains(skill, "## 技能\n") {
-		t.Fatal("operation-specific prompts must follow the common prefix")
+	common, _, ok := strings.Cut(first[0].Content, defaultPrompts().Fragments["output_continue"])
+	if !ok || !strings.Contains(first[0].Content, defaultPrompts().Skills["continue"]) {
+		t.Fatal("missing operation contract or skill")
 	}
 	for _, operation := range []string{"format", "review", "write"} {
 		messages := <-sent
-		if !strings.HasPrefix(messages[0].Content, common+"\n\n## 输出约定\n") {
+		if !strings.HasPrefix(messages[0].Content, common) {
 			t.Fatalf("%s did not use the common prompt prefix", operation)
 		}
 	}
@@ -95,3 +97,72 @@ func TestPromptOrderOnWire(t *testing.T) {
 		t.Fatal("article content must precede the changing instruction")
 	}
 }
+
+func TestConfiguredPromptRequiredBeforeModelCall(t *testing.T) {
+	req := Request{Operation: "chat", Instruction: "原话", Skills: []string{"write"}}
+	prompts := defaultPrompts()
+	delete(prompts.Skills, "chat")
+	calls := 0
+	model := modelFunc(func(_ context.Context, system, user string, emit func(string) error) error {
+		calls++
+		return emit(`{"type":"reply","text":"ok"}`)
+	})
+	err := NewAgentWithPrompts(model, prompts).Run(t.Context(), req, func(Event) error { return nil })
+	if err == nil || calls != 0 {
+		t.Fatalf("missing skill err=%v calls=%d", err, calls)
+	}
+}
+
+func TestPromptSnapshotReload(t *testing.T) {
+	snapshot := defaultPrompts()
+	req := Request{Operation: "chat", Instruction: "原话", AttachmentCount: 1}
+	received := []string{}
+	model := modelFunc(func(_ context.Context, system, user string, emit func(string) error) error {
+		received = append(received, system)
+		if !strings.Contains(user, "原话") || strings.Contains(user, "指令") {
+			t.Errorf("unexpected user data %s", user)
+		}
+		return emit(`{"type":"reply","text":"ok"}`)
+	})
+	first := NewAgentWithPrompts(model, snapshot)
+	for _, key := range []string{"common", "output_chat", "chat_actions", "chat_attachment"} {
+		snapshot.Fragments[key] = "新指令_" + key
+	}
+	if !strings.Contains(snapshot.systemPrompt("chat"), "新指令_chat_actions") {
+		t.Fatal("工具配置未生效")
+	}
+	second := NewAgentWithPrompts(model, snapshot)
+	for _, a := range []*Agent{first, second} {
+		if err := a.Run(t.Context(), req, func(Event) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(received[0], "新指令_") || strings.Count(received[1], "新指令_") != 4 {
+		t.Fatalf("snapshot did not reload: %v", received)
+	}
+	delete(snapshot.Fragments, "chat_actions")
+	err := NewAgentWithPrompts(model, snapshot).Run(t.Context(), req, func(Event) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "chat_actions") || len(received) != 2 {
+		t.Fatalf("missing tool called model: %v", err)
+	}
+}
+
+// The test fixture comes from the SQL seed. Runtime code never loads files.
+func defaultPrompts() PromptSnapshot {
+	data, err := os.ReadFile("../../sqls/develop/develop.sql")
+	if err != nil {
+		panic(err)
+	}
+	p := PromptSnapshot{Persona: "persona", Work: "work", Rules: []string{"rules"}, Skills: map[string]string{}, Fragments: map[string]string{}}
+	for _, role := range agentRoles {
+		p.Skills[role.operation] = "skill_" + role.operation
+	}
+	_, seed, _ := strings.Cut(string(data), "-- Shared Agent fragments.")
+	seed, _, _ = strings.Cut(seed, "WHERE p.id IS NULL;")
+	for _, match := range regexp.MustCompile(`(?s)SELECT -\d+,'(?:common|output|scene|tool)','[^']+','([^']+)','((?:''|[^'])*)'`).FindAllStringSubmatch(seed, -1) {
+		p.Fragments[match[1]] = strings.ReplaceAll(match[2], "''", "'")
+	}
+	return p
+}
+
+func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPrompts()) }

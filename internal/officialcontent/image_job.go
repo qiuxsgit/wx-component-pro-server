@@ -79,7 +79,7 @@ const (
 
 var imageRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func (j ImageJobs) prepare(ctx context.Context, scope Scope, in ImageJobInput) (oaedit.SelectedImageModel, error) {
+func (j ImageJobs) prepare(ctx context.Context, scope Scope, in *ImageJobInput) (oaedit.SelectedImageModel, error) {
 	if in.DraftID <= 0 || in.ArticleID == "" || in.Purpose != "cover" && in.Purpose != "body" {
 		return oaedit.SelectedImageModel{}, InputError("请选择已保存的文章与生图用途")
 	}
@@ -106,6 +106,15 @@ func (j ImageJobs) prepare(ctx context.Context, scope Scope, in ImageJobInput) (
 	if err != nil {
 		return model, err
 	}
+	fragments, err := oaedit.ReadFragments(ctx, j.Content.Jobs.db, "image")
+	if err != nil {
+		return model, err
+	}
+	prefix := fragments["image_"+in.Purpose]
+	if strings.TrimSpace(prefix) == "" {
+		return model, InputError("生图配置缺失，请联系管理员补齐配置")
+	}
+	in.Prompt = prefix + "\n\n" + in.Prompt
 	if model.Meter == oaedit.ImageToken && int64(len(in.Prompt)) > model.InputTokens {
 		return model, InputError("图片描述超出当前模型的计费输入限制，请缩短后重试")
 	}
@@ -114,7 +123,7 @@ func (j ImageJobs) prepare(ctx context.Context, scope Scope, in ImageJobInput) (
 
 func (j ImageJobs) Quote(ctx context.Context, scope Scope, in ImageJobInput) (ImageQuote, error) {
 	in.Prompt = strings.TrimSpace(in.Prompt)
-	model, err := j.prepare(ctx, scope, in)
+	model, err := j.prepare(ctx, scope, &in)
 	if err != nil {
 		return ImageQuote{}, err
 	}
@@ -139,12 +148,12 @@ func (j ImageJobs) Start(ctx context.Context, scope Scope, actorID int64, in Ima
 	if !errors.Is(err, ErrNotFound) {
 		return ImageJob{}, err
 	}
-	model, err := j.prepare(ctx, scope, in)
+	model, err := j.prepare(ctx, scope, &in)
 	if err != nil {
 		return ImageJob{}, err
 	}
 	if model.Platform == "toapis" {
-		return j.startToAPIs(ctx, scope, actorID, in, model)
+		return j.startToAPIs(ctx, scope, actorID, in, model, fingerprint)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
 	defer cancel()

@@ -79,7 +79,7 @@ func TestAgentLifecycle(t *testing.T) {
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(upstream.Close)
-	ids := testdb.IDGen(t, db, "oa_ai_agent", "oa_ai_provider", "oa_prompt", "oa_model")
+	ids := testdb.IDGen(t, db, "oa_ai_agent", "oa_ai_provider", "oa_prompt", "oa_prompt_version", "oa_model")
 	models := NewModelRepository(db, ids, box, upstream.URL, nil, "")
 	repo := NewAgentRepository(models)
 	resetTestRoles(t, db)
@@ -190,12 +190,15 @@ func TestAgentLifecycle(t *testing.T) {
 
 	var skillIDs []string
 	for i := 0; i < 4; i++ {
-		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能"+strconv.Itoa(i), strings.Repeat("字", 3830))
+		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能"+strconv.Itoa(i), strings.Repeat("字", 3550))
 		if err != nil {
 			t.Fatal(err)
 		}
 		skillIDs = append(skillIDs, strconv.FormatInt(skill.ID, 10))
 		t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM oa_prompt WHERE id=?`, skill.ID) })
+	}
+	if _, err := repo.Save(ctx, 0, AgentInput{Name: "过长配置", Role: "write", ProviderID: p.ID, Model: "model1", PersonaID: asset.ID, WorkID: -31, SkillIDs: append(skillIDs, "-51", "-52", "-53")}); !errors.Is(err, ErrPromptTooLong) {
+		t.Fatalf("save oversized configuration = %v", err)
 	}
 	longAgent := makeAgent("长度校验", "write", skillIDs...)
 	race := make(chan error, 2)

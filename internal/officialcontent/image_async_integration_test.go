@@ -90,7 +90,7 @@ func TestAsyncImagePersistsBeforeSubmission(t *testing.T) {
 		 JOIN official_image_job_request r ON r.image_job_id=j.id JOIN official_image_job_attempt a ON a.active_job_id=j.id
 		 JOIN official_image_job_toapis x ON x.attempt_id=a.id JOIN oa_credit_entry e ON e.id=j.credit_id
 		 WHERE j.tenant_id=? AND j.request_key=?`, scope.TenantID, in.RequestID).Scan(&prompt, &external, &held)
-		if err != nil || prompt != in.Prompt || request.Prompt != in.Prompt || external.Valid || held != *in.Points {
+		if err != nil || !strings.HasSuffix(prompt, "\n\n"+in.Prompt) || request.Prompt != prompt || external.Valid || held != *in.Points {
 			t.Errorf("unexpected pre-submit snapshot: prompt=%q sent=%q task=%v held=%d error=%v", prompt, request.Prompt, external, held, err)
 		}
 		for range 2 {

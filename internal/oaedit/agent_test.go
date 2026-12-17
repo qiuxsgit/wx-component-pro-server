@@ -157,7 +157,7 @@ func TestPlatformPresetFormat(t *testing.T) {
 			t.Fatalf("wrong platform scope: %+v", change)
 		}
 	}
-	if validChange(Change{Style: "lead", Accent: "red"}, "提示", true) || !strings.Contains(formatOutputContract, "callout") {
+	if validChange(Change{Style: "lead", Accent: "red"}, "提示", true) || !strings.Contains(defaultPrompts().Fragments["output_format"], "callout") {
 		t.Fatal("invalid preset contract")
 	}
 }

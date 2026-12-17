@@ -32,6 +32,7 @@ func TestMCPTransport(t *testing.T) {
 	const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	calls, authCalls := 0, 0
 	var revoked bool
+	description := "配置一"
 	h := NewServer(ToolsDependencies{Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
 		authCalls++
 		mask, err := strconv.ParseUint(token, 10, 32)
@@ -39,13 +40,15 @@ func TestMCPTransport(t *testing.T) {
 			return TokenIdentity{}, ErrUnauthenticated
 		}
 		return TokenIdentity{TokenID: "1", OwnerID: 2, Permissions: uint32(mask)}, nil
-	}), tools: []toolDefinition{
-		{name: "read_fixture", permission: MCPReadPermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
-		{name: "write_fixture", permission: MCPWritePermission, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
+	}), descriptions: func(context.Context) (map[string]string, error) {
+		return map[string]string{"fixture": description}, nil
+	}, tools: []toolDefinition{
+		{name: "read_fixture", descriptionKey: "fixture", permission: MCPReadPermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+		{name: "write_fixture", descriptionKey: "fixture", permission: MCPWritePermission, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
 			calls++
 			return nil, audit(nil, 42)
 		}},
-		{name: "delete_fixture", permission: MCPDeletePermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+		{name: "delete_fixture", descriptionKey: "fixture", permission: MCPDeletePermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
 	}, audit: func(_ context.Context, _ SQLExecutor, event callRecord) error {
 		if event.TokenID != "1" || event.ActorID != 2 {
 			t.Error("unexpected audit identity")
@@ -59,18 +62,24 @@ func TestMCPTransport(t *testing.T) {
 		}
 	}
 	for mask := uint32(0); mask <= 7; mask++ {
+		description = fmt.Sprintf("新版配置%d", mask)
 		w := makeRequest(h, http.MethodPost, list, fmt.Sprintf("Bearer %d", mask))
 		if w.Code != 200 {
 			t.Fatalf("list mask %d: %d %s", mask, w.Code, w.Body)
 		}
 		var out struct {
-			Result struct{ Tools []struct{ Name string } }
+			Result struct {
+				Tools []struct{ Name, Description string }
+			}
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]bool{}
 		for _, item := range out.Result.Tools {
+			if item.Description != description {
+				t.Fatalf("unexpected tool description %q", item.Description)
+			}
 			got[item.Name] = true
 		}
 		for name, bit := range map[string]uint32{"read_fixture": 1, "write_fixture": 2, "delete_fixture": 4} {

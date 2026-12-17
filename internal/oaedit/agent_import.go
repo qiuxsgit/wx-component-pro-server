@@ -77,11 +77,7 @@ func importLegacyAgent(ctx context.Context, tx *sql.Tx, role agentRoleOption, pr
 	if err != nil {
 		return err
 	}
-	prompts, err := readAgentPrompts(ctx, tx, item)
-	if err != nil {
-		return err
-	}
-	if err := validateAgentLength(prompts, role.operation); err != nil {
+	if _, err := readAgentPrompts(ctx, tx, item); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE oa_ai_role SET active_agent_id=?,legacy_seed_done=1 WHERE id=?`, id, role.id)

@@ -35,6 +35,7 @@ func TestTextStageChecksStartWindowBeforeCall(t *testing.T) {
 }
 
 func TestBillableRunUsesPriceAndSettles(t *testing.T) {
+	prompts := oaedit.PromptSnapshot{Persona: "test", Work: "test", Skills: map[string]string{"continue": "test"}, Fragments: map[string]string{"common": "test", "output_continue": "test"}}
 	ctx := t.Context()
 	db := testdb.Open(t)
 	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage")
@@ -147,7 +148,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=NULL WHERE id=?", role)
 	testdb.Exec(t, db, "UPDATE oa_model SET markup=3,billing_output_limit=1 WHERE id=?", item.ID)
 	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0 WHERE id=-1")
-	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
+	if err = oaedit.NewAgentWithPrompts(run, prompts).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err = run.Finish(ctx); err != nil {
@@ -174,7 +175,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if _, err = models.SavePrice(ctx, price.ID, risingPrice); err != nil {
 		t.Fatal(err)
 	}
-	if err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil || calls.Load() != 2 {
+	if err = oaedit.NewAgentWithPrompts(run, prompts).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil || calls.Load() != 2 {
 		t.Fatalf("the running task must use its pinned price: %v, %d", err, calls.Load())
 	}
 	if err = run.Finish(ctx); err != nil {
@@ -202,7 +203,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	result := make(chan error, 1)
 	reasoning := make(chan struct{}, 1)
 	go func() {
-		result <- oaedit.NewAgent(run).Run(runCtx, in.Request, func(event oaedit.Event) error {
+		result <- oaedit.NewAgentWithPrompts(run, prompts).Run(runCtx, in.Request, func(event oaedit.Event) error {
 			if event.Type == "reasoning" && event.Text == "核对上文" {
 				reasoning <- struct{}{}
 			}
@@ -258,7 +259,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		t.Fatalf("prepare with billing off: %v", err)
 	}
 	testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=1 WHERE id=-1")
-	if err := oaedit.NewAgent(freeRun).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
+	if err := oaedit.NewAgentWithPrompts(freeRun, prompts).Run(ctx, in.Request, func(oaedit.Event) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := freeRun.Finish(ctx); err != nil {
@@ -313,7 +314,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	exhaust.Store(false)
-	err = oaedit.NewAgent(run).Run(ctx, in.Request, func(oaedit.Event) error { return nil })
+	err = oaedit.NewAgentWithPrompts(run, prompts).Run(ctx, in.Request, func(oaedit.Event) error { return nil })
 	if !errors.As(err, &failure) || failure.Code != "credits_insufficient" {
 		t.Fatalf("the final official usage should stop the run if the balance cannot cover it: %v", err)
 	}

@@ -50,6 +50,8 @@ type ChatSettings struct {
 }
 
 type Request struct {
+	AttachmentCount int                     `json:"attachment_count,omitempty"`
+	ListItems       []int                   `json:"list_items,omitempty"`
 	CanDeleteText   bool                    `json:"can_delete_text,omitempty"`
 	CanReplaceImage bool                    `json:"can_replace_image,omitempty"`
 	Settings        *ChatSettings           `json:"settings,omitempty"`
@@ -221,6 +223,14 @@ func Validate(req Request) error {
 	if req.Operation != "chat" && (req.Skills != nil || req.History != nil || req.Cursor != nil || req.Settings != nil || req.CanReplaceImage || req.CanDeleteText) {
 		return errors.New("仅对话操作支持技能列表、对话记录、文章设置、光标位置、正文删除和换图附件")
 	}
+	if req.AttachmentCount < 0 || req.AttachmentCount > 4 || req.AttachmentCount > 0 && req.Operation != "chat" {
+		return errors.New("对话附图数量无效")
+	}
+	for i, id := range req.ListItems {
+		if req.Operation != "format" || !req.Platform || id < 0 || id >= len(req.Blocks) || req.Blocks[id].ID != id || i > 0 && id <= req.ListItems[i-1] {
+			return errors.New("列表项位置无效")
+		}
+	}
 	if err := validateGuided(req); err != nil {
 		return err
 	}
@@ -230,7 +240,7 @@ func Validate(req Request) error {
 			return err
 		}
 	case "write", "continue", "draft", "compose":
-		if strings.TrimSpace(req.Instruction) == "" {
+		if strings.TrimSpace(req.Instruction) == "" && req.Operation != "continue" && len(req.ImagePreviews) == 0 {
 			return errors.New("请填写写作或续写要求")
 		}
 	case "format", "review":

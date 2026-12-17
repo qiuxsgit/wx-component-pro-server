@@ -60,7 +60,8 @@ func TestOfficialAICreditEventsRequireOptIn(t *testing.T) {
 		if item.optIn {
 			c.Request.Header.Set("X-AI-Credits", "1")
 		}
-		streamOfficialAI(c, oaedit.NewAgent(run), request, nil, time.Minute, run)
+		prompts, _ := testAIPrompts(t.Context())
+		streamOfficialAI(c, oaedit.NewAgentWithPrompts(run, prompts), request, nil, time.Minute, run)
 		var actual []string
 		for line := range strings.SplitSeq(response.Body.String(), "\n") {
 			if line == "" {

@@ -31,7 +31,7 @@ func TestAIConfigToolRegistry(t *testing.T) {
 		}
 		names[def.name] = true
 	}
-	if masks[1] != 12 || masks[2] != 5 || masks[4] != 4 || names["delete_ai_agent"] {
+	if masks[1] != 20 || masks[2] != 9 || masks[4] != 4 || names["delete_ai_agent"] || !names["upsert_ai_tool"] || names["delete_ai_output"] {
 		t.Fatalf("wrong tool inventory: %v", masks)
 	}
 }

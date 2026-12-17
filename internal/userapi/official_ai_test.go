@@ -52,7 +52,9 @@ func newAIResolverFixture(t *testing.T, resolve func(context.Context, oaedit.Age
 }
 
 func testAIPrompts(context.Context) (oaedit.PromptSnapshot, error) {
-	return oaedit.PromptSnapshot{Persona: "公众号编辑", Work: "编辑正文", Skills: map[string]string{"write": "写正文"}}, nil
+	return oaedit.PromptSnapshot{Persona: "公众号编辑", Work: "编辑正文", Skills: map[string]string{"write": "写正文", "format": "排版", "review": "审稿", "continue": "续写", "chat": "对话"}, Fragments: map[string]string{
+		"common": "公共", "output_chat": "对话", "chat_actions": "动作", "output_write": "写作", "output_compose": "成稿", "output_format": "排版", "output_legacy_format": "旧排版", "output_continue": "续写", "output_review": "审稿", "auto_layout": "自动排版",
+	}}, nil
 }
 
 func TestOfficialAIPromptReload(t *testing.T) {
@@ -100,7 +102,8 @@ func TestOfficialAIRoles(t *testing.T) {
 			}
 			return emit("正文")
 		})
-		return oaedit.AgentRuntime{Model: model}, nil
+		prompts, _ := testAIPrompts(t.Context())
+		return oaedit.AgentRuntime{Model: model, Prompts: prompts}, nil
 	})
 	request := func(operation string) string {
 		t.Helper()
@@ -144,7 +147,8 @@ func TestComposeWithoutWechatDraftCapability(t *testing.T) {
 			}
 			return emit("\n\n第二段")
 		})
-		return oaedit.AgentRuntime{Model: model}, nil
+		prompts, _ := testAIPrompts(t.Context())
+		return oaedit.AgentRuntime{Model: model, Prompts: prompts}, nil
 	})
 	profile.profile.AuthStatus = 0
 	profile.profile.FuncIDs = []int{7}
@@ -376,14 +380,15 @@ data: [DONE]
 
 func TestOfficialAIHeartbeatAndCancellation(t *testing.T) {
 	cancelled := make(chan struct{})
-	agent := oaedit.NewAgent(aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
+	prompts, _ := testAIPrompts(t.Context())
+	agent := oaedit.NewAgentWithPrompts(aiTestModel(func(ctx context.Context, _, _ string, emit func(string) error) error {
 		if err := emit("第"); err != nil {
 			return err
 		}
 		<-ctx.Done()
 		close(cancelled)
 		return ctx.Err()
-	}))
+	}), prompts)
 	router := gin.New()
 	router.POST("/ai", func(c *gin.Context) {
 		streamOfficialAI(c, agent, oaedit.Request{Operation: "write", Instruction: "写一段"}, nil, 5*time.Millisecond, nil)

@@ -81,7 +81,7 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			return
 		}
 		if err != nil {
-			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用", err)
+			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用，请联系管理员补齐配置", err)
 			return
 		}
 		var run *aicredit.Run
@@ -93,6 +93,9 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			if resolved, err := a.deps.OfficialAI(ctx, formatRole); err == nil {
 				formatter = &resolved
 				stages["format"] = resolved.Selected
+			} else if !errors.Is(err, oaedit.ErrAgentInactive) {
+				httpx.Fail(c, http.StatusServiceUnavailable, "排版配置暂不可用，请联系管理员补齐配置", err)
+				return
 			}
 		}
 		if a.deps.OfficialAICredits != nil {

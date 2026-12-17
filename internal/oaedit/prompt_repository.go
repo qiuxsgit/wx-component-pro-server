@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -56,11 +55,12 @@ type promptQueryer interface {
 
 func listPrompts(ctx context.Context, db promptQueryer) ([]Prompt, error) {
 	rows, err := db.QueryContext(ctx, `SELECT p.id, p.kind, p.stage, p.name,
-		latest.id, latest.version, p.content, latest.operator_id, latest.created_at
+		latest.id AS version_id, latest.version, latest.content, latest.operator_id, latest.created_at
 		FROM oa_prompt p
-		LEFT JOIN oa_prompt_version latest ON latest.prompt_id=p.id AND latest.version=(SELECT MAX(hv.version) FROM oa_prompt_version hv WHERE hv.prompt_id=p.id)
-		WHERE p.content IS NOT NULL
-		ORDER BY p.id`)
+		JOIN oa_prompt_version latest ON latest.prompt_id=p.id AND latest.id=p.current_version_id
+		WHERE p.kind IN ('persona','work','rule','skill') AND (p.id BETWEEN -7 AND -1 OR (p.kind='rule' AND p.id>0))
+		UNION ALL SELECT id,kind,stage,name,0,0,content,NULL,NULL FROM oa_prompt WHERE kind IN ('common','output','scene','tool') AND content IS NOT NULL
+		ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -97,9 +97,11 @@ func (r *PromptRepository) Snapshot(ctx context.Context) (PromptSnapshot, error)
 }
 
 func makePromptSnapshot(items []Prompt) (PromptSnapshot, error) {
-	p := PromptSnapshot{Skills: make(map[string]string, len(outputContracts))}
+	p := PromptSnapshot{Skills: map[string]string{}, Fragments: map[string]string{}}
 	for _, item := range items {
 		switch item.Kind {
+		case "common", "output", "tool", "scene":
+			p.Fragments[item.Name] = item.Content
 		case "persona":
 			p.Persona = item.Content
 		case "work":
@@ -114,12 +116,9 @@ func makePromptSnapshot(items []Prompt) (PromptSnapshot, error) {
 	if p.Persona == "" || p.Work == "" {
 		return PromptSnapshot{}, errors.New("公众号 Agent 缺少人设或工作内容")
 	}
-	for stage := range outputContracts {
-		if p.Skills[stage] == "" {
-			return PromptSnapshot{}, fmt.Errorf("公众号 Agent 缺少 %s 技能", stage)
-		}
-		if utf8.RuneCountInString(p.systemPrompt(stage)) > 16000 {
-			return PromptSnapshot{}, ErrPromptTooLong
+	for _, stage := range []string{"write", "format", "continue", "review"} {
+		if err := validateAgentLength(p, stage); err != nil {
+			return PromptSnapshot{}, err
 		}
 	}
 	return p, nil
@@ -250,4 +249,24 @@ func (r *PromptRepository) write(ctx context.Context, item Prompt, expected int,
 		return Prompt{}, err
 	}
 	return item, tx.Commit()
+}
+
+// ReadFragments resolves fixed stage bindings for all existing and future Agents.
+func ReadFragments(ctx context.Context, db promptQueryer, stage string) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name,content FROM oa_prompt
+        WHERE kind IN ('common','output','tool','scene') AND content IS NOT NULL
+        AND (stage=? OR (stage='all' AND ? IN ('chat','write','continue','format','review')) OR (stage='writing' AND ? IN ('write','continue')))`, stage, stage, stage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // Read-only cursor.
+	out := map[string]string{}
+	for rows.Next() {
+		var key, body string
+		if err := rows.Scan(&key, &body); err != nil {
+			return nil, err
+		}
+		out[key] = body
+	}
+	return out, rows.Err()
 }
