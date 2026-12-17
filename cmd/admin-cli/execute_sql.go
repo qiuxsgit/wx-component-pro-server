@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"io"
 	"os"
 
@@ -45,6 +47,11 @@ func executeSQL(ctx context.Context, args []string, out io.Writer) error {
 	summary, err := sqlscript.Execute(ctx, db, cfg.Name, statements, out)
 	if err != nil {
 		return err
+	}
+	if bytes.Contains(raw, []byte("-- Shared Agent fragments.")) {
+		if err := oaedit.ValidateStoredPrompts(ctx, db); err != nil {
+			return fmt.Errorf("提示词升级校验失败，请先在管理端修正配置再部署: %w", err)
+		}
 	}
 	_, err = fmt.Fprintf(out, "executed=%d ignored=%d\n", summary.Executed, summary.Ignored)
 	return err

@@ -116,6 +116,17 @@ func TestAgentLifecycle(t *testing.T) {
 		return item
 	}
 	first := makeAgent("标准版", "write", "-51")
+	if err := repo.DeleteAsset(ctx, -121, "TOOL"); !errors.Is(err, ErrAssetInput) {
+		t.Fatalf("noncanonical deletion: %v", err)
+	}
+	if err := ValidateStoredPrompts(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "UPDATE oa_prompt SET content=REPEAT('x',16000) WHERE id=?", asset.ID)
+	if e := ValidateStoredPrompts(ctx, db); !errors.Is(e, ErrPromptTooLong) || !strings.Contains(e.Error(), first.Name) {
+		t.Fatalf("upgrade check: %v", e)
+	}
+	testdb.Exec(t, db, "UPDATE oa_prompt SET content='初始人设' WHERE id=?", asset.ID)
 	second := makeAgent("精简版", "write", "-51")
 	chat := makeAgent("对话测试", "chat", "-55")
 	if _, err := repo.SetActive(ctx, chat.ID, true, nil); err != nil {

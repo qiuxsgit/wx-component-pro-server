@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -144,8 +145,22 @@ func (r *AgentRepository) SaveAsset(ctx context.Context, id int64, kind, name, c
 	return out, err
 }
 
+// ValidateStoredPrompts checks existing custom configurations before switching the server.
+func ValidateStoredPrompts(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // Read-only snapshot.
+	return validateStored(ctx, tx, agentSelect)
+}
+
 func checkReferencingAgents(ctx context.Context, tx *sql.Tx, id int64) error {
-	rows, err := tx.QueryContext(ctx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE (`+assetReferences+`)`, id)
+	return validateStored(ctx, tx, agentSelect+` JOIN oa_prompt p ON p.id=? WHERE (`+assetReferences+`)`, id)
+}
+
+func validateStored(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -163,7 +178,7 @@ func checkReferencingAgents(ctx context.Context, tx *sql.Tx, id int64) error {
 	}
 	for _, item := range agents {
 		if _, err := readAgentPrompts(ctx, tx, item); err != nil {
-			return err
+			return fmt.Errorf("Agent %s (%d): %w", item.Name, item.ID, err)
 		}
 	}
 	return nil
@@ -273,6 +288,9 @@ func (r *AgentRepository) UpsertAssetAudited(ctx context.Context, kind string, p
 }
 
 func (r *AgentRepository) DeleteAsset(ctx context.Context, id int64, kind string) error {
+	if !validAssetKind(kind) {
+		return ErrAssetInput
+	}
 	return r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		if sharedFragment(kind) {
 			return ErrAIReferenced
@@ -293,6 +311,9 @@ func (r *AgentRepository) DeleteAssetByName(ctx context.Context, kind, name stri
 }
 
 func (r *AgentRepository) DeleteAssetAudited(ctx context.Context, kind, name string, expected int, audit ConfigAudit) error {
+	if !validAssetKind(kind) {
+		return ErrAssetInput
+	}
 	return r.models.aiWrite(ctx, func(tx *sql.Tx) error {
 		var id int64
 		var version int
