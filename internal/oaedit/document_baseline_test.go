@@ -51,6 +51,14 @@ type documentBaselineAgentFile struct {
 	Enabled      bool
 }
 
+func fragmentFile(key string) string {
+	dir := "fragments"
+	if strings.HasPrefix(key, "project_") {
+		dir = "tools"
+	}
+	return dir + "/" + key + ".md"
+}
+
 func TestDocumentBaseline(t *testing.T) {
 	root := acceptanceWorkspaceRoot(t)
 	docsDir := filepath.Join(root, "docs", "ai-agents")
@@ -154,7 +162,7 @@ func TestDocumentBaseline(t *testing.T) {
 			t.Fatal(err)
 		}
 		for key, body := range defaultPrompts().Fragments {
-			doc, err := readMarkdownResource(filepath.Join(docsDir, "fragments", key+".md"))
+			doc, err := readMarkdownResource(filepath.Join(docsDir, fragmentFile(key)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -452,7 +460,7 @@ func assertBaselineInventory(t *testing.T, docsDir string) {
 		"workflow.md": true,
 	}
 	for key := range defaultPrompts().Fragments {
-		expected["fragments/"+key+".md"] = true
+		expected[fragmentFile(key)] = true
 	}
 	actual := make(map[string]bool)
 	err := filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, err error) error {
@@ -466,9 +474,7 @@ func assertBaselineInventory(t *testing.T, docsDir string) {
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(filepath.ToSlash(rel), "tools/") {
-			actual[filepath.ToSlash(rel)] = true
-		}
+		actual[filepath.ToSlash(rel)] = true
 		return nil
 	})
 	if err != nil {
