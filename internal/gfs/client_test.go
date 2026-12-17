@@ -106,12 +106,25 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	if client.ValidateIcon(context.Background(), fileID, uploadTicket) == nil {
 		t.Fatal("accepted QR as icon")
 	}
+	format = "jpg" // GFS 透传 OSS 的 JPEG 格式名。
+	if err := validate(); err != nil {
+		t.Fatalf("rejected image/jpeg with OSS format jpg: %v", err)
+	}
+	mime = "image/png"
+	if validate() == nil {
+		t.Fatal("accepted JPEG with PNG content type")
+	}
+	mime = "image/jpeg"
 	format = "png"
 	if validate() == nil {
 		t.Fatal("accepted false JPEG")
 	}
 	objectPath = "/wxcp-site-wechat/test-ticket/generated.png"
-	mime = "image/png"
+	mime, format = "image/png", "jpg"
+	if validate() == nil {
+		t.Fatal("accepted JPEG as PNG")
+	}
+	format = "png"
 	if err := validate(); err != nil {
 		t.Fatal(err)
 	}

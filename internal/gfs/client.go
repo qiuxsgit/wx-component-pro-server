@@ -163,6 +163,10 @@ func (c *Client) validateSiteImage(ctx context.Context, fileID int64, dir string
 	if err := c.get(ctx, endpoint, c.accessToken(), &image); err != nil {
 		return err
 	}
+	// OSS 对 JPEG 返回的格式名可能是 jpg，MIME 仍须为 image/jpeg。
+	if strings.EqualFold(image.Image.Format, "jpg") {
+		image.Image.Format = "jpeg"
+	}
 	if image.FileID != fileID || image.Size <= 0 || image.Size > maxSiteImageBytes || image.ContentType != "image/"+format || !strings.EqualFold(image.Image.Format, format) {
 		return ErrInvalidIcon
 	}
