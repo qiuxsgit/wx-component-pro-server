@@ -73,6 +73,7 @@ const (
 	OfficialPublish       Key = "oa.publish"
 	OfficialMenuManage    Key = "oa.menu.manage"
 	OfficialMenuPublish   Key = "oa.menu.publish"
+	OfficialReplyManage   Key = "oa.reply.manage"
 )
 
 // 沿用平台操作日志的历史动作名，租户不能授予这些权限。
@@ -115,6 +116,7 @@ var catalog = []Permission{
 	{OfficialContentManage, "管理公众号素材和草稿", RoleUser, true, false},
 	{OfficialMenuManage, "管理公众号菜单草稿", RoleUser, true, false},
 	{OfficialMenuPublish, "发布和下线公众号菜单", RoleUser, true, false},
+	{OfficialReplyManage, "管理公众号自动回复", RoleUser, true, false},
 	{OfficialPublish, "发布公众号图文", RoleUser, true, false},
 }
 

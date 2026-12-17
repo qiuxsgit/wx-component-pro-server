@@ -21,6 +21,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -54,6 +55,7 @@ type SMSCodes interface {
 
 type Deps struct {
 	OfficialContent  *officialcontent.Service
+	OfficialReply    *officialreply.Repository
 	OfficialMenu     *officialmenu.Service
 	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
@@ -123,6 +125,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerAuthorizers(protected)
 	a.registerOfficialContent(protected)
 	a.registerOfficialMenu(protected)
+	a.registerOfficialReply(protected)
 }
 
 var (

@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // envelope 是回调外层信封：只有 AppId 与密文。
@@ -24,6 +25,8 @@ type Message struct {
 	InfoType              string `xml:"InfoType"`
 	MsgType               string `xml:"MsgType"`
 	MsgID                 string `xml:"MsgId"`
+	Content               string `xml:"Content" json:",omitempty"`
+	EventKey              string `xml:"EventKey" json:",omitempty"`
 	FromUserName          string `xml:"FromUserName"`
 	ToUserName            string `xml:"ToUserName"`
 	ComponentVerifyTicket string `xml:"ComponentVerifyTicket"`
@@ -129,6 +132,12 @@ func (m *Message) idempotencyKey() string {
 		// uk_callback_idem 是永久唯一索引，改格式等于让历史键全部失效。
 		key = "wevt:" + m.Event + ":" + m.ToUserName + ":" + m.FromUserName + ":" +
 			strconv.FormatInt(m.CreateTime, 10)
+		// 同一粉丝同秒点击不同菜单或扫不同二维码，各自都应匹配规则或下推。
+		// 散列后再进幂等键，避免将任意事件值放进日志或 HTTP 头。
+		if m.EventKey != "" && (strings.EqualFold(m.Event, "CLICK") || strings.EqualFold(m.Event, "SCAN")) {
+			sum := sha256.Sum256([]byte(key + ":" + m.EventKey))
+			return "evth:" + hex.EncodeToString(sum[:])
+		}
 		// 自生成的审核动作事件没有 FromUserName，同一秒内两次提审只能靠 AuditId 区分。
 		// 微信报文不带 AuditId，所以已有的键逐字节不变。
 		if m.AuditID != 0 {

@@ -826,3 +826,14 @@ ALTER TABLE platform_setting
 
 ALTER TABLE platform_setting
     ADD COLUMN wechat_qrcode_origin VARCHAR(512) NOT NULL DEFAULT '' COMMENT '保存二维码时的 GFS 地址和应用标识';
+
+-- 一个公众号一份有序规则，归属变更与事件转发配置一并清理。
+CREATE TABLE IF NOT EXISTS official_reply (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    authorizer_appid VARCHAR(32) NOT NULL,
+    version INT NOT NULL,
+    enabled TINYINT NOT NULL,
+    rules JSON NOT NULL,
+    UNIQUE KEY uk_official_reply_appid (authorizer_appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -30,6 +30,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
@@ -100,6 +101,7 @@ type Registry struct {
 	callbackRepo    *callback.Repository
 	authorizerRepo  *authorizer.Repository
 	mpVersionRepo   *mpversion.Repository
+	officialReply   *officialreply.Repository
 	officialContent *officialcontent.Service
 
 	// 事件下推的两半都**不依赖服务商凭据**，所以在 New 里就建好，不进 build：
@@ -142,6 +144,7 @@ func New(d Deps) *Registry {
 		mpVersionRepo:  mpversion.NewRepository(d.DB, d.IDs),
 		tokenAuditRepo: tokenaudit.NewRepository(d.DB, d.IDs),
 		tokenAudit:     audit,
+		officialReply:  officialreply.NewRepository(d.DB, d.IDs),
 		dispatchSvc:    dispatchSvc,
 		forwarder: dispatch.NewForwarder(dispatch.ForwarderDeps{
 			Endpoints: dispatchSvc,
@@ -155,6 +158,8 @@ func New(d Deps) *Registry {
 	})
 	return r
 }
+
+func (r *Registry) OfficialReply() *officialreply.Repository { return r.officialReply }
 
 func (r *Registry) OfficialContent() *officialcontent.Service { return r.officialContent }
 

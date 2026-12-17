@@ -12,6 +12,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
 )
 
@@ -728,5 +729,77 @@ func TestAuthorizerPathRejectsWrongNamespaceOrEmbeddedApp(t *testing.T) {
 		if err != nil || res.Retriable || len(repo.events) != 1 || repo.events[0].TenantID != nil || fb.calls != 0 || lookups != 0 || repo.markedStatus != callback.StatusSkipped {
 			t.Errorf("lookups=%d forwards=%d status=%d err=%v", lookups, fb.calls, repo.markedStatus, err)
 		}
+	}
+}
+
+func TestOfficialReplyOrForward(t *testing.T) {
+	for _, hit := range []bool{true, false} {
+		repo := &recordingRepo{}
+		_, c := newPipeline(t, repo)
+		id := int64(27)
+		p := callback.NewPipeline(callback.PipelineDeps{Crypto: c, Repo: repo, MC: cache.NewLocal(), Logger: slog.Default(), TenantOf: func(context.Context, string) (*int64, error) { return &id, nil }})
+		fb := &replyingFallback{reply: []byte("<xml>downstream</xml>")}
+		p.SetAuthorizerFallback(officialreply.Handler{Next: fb, Load: func(_ context.Context, tid int64, app, original string) (officialreply.Config, error) {
+			if tid != 27 || app != "wxauthorizer00001" || original != "gh_abc" {
+				t.Fatal("bad scope")
+			}
+			keyword := "你好"
+			if !hit {
+				keyword = "other"
+			}
+			return officialreply.Config{Enabled: true, Rules: []officialreply.Rule{{Enabled: true, Trigger: "exact", Keywords: []string{keyword}, Reply: officialreply.Reply{Type: "text", Content: "<你好&]]>"}}}}, nil
+		}})
+		in := authorizerIncoming(t, c, testAppID, textMsgXML)
+		res, err := p.Process(t.Context(), in)
+		if err != nil || res.Retriable || repo.markedStatus != callback.StatusSucceeded {
+			t.Fatalf("result %v %v", res, err)
+		}
+		var env struct{ Encrypt string }
+		if err := xml.Unmarshal(res.Reply, &env); err != nil {
+			t.Fatal(err)
+		}
+		plain, _, err := c.Decrypt(env.Encrypt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hit {
+			var msg struct {
+				ToUserName, FromUserName, Content, MsgType string
+				CreateTime                                 int64
+			}
+			if xml.Unmarshal(plain, &msg) != nil || msg.ToUserName != "oUser001" || msg.FromUserName != "gh_abc" || msg.MsgType != "text" || msg.Content != "<你好&]]>" || msg.CreateTime == 0 || fb.calls != 0 {
+				t.Fatalf("bad reply %s, forwarded %d", plain, fb.calls)
+			}
+		} else if fb.calls != 1 || string(plain) != string(fb.reply) {
+			t.Fatalf("forwarding %d %s", fb.calls, plain)
+		}
+	}
+}
+
+func TestMenuClicksInSameSecond(t *testing.T) {
+	repo := &recordingRepo{}
+	_, c := newPipeline(t, repo)
+	id := int64(27)
+	p := callback.NewPipeline(callback.PipelineDeps{Crypto: c, Repo: repo, MC: cache.NewLocal(), Logger: slog.Default(), TenantOf: func(context.Context, string) (*int64, error) { return &id, nil }})
+	fb := &replyingFallback{}
+	p.SetAuthorizerFallback(officialreply.Handler{Next: fb, Load: func(context.Context, int64, string, string) (officialreply.Config, error) {
+		return officialreply.Config{Enabled: true, Rules: []officialreply.Rule{{
+			Enabled: true, Trigger: "click", Keywords: []string{"HELP"}, Reply: officialreply.Reply{Type: "text", Content: "帮助"},
+		}}}, nil
+	}})
+	for i, key := range []string{"HELP", "OTHER", "HELP"} {
+		msg := `<xml><FromUserName>user</FromUserName><ToUserName>gh</ToUserName><CreateTime>1731225600</CreateTime><MsgType>event</MsgType><Event>CLICK</Event><EventKey>` + key + `</EventKey></xml>`
+		res, err := p.Process(t.Context(), authorizerIncoming(t, c, testAppID, msg))
+		if err != nil || (len(res.Reply) > 0) != (i == 0) {
+			t.Fatalf("%d: %v %v", i, res, err)
+		}
+	}
+	if fb.calls != 1 || len(repo.events) != 2 {
+		t.Fatalf("forwarded %d, events %d", fb.calls, len(repo.events))
+	}
+	old := *repo.events[0]
+	old.IdempotencyKey = "wevt:CLICK:gh:user:1731225600"
+	if err := p.ReplayEvent(t.Context(), &old, &id); err != nil || fb.lastDelivery.IdempotencyKey != old.IdempotencyKey {
+		t.Fatalf("historical key changed: %+v %v", fb.lastDelivery, err)
 	}
 }

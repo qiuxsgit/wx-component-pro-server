@@ -69,7 +69,7 @@ type Handler interface {
 
 // ReplyingHandler 是能产生**被动回复**的处理器。
 //
-// 目前只有一个实现：dispatch.Forwarder（把报文转发给下游，并把下游的回复交回微信）。
+// officialreply.Handler 匹配本地规则，未命中交给 dispatch.Forwarder。
 // 它挂在管线的兜底槽位上，见 SetAuthorizerFallback。
 //
 // 返回的 replyXML 是**明文** XML，加密封装由管线做 —— timestamp / nonce 在 Incoming 里、
@@ -192,10 +192,7 @@ func (p *Pipeline) RegisterEventAndForward(event string, h Handler) {
 // [重要] 名字里带 Authorizer 是因为它**只对 SourceAuthorizer 生效** ——
 // 服务商全局的未知 InfoType 不该被投给某个授权方的下游。
 //
-// 参数类型是 ReplyingHandler 而非 Handler，而 Register / RegisterEvent 仍收 Handler：
-// 只有兜底这一个槽位需要回包能力，而它只有一个实现。这样现有 6 个处理器一行不改，
-// 管线里也没有任何类型断言。将来真有某个已注册处理器要回复时再加断言；
-// 现在加等于为一个不存在的场景付结构复杂度。
+// 只有兜底槽位需要回包能力，Register 和 RegisterEvent 仍收 Handler。
 func (p *Pipeline) SetAuthorizerFallback(h ReplyingHandler) {
 	p.authorizerFallback = h
 }
@@ -596,12 +593,15 @@ func (p *Pipeline) ReplayEvent(ctx context.Context, e *Event, tenantID *int64) e
 		m.AuthorizerAppid = e.AuthorizerAppID
 	}
 
-	// 幂等键是报文的纯函数，重算出来的值与流水行里存的那个逐字节相同，
-	// 所以不必再多传一个参数进来。
+	// 优先沿用历史流水键，避免 CLICK、SCAN 的新算法改变下游去重结果。
+	key := e.IdempotencyKey
+	if key == "" {
+		key = m.idempotencyKey()
+	}
 	d := Delivery{
 		TenantID:       tenantID,
 		EventID:        e.ID,
-		IdempotencyKey: m.idempotencyKey(),
+		IdempotencyKey: key,
 		Attempt:        AttemptReplay,
 	}
 

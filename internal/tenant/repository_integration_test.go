@@ -293,7 +293,7 @@ func TestReplaceRolePermissions(t *testing.T) {
 		t.Fatalf("RolePermissions() = %v, %v, want %v", got, err, want)
 	}
 	// 只动 user，admin 保持默认。
-	if adm, _ := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); len(adm) != 15 {
+	if adm, _ := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); len(adm) != 16 {
 		t.Errorf("admin 权限被波及：%v", adm)
 	}
 

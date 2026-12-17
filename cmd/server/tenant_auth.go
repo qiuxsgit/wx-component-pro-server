@@ -35,6 +35,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	return userapi.New(userapi.Deps{
 		TemplatePolicies: templatePolicies,
 		OfficialContent:  registry.OfficialContent(),
+		OfficialReply:    registry.OfficialReply(),
 		OfficialMenu:     officialmenu.New(db, ids, registry.OfficialContent()),
 		Ownership:        profiles,
 		Claims:           profiles,

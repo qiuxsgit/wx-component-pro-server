@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 15 {
-		t.Errorf("清单有 %d 项，want 15", len(seen))
+	if len(seen) != 16 {
+		t.Errorf("清单有 %d 项，want 16", len(seen))
 	}
 }
 
@@ -60,8 +60,8 @@ func TestGrantable(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 15 {
-		t.Errorf("admin 默认 %d 项，want 15", len(got))
+	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 16 {
+		t.Errorf("admin 默认 %d 项，want 16", len(got))
 	}
 	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPAudit}
 	if got := tenantperm.Defaults(tenantperm.RoleUser); !reflect.DeepEqual(got, want) {
@@ -129,8 +129,8 @@ func TestParseRole(t *testing.T) {
 	}
 }
 
-func TestMenuPermissions(t *testing.T) {
-	for _, key := range []tenantperm.Key{"oa.menu.manage", "oa.menu.publish"} {
+func TestOfficialAccountPermissions(t *testing.T) {
+	for _, key := range []tenantperm.Key{"oa.menu.manage", "oa.menu.publish", "oa.reply.manage"} {
 		p, ok := tenantperm.Lookup(key)
 		if !ok || p.Ceiling != tenantperm.RoleUser || !p.DefaultAdmin || p.DefaultUser {
 			t.Errorf("unexpected permission %s: %+v", key, p)
