@@ -16,7 +16,7 @@ func validComments(value string) bool {
 }
 
 func validateChat(req Request) error {
-	if strings.TrimSpace(req.Instruction) == "" {
+	if strings.TrimSpace(req.Instruction) == "" && (req.Assistant == nil || req.Assistant.Manual == "") {
 		return errors.New("请输入对话内容")
 	}
 	if req.Settings != nil && !validComments(req.Settings.Comments) {
@@ -39,25 +39,31 @@ func validateChat(req Request) error {
 }
 
 func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) error {
+	if req.Tools != nil {
+		return a.assistantChat(ctx, req, emit)
+	}
 	var text strings.Builder
 	if err := a.stage(ctx, "chat", req, emit, func(s string) error { text.WriteString(s); return nil }); err != nil {
 		return err
 	}
+	return chatResult(text.String(), req, emit)
+}
+func chatResult(body string, req Request, emit func(Event) error) error {
 	var raw map[string]any
 	invalid := &StageError{"chat", "invalid_output"}
-	if err := json.Unmarshal([]byte(text.String()), &raw); err != nil {
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
 		return invalid
 	}
 	if raw["type"] == "delete_text" {
 		var edit ChatDeleteText
-		if len(raw) != 3 || json.Unmarshal([]byte(text.String()), &edit) != nil || !edit.valid(req) {
+		if len(raw) != 3 || json.Unmarshal([]byte(body), &edit) != nil || !edit.valid(req) {
 			return invalid
 		}
 		return emit(Event{Type: "delete_text", ChatDeleteText: &edit})
 	}
 	if raw["type"] == "image_edit" {
 		var edit ChatImageEdit
-		if json.Unmarshal([]byte(text.String()), &edit) != nil || !edit.valid(req, len(raw)) {
+		if json.Unmarshal([]byte(body), &edit) != nil || !edit.valid(req, len(raw)) {
 			return invalid
 		}
 		return emit(Event{Type: "image_edit", ChatImageEdit: &edit})

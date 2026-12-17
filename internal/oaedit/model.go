@@ -50,6 +50,11 @@ type ChatSettings struct {
 }
 
 type Request struct {
+	Assistant *AssistantInput `json:"assistant,omitempty"`
+	Tools     AssistantTools  `json:"-"`
+	Materials []ToolResult    `json:"materials,omitempty"`
+	Turns     []AssistantTurn `json:"responses,omitempty"`
+
 	AttachmentCount int                     `json:"attachment_count,omitempty"`
 	ListItems       []int                   `json:"list_items,omitempty"`
 	CanDeleteText   bool                    `json:"can_delete_text,omitempty"`
@@ -124,6 +129,10 @@ type ChatDeleteText struct {
 }
 
 type Event struct {
+	Questions []Question   `json:"questions,omitempty"`
+	TaskID    string       `json:"task_id,omitempty"`
+	Images    []Attachment `json:"images,omitempty"`
+
 	ImagePositions []int  `json:"image_positions,omitempty"`
 	Type           string `json:"type"`
 	*ChatImageEdit
@@ -200,6 +209,10 @@ type StageError struct {
 
 func (e *StageError) Error() string {
 	switch e.Code {
+	case "material_limit":
+		return "本次查阅已达到上限，请缩小资料范围或分段引用。"
+	case "material_access":
+		return "资料不可用或超出当前授权，请重新选择。"
 	case "timeout":
 		return "AI 请求超时，请重试。"
 	case "invalid_output":
@@ -256,7 +269,7 @@ func Validate(req Request) error {
 	if req.Operation == "continue" && strings.TrimSpace(req.Title+req.ContextHeading) == "" && len(req.Blocks) == 0 {
 		return errors.New("请先写标题或正文，再续写")
 	}
-	n := 0
+	n := assistantSize(req)
 	for _, value := range []string{req.Title, req.Direction, req.Instruction, req.Selection, req.ContextHeading} {
 		n += utf8.RuneCountInString(value)
 	}

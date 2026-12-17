@@ -64,11 +64,14 @@ func (p PromptSnapshot) assemble(stage string, req Request, withImages bool) (st
 		keys = append(keys, "chat_actions")
 	}
 	base := len(keys)
+	if stage == "chat" && req.Assistant != nil {
+		keys = append(keys, "assistant_questions", "assistant_files")
+	}
 	if withImages {
-		if stage == "chat" {
-			keys = append(keys, "chat_image")
-		} else {
+		if stage != "chat" {
 			keys = append(keys, "writing_image")
+		} else if req.CanDeleteText || req.Assistant == nil {
+			keys = append(keys, "chat_image")
 		}
 	}
 	if stage == "chat" && req.AttachmentCount > 0 {
@@ -126,7 +129,7 @@ func validateAgentLength(p PromptSnapshot, role string) error {
 		}
 		return check("format", Request{ListItems: []int{0}}, false)
 	case "chat":
-		return check(role, Request{AttachmentCount: 1}, true)
+		return check(role, Request{AttachmentCount: 1, Assistant: &AssistantInput{}, CanDeleteText: true}, true)
 	default:
 		return check(role, Request{}, role == "continue")
 	}

@@ -1,0 +1,192 @@
+package oaedit
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+type Reference struct {
+	ProjectID int64 `json:"project_id,string"`
+	NodeID    int64 `json:"node_id,string"`
+}
+
+type AssistantInput struct {
+	Conversation string      `json:"conversation"`
+	Article      string      `json:"article"`
+	Revision     string      `json:"revision"`
+	Manual       string      `json:"manual,omitempty"`
+	Refs         []Reference `json:"refs,omitempty"`
+	Vision       bool        `json:"vision,omitempty"`
+	TaskID       string      `json:"task_id,omitempty"`
+	Answers      []Answer    `json:"answers,omitempty"`
+}
+
+type Question struct {
+	ID      string   `json:"id"`
+	Text    string   `json:"text"`
+	Kind    string   `json:"kind"`
+	Options []Option `json:"options,omitempty"`
+}
+type Option struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Detail      string `json:"detail,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+type Answer struct {
+	ID       string   `json:"id"`
+	Selected []string `json:"selected,omitempty"`
+	Text     string   `json:"text,omitempty"`
+}
+type AssistantTurn struct {
+	Questions []Question `json:"questions"`
+	Answers   []Answer   `json:"answers"`
+}
+type ToolCall struct {
+	Reference
+	Name   string `json:"name"`
+	Query  string `json:"query,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type ToolResult struct {
+	ToolCall
+	NameLabel string     `json:"label"`
+	Text      string     `json:"text,omitempty"`
+	Items     []Material `json:"items,omitempty"`
+	More      bool       `json:"more,omitempty"`
+}
+type Material struct {
+	Reference
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	ParentID    int64  `json:"parent_id,string,omitempty"`
+	Description string `json:"description,omitempty"`
+	Version     int    `json:"version,omitempty"`
+}
+type Attachment struct {
+	Reference
+	After   int `json:"after_paragraph"`
+	Version int `json:"version"`
+}
+
+type AssistantTools interface {
+	Browse(context.Context, ToolCall) (ToolResult, string, error)
+	Pause(context.Context, []Question) (string, error)
+	CheckImages(context.Context, []Attachment) error
+}
+
+const MaxChatRounds = 8
+
+func validQuestions(qs []Question) bool {
+	if len(qs) == 0 || len(qs) > 6 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, q := range qs {
+		if !slices.Contains([]string{"single", "multiple", "text"}, q.Kind) || q.ID == "" || seen[q.ID] || strings.TrimSpace(q.Text) == "" || len(q.Options) > 10 ||
+			(q.Kind == "text") != (len(q.Options) == 0) {
+			return false
+		}
+		seen[q.ID] = true
+		ids := map[string]bool{}
+		for _, o := range q.Options {
+			if ids[o.ID] || o.ID == "" || strings.TrimSpace(o.Label) == "" {
+				return false
+			}
+			ids[o.ID] = true
+		}
+	}
+	return true
+}
+
+func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event) error) error {
+	invalid := &StageError{"chat", "invalid_output"}
+	for round := 0; round < MaxChatRounds; round++ {
+		var text strings.Builder
+		if err := a.stage(ctx, "chat", req, emit, func(s string) error { text.WriteString(s); return nil }); err != nil {
+			return err
+		}
+		var result struct {
+			Type      string     `json:"type"`
+			Text      string     `json:"text"`
+			Questions []Question `json:"questions"`
+			ToolCall
+			Images      []Attachment `json:"images"`
+			Skill       string       `json:"skill"`
+			Instruction string       `json:"instruction"`
+		}
+		if json.Unmarshal([]byte(text.String()), &result) != nil {
+			return invalid
+		}
+		switch result.Type {
+		case "tool":
+			if !slices.Contains([]string{"list_files", "search_files", "read_file", "view_image"}, result.Name) || result.Offset < 0 || result.Offset > 1<<20 || len(result.Query) > 512 {
+				return invalid
+			}
+			res, preview, err := req.Tools.Browse(ctx, result.ToolCall)
+			if err != nil {
+				return err
+			}
+			if preview != "" {
+				if len(req.ImagePreviews) >= 4 {
+					return &StageError{"chat", "material_limit"}
+				}
+				req.ImagePreviews = append(req.ImagePreviews, preview)
+			}
+			req.Materials = append(req.Materials, res)
+			if err = emit(Event{Type: "material", Text: res.NameLabel}); err != nil {
+				return err
+			}
+			if err = Validate(req); err != nil {
+				return &StageError{"chat", "material_limit"}
+			}
+			continue
+		case "clarify", "request_access", "ask_user":
+			qs := result.Questions
+			if result.Type != "ask_user" {
+				if strings.TrimSpace(result.Text) == "" {
+					return invalid
+				}
+				qs = []Question{{ID: "answer", Kind: "text", Text: result.Text}}
+				if result.Type == "request_access" {
+					qs[0].Kind = "access"
+				}
+			} else if !validQuestions(qs) {
+				return invalid
+			}
+			id, err := req.Tools.Pause(ctx, qs)
+			if err != nil {
+				return err
+			}
+			return emit(Event{Type: "questions", Questions: qs, TaskID: id})
+		case "action":
+			if req.Assistant.Manual != "" && req.Assistant.Manual != result.Skill || !slices.Contains(req.Skills, result.Skill) || strings.TrimSpace(result.Instruction) == "" || len(result.Images) > 4 {
+				return invalid
+			}
+			if len(result.Images) > 0 {
+				if !slices.Contains([]string{"compose", "write", "continue"}, result.Skill) {
+					return invalid
+				}
+				if err := req.Tools.CheckImages(ctx, result.Images); err != nil {
+					return err
+				}
+			}
+			return emit(Event{Type: "action", Skill: result.Skill, Instruction: result.Instruction, Images: result.Images})
+		}
+		if req.Assistant.Manual != "" && result.Type != "reply" {
+			return invalid
+		}
+		return chatResult(text.String(), req, emit)
+	}
+	return &StageError{"chat", "material_limit"}
+}
+func assistantSize(req Request) int {
+	if req.Assistant == nil {
+		return 0
+	}
+	data, _ := json.Marshal([]any{req.Materials, req.Turns, req.Assistant})
+	return utf8.RuneCount(data)
+}

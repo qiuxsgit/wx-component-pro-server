@@ -30,6 +30,14 @@ func (a *API) aiCapability(ctx context.Context) officialcontent.Capability {
 }
 
 func (a *API) registerOfficialAI(g *gin.RouterGroup) {
+	a.reg(g, http.MethodDelete, officialContentPath+"/ai/questions/:task", tenantperm.OfficialContentManage, "oa.ai.cancel", func(c *gin.Context) {
+		if c.GetHeader("X-Workspace-Request") != "1" {
+			httpx.ErrorL(c, 400, "请在工作台内操作")
+			return
+		}
+		s := assistantSession{scope: fmt.Sprintf("%d:%d:%s", tenantID(c), currentUser(c).ID, c.Param("appid"))}
+		finish(c, a.deps.Cache.Del(c.Request.Context(), s.key(c.Param("task"))))
+	})
 	a.reg(g, http.MethodPost, officialContentPath+"/ai", tenantperm.OfficialContentManage, "oa.ai.edit", func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" {
 			httpx.ErrorL(c, http.StatusBadRequest, "请在工作台内操作")
@@ -43,6 +51,10 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		var request oaedit.Request
 		if err := bindContent(c, &request); err != nil {
 			contentError(c, err)
+			return
+		}
+		if request.Materials != nil || request.Turns != nil {
+			httpx.ErrorL(c, 400, "资料和问答记录由服务端加载")
 			return
 		}
 		if !caps.Draft.Available && !request.Platform && request.Operation != "compose" {
@@ -84,6 +96,12 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 配置暂不可用，请联系管理员补齐配置", err)
 			return
 		}
+		if request.Assistant != nil {
+			if err = a.prepareAssistant(c, &request, &agent); err != nil {
+				httpx.ErrorL(c, 400, err.Error())
+				return
+			}
+		}
 		var run *aicredit.Run
 		var formatter *oaedit.AgentRuntime
 		var stages map[string]oaedit.SelectedModel
@@ -105,6 +123,12 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 				Key: c.GetHeader("X-AI-Run-ID"), Request: request,
 			})
 			if err != nil {
+				if s, ok := request.Tools.(*assistantSession); ok && s.resumeKey != "" {
+					if _, e := s.cache.SetNX(context.WithoutCancel(ctx), s.resumeKey, s.resumeData, 30*time.Minute); e != nil {
+						httpx.Fail(c, 503, "回答已失效，请重新发起", e)
+						return
+					}
+				}
 				officialAIChargeError(c, err)
 				return
 			}

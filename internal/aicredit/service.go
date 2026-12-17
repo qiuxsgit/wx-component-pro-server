@@ -112,6 +112,11 @@ func (s *Service) Prepare(ctx context.Context, in RunRequest) (*Run, error) {
 
 func (s *Service) priceSteps(ctx context.Context, in RunRequest, now, deadline time.Time, enabled bool) ([]pricedStep, error) {
 	names := []string{in.Request.Operation}
+	if in.Request.Operation == "chat" && in.Request.Assistant != nil {
+		for len(names) < oaedit.MaxChatRounds {
+			names = append(names, "chat")
+		}
+	}
 	if in.Request.Operation == "draft" || in.Request.Operation == "compose" {
 		names = []string{"write", "format", "review"}
 	}
