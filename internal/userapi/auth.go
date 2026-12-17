@@ -442,6 +442,14 @@ func (a *API) updateNickname(c *gin.Context) {
 	httpx.OK(c, gin.H{"nickname": nickname})
 }
 
+// PublicOrigin 使用配置的首个官网来源作为工作台的文档入口。
+func (a *API) PublicOrigin() string {
+	if len(a.deps.PublicOrigins) == 0 {
+		return ""
+	}
+	return a.deps.PublicOrigins[0]
+}
+
 func (a *API) requirePublicOrigin(c *gin.Context) {
 	c.Writer.Header().Add("Vary", "Origin")
 	origin := c.GetHeader("Origin")

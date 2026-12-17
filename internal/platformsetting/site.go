@@ -13,6 +13,7 @@ import (
 )
 
 type PublicSite struct {
+	PublicURL       string  `json:"public_url,omitempty"`
 	WechatName      string  `json:"wechat_name"`
 	WechatGuide     string  `json:"wechat_guide"`
 	WechatQRCodeURL *string `json:"wechat_qrcode_url"`

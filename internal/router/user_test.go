@@ -45,6 +45,23 @@ func TestPublicSiteSettings(t *testing.T) {
 	}
 }
 
+func TestPublicSiteUsesFirstConfiguredOrigin(t *testing.T) {
+	d := testDeps()
+	d.PublicSite = siteConfig{}
+	d.User = userapi.New(userapi.Deps{PublicOrigins: []string{"first", "second"}})
+	w := httptest.NewRecorder()
+	router.New(d).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/public/v1/site", nil))
+	var response struct {
+		Data map[string]any
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data["public_url"] != "first" {
+		t.Fatalf("unexpected public site: %s", w.Body)
+	}
+}
+
 func TestTenantAPIRegistration(t *testing.T) {
 	d := testDeps()
 	d.User = userapi.New(userapi.Deps{})
