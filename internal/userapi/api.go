@@ -26,7 +26,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 type AccountStore interface {
@@ -54,6 +56,12 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	AccessKeys AccessKeyStore
+	KeyBox     *secretbox.Box
+	KeyTokens  interface {
+		Token(context.Context, string) (string, error)
+	}
+	TokenAudit       tokenaudit.Recorder
 	OfficialContent  *officialcontent.Service
 	OfficialReply    *officialreply.Repository
 	OfficialMenu     *officialmenu.Service
@@ -121,6 +129,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerScan(g, protected)
 	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
+	a.registerAccessKeys(g, protected)
 	a.registerWorkspaceCredits(protected)
 	a.registerAuthorizers(protected)
 	a.registerOfficialContent(protected)
@@ -136,6 +145,10 @@ var (
 
 func fail(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, tenant.ErrKeyAccount):
+		httpx.ErrorL(c, 400, tenant.ErrKeyAccount.Error())
+	case errors.Is(err, tenant.ErrKeyConflict):
+		httpx.ErrorL(c, 409, tenant.ErrKeyConflict.Error())
 	case errors.Is(err, captcha.ErrInvalid):
 		httpx.ErrorS(c, httpx.SubCaptchaInvalid, "图形验证码错误或已过期")
 	case errors.Is(err, sms.ErrTooFrequent):

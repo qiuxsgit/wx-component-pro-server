@@ -181,7 +181,7 @@ func run() error {
 			return platformsetting.ToAPIsCallbackURL(origin, configured), err
 		},
 	}
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, imageJobs)
+	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, imageJobs, auditRecorder, box)
 	if err != nil {
 		return err
 	}

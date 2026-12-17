@@ -837,3 +837,27 @@ CREATE TABLE IF NOT EXISTS official_reply (
     rules JSON NOT NULL,
     UNIQUE KEY uk_official_reply_appid (authorizer_appid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 工作空间访问密钥。access_key.manage 由所有者显式授予管理员。
+CREATE TABLE IF NOT EXISTS tenant_access_key (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    access_key VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    secret_enc VARCHAR(128) CHARACTER SET ascii NOT NULL COMMENT 'AES-256-GCM 加密的 HMAC 密钥',
+    expires_at DATETIME(6) NULL COMMENT 'NULL 表示永不过期',
+    revoked_at DATETIME(6) NULL,
+    version INT NOT NULL DEFAULT 1,
+    created_at DATETIME(6) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    UNIQUE KEY uk_access_key (access_key),
+    KEY idx_tenant_key (tenant_id,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS access_key_authorizer (
+    id BIGINT NOT NULL PRIMARY KEY,
+    key_id BIGINT NOT NULL,
+    authorizer_appid VARCHAR(32) NOT NULL,
+    UNIQUE KEY uk_key_authorizer (key_id,authorizer_appid),
+    KEY idx_key_appid (authorizer_appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

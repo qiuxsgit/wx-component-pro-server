@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 17 {
-		t.Errorf("清单有 %d 项，want 17", len(seen))
+	if len(seen) != 18 {
+		t.Errorf("清单有 %d 项，want 18", len(seen))
 	}
 }
 
@@ -135,5 +135,12 @@ func TestOfficialAccountPermissions(t *testing.T) {
 		if !ok || p.Ceiling != tenantperm.RoleUser || !p.DefaultAdmin || p.DefaultUser {
 			t.Errorf("unexpected permission %s: %+v", key, p)
 		}
+	}
+}
+
+func TestAccessKeyPermission(t *testing.T) {
+	p, ok := tenantperm.Lookup("access_key.manage")
+	if !ok || p.Ceiling != tenantperm.RoleAdmin || p.DefaultAdmin || p.DefaultUser {
+		t.Fatal("access keys must require explicit owner delegation to admins")
 	}
 }
