@@ -205,6 +205,16 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE project_node SET name=?,parent_id=?,body=COALESCE(?,body),gfs_id=COALESCE(?,gfs_id),gfs_origin=COALESCE(?,gfs_origin),version=version+1,updated_at=NOW(6) WHERE id=? AND project_id=?`, n.Name, n.ParentID, n.Text, file, origin, n.ID, pid)
 			n.Version++
+			// A directory move changes the path shown when deleting or editing its descendants.
+			if err == nil && n.Kind == "dir" && (old.Name != n.Name || old.ParentID != n.ParentID) {
+				for _, child := range nodes {
+					if child.ID != n.ID && Within(nodes, n.ID, child.ID) {
+						if _, e := tx.ExecContext(ctx, "UPDATE project_node SET version=version+1 WHERE id=?", child.ID); e != nil {
+							return e
+						}
+					}
+				}
+			}
 		}
 		if database.IsDuplicateKey(err, "uk_project_node") {
 			return ErrConflict

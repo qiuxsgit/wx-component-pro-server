@@ -178,3 +178,28 @@ func projectThumbnail(data []byte) (string, error) {
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
+
+// Recheck every retained result before sending any of it to the next model call.
+func (s *assistantSession) Recheck(ctx context.Context, results []oaedit.ToolResult) error {
+	trees := map[int64][]project.Node{}
+	for _, result := range results {
+		for _, item := range result.Items {
+			nodes, ok := trees[item.ProjectID]
+			if !ok {
+				var err error
+				nodes, err = s.store.Nodes(ctx, s.actor, item.ProjectID, "")
+				if err != nil {
+					return errReference
+				}
+				trees[item.ProjectID] = nodes
+			}
+			if !permitted(s.original.Assistant.Refs, nodes, item.ProjectID, item.NodeID) {
+				return errReference
+			}
+			if item.NodeID != 0 && !slices.ContainsFunc(nodes, func(n project.Node) bool { return n.ID == item.NodeID && n.Version == item.Version }) {
+				return errReference
+			}
+		}
+	}
+	return nil
+}

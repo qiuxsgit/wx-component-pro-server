@@ -3,6 +3,15 @@
 package projectmcp
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -81,5 +90,58 @@ func TestPersonalMCP(t *testing.T) {
 	var count int
 	if e = db.QueryRow(`SELECT COUNT(*) FROM operation_log WHERE tenant_id=977654 AND actor_id=977651 AND detail->>'$.token_name'='personal' AND detail NOT LIKE '%sample%'`).Scan(&count); e != nil || count != 4 {
 		t.Fatal(count, e)
+	}
+	// Interleave a workspace edit and an MCP update based on the previous revision.
+	body := "新正文"
+	f.Text = &body
+	if e := s.SaveNode(ctx, a, p.ID, &f); e != nil {
+		t.Fatal(e)
+	}
+	call("update_file", fmt.Sprintf(`{"project_id":"%d","parent_id":"0","name":"demo.md","kind":"text","version":1,"id":"%d","text":"过期"}`, p.ID, n.ID), true)
+	if got := call("read_file", fmt.Sprintf(`{"project_id":"%d","id":"%d"}`, p.ID, n.ID), false); !strings.Contains(got, body) {
+		t.Fatal("stale write overwrote body")
+	}
+
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/upload":
+			file, _, err := r.FormFile("file")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			raw, e := io.ReadAll(file)
+			file.Close()
+			if e != nil || !bytes.Equal(raw, img.Bytes()) {
+				t.Error("original image changed")
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"val":291}}`)
+		case strings.HasPrefix(r.URL.Path, "/read/url/"):
+			fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/source")
+		case r.URL.Path == "/source":
+			w.Write(img.Bytes())
+		default:
+			t.Error("unexpected GFS path")
+		}
+	}))
+	defer srv.Close()
+	s.GFS = func(context.Context) (*gfs.Client, error) {
+		return gfs.New(gfs.Config{URL: srv.URL, AppID: "test", AppSecret: "test", PublicReadSecret: "test"})
+	}
+	raw = call("create_file", fmt.Sprintf(`{"project_id":"%d","parent_id":"0","name":"screen.png","kind":"image","image":"%s"}`, p.ID, base64.StdEncoding.EncodeToString(img.Bytes())), false)
+	if e = json.Unmarshal([]byte(raw), &n); e != nil {
+		t.Fatal(e)
+	}
+	raw = call("read_file", fmt.Sprintf(`{"project_id":"%d","id":"%d"}`, p.ID, n.ID), false)
+	if e = json.Unmarshal([]byte(raw), &n); e != nil || !bytes.Equal(n.Image, img.Bytes()) {
+		t.Fatal("GFS roundtrip", e)
+	}
+	exec("DELETE FROM tenant_member WHERE tenant_id=977654")
+	if _, err := s.Authenticate(ctx, secret); err == nil {
+		t.Error("removed user's token still active")
 	}
 }

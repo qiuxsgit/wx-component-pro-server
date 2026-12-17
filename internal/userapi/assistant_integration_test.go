@@ -87,8 +87,15 @@ func TestAssistantReferenceBoundary(t *testing.T) {
 	}); err != nil || len(progress) != 2 || progress[1] != "已查阅" {
 		t.Fatal(progress, err)
 	}
+	results := []oaedit.ToolResult{list}
+	if err = session.Recheck(ctx, results); err != nil {
+		t.Fatal(err)
+	}
 	allowed.ParentID = 0
 	save(&allowed)
+	if session.Recheck(ctx, results) == nil {
+		t.Fatal("stale results passed recheck")
+	}
 	if _, _, err := session.Browse(ctx, call); !errors.Is(err, errReference) {
 		t.Fatal("moved file still accessible")
 	}

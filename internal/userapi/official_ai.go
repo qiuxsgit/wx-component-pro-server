@@ -124,12 +124,21 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 			})
 			if err != nil {
 				if s, ok := request.Tools.(*assistantSession); ok && s.resumeKey != "" {
-					if _, e := s.cache.SetNX(context.WithoutCancel(ctx), s.resumeKey, s.resumeData, 30*time.Minute); e != nil {
+					if e := s.finishResume(context.WithoutCancel(ctx), false); e != nil {
 						httpx.Fail(c, 503, "回答已失效，请重新发起", e)
 						return
 					}
 				}
 				officialAIChargeError(c, err)
+				return
+			}
+		}
+		if s, ok := request.Tools.(*assistantSession); ok {
+			if err := s.finishResume(ctx, true); err != nil {
+				if run != nil {
+					err = errors.Join(err, run.Finish(ctx))
+				}
+				httpx.Fail(c, 409, "回答已取消或过期，请重新发起", err)
 				return
 			}
 		}

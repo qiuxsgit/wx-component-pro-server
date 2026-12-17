@@ -108,3 +108,47 @@ func TestAssistantScope(t *testing.T) {
 		t.Fatal("mixed reference scopes")
 	}
 }
+
+func TestAssistantExplicitRoot(t *testing.T) {
+	for _, raw := range []string{`{"project_id":"3"}`, `{"project_id":"3","node_id":null}`} {
+		var in oaedit.AssistantInput
+		if json.Unmarshal([]byte(`{"refs":[`+raw+`]}`), &in) == nil {
+			t.Errorf("invalid scope accepted: %s", raw)
+		}
+	}
+	var in oaedit.AssistantInput
+	if err := json.Unmarshal([]byte(`{"refs":[{"project_id":"3","node_id":"0"}]}`), &in); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestAssistantCancelDuringPrepare(t *testing.T) {
+	ctx := t.Context()
+	c := cache.NewLocal()
+	req := oaedit.Request{Operation: "chat", Instruction: "介绍", Assistant: &oaedit.AssistantInput{Conversation: "a", Article: "1", Revision: "1"}}
+	qs := []oaedit.Question{{ID: "q", Kind: "text", Text: "方向"}}
+	session := assistantSession{cache: c, scope: "1:1:app"}
+	id, err := session.pause(ctx, req, qs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Assistant.TaskID = id
+	req.Assistant.Answers = []oaedit.Answer{{ID: "q", Text: "介绍"}}
+	if err = session.resume(ctx, &req); err != nil {
+		t.Fatal(err)
+	}
+	if err = session.finishResume(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = session.resume(ctx, &req); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Del(ctx, session.key(id)); err != nil {
+		t.Fatal(err)
+	}
+	if err = session.finishResume(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = session.resume(ctx, &req); err == nil {
+		t.Fatal("cancelled question restored")
+	}
+}

@@ -86,6 +86,9 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 	result.RequestID = res.Header.Get("X-Request-Id")
 	result.ServiceTier = res.Header.Get("X-Service-Tier")
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if ctx.Value(previewKey{}) != nil && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity) {
+			return result, &StageError{Code: "image_rejected"}
+		}
 		return result, errors.New("AI provider rejected request")
 	}
 

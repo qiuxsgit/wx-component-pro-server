@@ -114,7 +114,7 @@ func (s *assistantSession) resume(ctx context.Context, req *oaedit.Request) erro
 	if err = oaedit.Validate(*req); err != nil {
 		return err
 	}
-	ok, err = s.cache.CompareAndSwap(ctx, key, data, "")
+	ok, err = s.cache.CompareAndSwap(ctx, key, data, "preparing")
 	if err != nil {
 		return err
 	}
@@ -126,6 +126,23 @@ func (s *assistantSession) resume(ctx context.Context, req *oaedit.Request) erro
 	return nil
 }
 
+func (s *assistantSession) finishResume(ctx context.Context, started bool) error {
+	if s.resumeKey == "" {
+		return nil
+	}
+	value := s.resumeData
+	if started {
+		value = ""
+	}
+	ok, err := s.cache.CompareAndSwap(ctx, s.resumeKey, "preparing", value)
+	if err != nil {
+		return err
+	}
+	if started && !ok {
+		return errSession
+	}
+	return nil
+}
 func (a *API) prepareAssistant(c *gin.Context, req *oaedit.Request, runtime *oaedit.AgentRuntime) error {
 	in := req.Assistant
 	if req.Operation != "chat" || in.Conversation == "" || in.Article == "" || in.Revision == "" || len(in.Refs) > 64 ||

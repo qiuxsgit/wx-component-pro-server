@@ -3,6 +3,7 @@ package oaedit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,30 @@ type AssistantInput struct {
 	Vision       bool        `json:"vision,omitempty"`
 	TaskID       string      `json:"task_id,omitempty"`
 	Answers      []Answer    `json:"answers,omitempty"`
+}
+
+// A missing node_id must never be interpreted as the project's root.
+func (in *AssistantInput) UnmarshalJSON(raw []byte) error {
+	type plain AssistantInput
+	var body struct {
+		*plain
+		Refs []struct {
+			ProjectID int64  `json:"project_id,string"`
+			NodeID    *int64 `json:"node_id,string"`
+		} `json:"refs"`
+	}
+	body.plain = (*plain)(in)
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return err
+	}
+	in.Refs = nil
+	for _, r := range body.Refs {
+		if r.ProjectID <= 0 || r.NodeID == nil || *r.NodeID < 0 {
+			return errors.New("invalid reference")
+		}
+		in.Refs = append(in.Refs, Reference{ProjectID: r.ProjectID, NodeID: *r.NodeID})
+	}
+	return nil
 }
 
 type Question struct {
@@ -53,7 +78,7 @@ type ToolCall struct {
 }
 type ToolResult struct {
 	ToolCall
-	NameLabel string     `json:"label"`
+	NameLabel string     `json:"-"`
 	Text      string     `json:"text,omitempty"`
 	Items     []Material `json:"items,omitempty"`
 	More      bool       `json:"more,omitempty"`
@@ -73,6 +98,7 @@ type Attachment struct {
 }
 
 type AssistantTools interface {
+	Recheck(context.Context, []ToolResult) error
 	Browse(context.Context, ToolCall) (ToolResult, string, error)
 	Pause(context.Context, []Question) (string, error)
 	CheckImages(context.Context, []Attachment) error
@@ -104,9 +130,30 @@ func validQuestions(qs []Question) bool {
 
 func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event) error) error {
 	invalid := &StageError{"chat", "invalid_output"}
+	input := *req.Assistant
+	req.Assistant = &input
+	progress := ""
 	for round := 0; round < MaxChatRounds; round++ {
+		if err := req.Tools.Recheck(ctx, req.Materials); err != nil {
+			return err
+		}
+		if progress != "" {
+			if err := emit(Event{Type: "material", Text: progress}); err != nil {
+				return err
+			}
+			progress = ""
+		}
 		var text strings.Builder
 		if err := a.stage(ctx, "chat", req, emit, func(s string) error { text.WriteString(s); return nil }); err != nil {
+			var failure *StageError
+			if len(req.ImagePreviews) > 0 && req.Assistant.Vision && !req.CanDeleteText && errors.As(err, &failure) && failure.Code == "image_rejected" {
+				req.ImagePreviews = nil
+				req.Assistant.Vision = false
+				if err := emit(Event{Type: "material", Text: "模型未接受图片，已关闭本轮识图，继续使用文字资料。"}); err != nil {
+					return err
+				}
+				continue
+			}
 			return err
 		}
 		var result struct {
@@ -126,6 +173,14 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 			if !slices.Contains([]string{"list_files", "search_files", "read_file", "view_image"}, result.Name) || result.Offset < 0 || result.Offset > 1<<20 || len(result.Query) > 512 {
 				return invalid
 			}
+			if result.Name == "view_image" && (!req.Assistant.Vision || req.CanDeleteText) {
+				if err := emit(Event{Type: "material", Text: "当前未开启项目识图，继续使用文字资料。"}); err != nil {
+					return err
+				}
+				req.Assistant.Vision = false
+				req.Materials = append(req.Materials, ToolResult{ToolCall: result.ToolCall, NameLabel: "vision_disabled"})
+				continue
+			}
 			res, preview, err := req.Tools.Browse(ctx, result.ToolCall)
 			if err != nil {
 				return err
@@ -136,10 +191,9 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 				}
 				req.ImagePreviews = append(req.ImagePreviews, preview)
 			}
+			progress = res.NameLabel
 			req.Materials = append(req.Materials, res)
-			if err = emit(Event{Type: "material", Text: res.NameLabel}); err != nil {
-				return err
-			}
+
 			if err = Validate(req); err != nil {
 				return &StageError{"chat", "material_limit"}
 			}
@@ -187,6 +241,11 @@ func assistantSize(req Request) int {
 	if req.Assistant == nil {
 		return 0
 	}
-	data, _ := json.Marshal([]any{req.Materials, req.Turns, req.Assistant})
+	in := *req.Assistant
+	if len(req.Turns) > 0 {
+		in.Answers = nil
+		in.TaskID = ""
+	}
+	data, _ := json.Marshal([]any{req.Materials, req.Turns, in})
 	return utf8.RuneCount(data)
 }

@@ -90,6 +90,13 @@ func TestProjectAccessAndMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Name = "资料"
+	if e := s.SaveNode(ctx, owner, p.ID, &d); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.DeleteNode(ctx, owner, p.ID, n.ID, n.Version); !errors.Is(e, ErrConflict) {
+		t.Fatalf("path changed: %v", e)
+	}
 	if e := s.DeleteNode(ctx, owner, p.ID, d.ID, d.Version); e != nil {
 		t.Fatal(e)
 	}

@@ -12,13 +12,14 @@ import (
 
 type assistantFixture struct{ calls []string }
 
+func (f *assistantFixture) Recheck(context.Context, []ToolResult) error { return nil }
 func (f *assistantFixture) Browse(_ context.Context, c ToolCall) (ToolResult, string, error) {
 	f.calls = append(f.calls, c.Name)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
 		return ToolResult{}, "", err
 	}
-	return ToolResult{ToolCall: c, NameLabel: "文件.png"}, "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+	return ToolResult{ToolCall: c, NameLabel: "文件.png", Items: []Material{{Name: "文件.png"}}}, "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 func (f *assistantFixture) Pause(context.Context, []Question) (string, error) { return "pending", nil }
 func (f *assistantFixture) CheckImages(_ context.Context, list []Attachment) error {
@@ -54,5 +55,37 @@ func TestQuestionsCannotSetAccess(t *testing.T) {
 	}
 	if !validQuestions([]Question{{ID: "a", Kind: "text", Text: "?"}, {ID: "b", Kind: "multiple", Text: "?", Options: []Option{{ID: "answer", Label: "!"}}}}) {
 		t.Fatal("invalid questions")
+	}
+}
+
+func TestAssistantFallsBackToText(t *testing.T) {
+	for _, vision := range []bool{true, false} {
+		f := new(assistantFixture)
+		rounds := 0
+		model := modelFunc(func(ctx context.Context, _, _ string, emit func(string) error) error {
+			rounds++
+			if rounds == 1 {
+				return emit(`{"type":"tool","name":"view_image","project_id":"3","node_id":"7"}`)
+			}
+			if ctx.Value(previewKey{}) != nil {
+				return &StageError{"chat", "image_rejected"}
+			}
+			return emit(`{"type":"reply","text":"文字结果"}`)
+		})
+		req := Request{Operation: "chat", Tools: f, Assistant: &AssistantInput{Vision: vision}, Instruction: "写稿"}
+		var status bool
+		var answer string
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			if e.Type == "material" && strings.Contains(e.Text, "识图") {
+				status = true
+			}
+			if e.Type == "reply" {
+				answer = e.Text
+			}
+			return nil
+		})
+		if err != nil || !status || answer != "文字结果" || !vision && len(f.calls) != 0 {
+			t.Fatalf("fallback %v %v %q %v", vision, err, answer, f.calls)
+		}
 	}
 }
