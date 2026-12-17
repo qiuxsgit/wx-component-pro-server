@@ -35,7 +35,7 @@ func TestPublicSiteSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	icon, hasIcon := envelope.Data["icon_url"]
-	if envelope.Code != 200 || len(envelope.Data) != 3 || envelope.Data["console_url"] != consoleURL || envelope.Data["platform_name"] != "开源平台" || !hasIcon || icon != nil || w.Header().Get("Cache-Control") != "no-store" {
+	if envelope.Code != 200 || len(envelope.Data) != 6 || envelope.Data["wechat_name"] != "" || envelope.Data["wechat_guide"] != "" || envelope.Data["wechat_qrcode_url"] != nil || envelope.Data["console_url"] != consoleURL || envelope.Data["platform_name"] != "开源平台" || !hasIcon || icon != nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("public configuration = %s, headers=%v", w.Body, w.Header())
 	}
 	w = httptest.NewRecorder()

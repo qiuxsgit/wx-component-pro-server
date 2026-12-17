@@ -37,6 +37,7 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	const uploadTicket = "test-ticket"
 	var objectPath = "/wxcp-site-icons/test-ticket/generated.png"
 	var format = "png"
+	mime := "image/png"
 	var size = 4096
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -63,7 +64,7 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 					t.Error("SDK access token signature mismatch")
 				}
 			}
-			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":9007199254740993,"fileSize":%d,"contentType":"image/png","imageMetadata":{"format":%q}}}`, size, format)
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":9007199254740993,"fileSize":%d,"contentType":%q,"imageMetadata":{"format":%q}}}`, size, mime, format)
 		default:
 			t.Errorf("unexpected GFS call: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -91,6 +92,32 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	size = 512*1024 + 1
 	if err := client.ValidateIcon(context.Background(), fileID, uploadTicket); !errors.Is(err, ErrInvalidIcon) {
 		t.Fatalf("accepted oversized image: %v", err)
+	}
+	objectPath = "/wxcp-site-wechat/test-ticket/generated.jpg"
+	mime, format = "image/jpeg", "JPEG"
+	validate := func() error { return client.ValidateWechatQRCode(context.Background(), fileID, uploadTicket) }
+	if validate() == nil {
+		t.Fatal("accepted oversized QR")
+	}
+	size = 512 * 1024
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	if client.ValidateIcon(context.Background(), fileID, uploadTicket) == nil {
+		t.Fatal("accepted QR as icon")
+	}
+	format = "png"
+	if validate() == nil {
+		t.Fatal("accepted false JPEG")
+	}
+	objectPath = "/wxcp-site-wechat/test-ticket/generated.png"
+	mime = "image/png"
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	objectPath = "/wxcp-site-icons/test-ticket/generated.png"
+	if validate() == nil {
+		t.Fatal("accepted icon as QR")
 	}
 	publicURL, err := url.Parse(client.ReadURL(fileID))
 	if err != nil || publicURL.Query().Get("expire") != "86400" {

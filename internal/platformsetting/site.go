@@ -6,26 +6,36 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 )
 
 type PublicSite struct {
-	ConsoleURL   string  `json:"console_url"`
-	PlatformName string  `json:"platform_name"`
-	IconURL      *string `json:"icon_url"`
+	WechatName      string  `json:"wechat_name"`
+	WechatGuide     string  `json:"wechat_guide"`
+	WechatQRCodeURL *string `json:"wechat_qrcode_url"`
+	ConsoleURL      string  `json:"console_url"`
+	PlatformName    string  `json:"platform_name"`
+	IconURL         *string `json:"icon_url"`
 }
 
 type SiteSettings struct {
 	PublicSite
-	IconFileID string `json:"icon_file_id"`
+	WechatQRCodeFileID string `json:"wechat_qrcode_file_id"`
+	IconFileID         string `json:"icon_file_id"`
 }
 
 type SiteUpdate struct {
-	ConsoleURL   *string `json:"console_url"`
-	PlatformName *string `json:"platform_name"`
-	IconFileID   *string `json:"icon_file_id"`
-	IconOrigin   string  `json:"-"`
+	WechatName         *string `json:"wechat_name"`
+	WechatGuide        *string `json:"wechat_guide"`
+	WechatQRCodeFileID *string `json:"wechat_qrcode_file_id"`
+	WechatQRCodeOrigin string  `json:"-"`
+	ConsoleURL         *string `json:"console_url"`
+	PlatformName       *string `json:"platform_name"`
+	IconFileID         *string `json:"icon_file_id"`
+	IconOrigin         string  `json:"-"`
 }
 
 func (r *Repository) GFSConfig(ctx context.Context) (*gfs.Client, error) {
@@ -63,29 +73,52 @@ func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
 }
 
 func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
-	const q = `SELECT p.console_url, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin
+	const q = `SELECT p.console_url, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
+		p.wechat_name, p.wechat_guide, p.wechat_qrcode_file_id, p.wechat_qrcode_origin
 		FROM platform_setting AS p LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
 	var result SiteSettings
-	var origin string
-	err := r.db.QueryRowContext(ctx, q, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.PlatformName, &result.IconFileID, &origin)
+	var origin, qrOrigin string
+	err := r.db.QueryRowContext(ctx, q, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.PlatformName, &result.IconFileID, &origin,
+		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID, &qrOrigin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SiteSettings{}, ErrMissingRow
 	}
 	if err != nil {
 		return SiteSettings{}, fmt.Errorf("read public site settings: %w", err)
 	}
-	if result.IconFileID != "" {
-		id, parseErr := strconv.ParseInt(result.IconFileID, 10, 64)
+	if result.IconFileID != "" || result.WechatQRCodeFileID != "" {
 		client, configErr := r.GFSConfig(ctx)
-		if parseErr == nil && id > 0 && configErr == nil && client.Origin() == origin {
-			value := client.ReadURL(id)
-			result.IconURL = &value
+		if configErr == nil {
+			readURL := func(fileID, savedOrigin string) *string {
+				id, err := strconv.ParseInt(fileID, 10, 64)
+				if err != nil || id <= 0 || client.Origin() != savedOrigin {
+					return nil
+				}
+				value := client.ReadURL(id)
+				return &value
+			}
+			result.IconURL = readURL(result.IconFileID, origin)
+			result.WechatQRCodeURL = readURL(result.WechatQRCodeFileID, qrOrigin)
 		}
 	}
 	return result, nil
 }
 
 func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
+	if change.WechatName != nil {
+		value := strings.TrimSpace(*change.WechatName)
+		if utf8.RuneCountInString(value) > 64 {
+			return fmt.Errorf("%w: 公众号名称最多 64 个字符", ErrInvalid)
+		}
+		change.WechatName = &value
+	}
+	if change.WechatGuide != nil {
+		value := strings.TrimSpace(*change.WechatGuide)
+		if utf8.RuneCountInString(value) > 80 {
+			return fmt.Errorf("%w: 关注引导语最多 80 个字符", ErrInvalid)
+		}
+		change.WechatGuide = &value
+	}
 	if change.ConsoleURL != nil {
 		value, err := NormalizeConsoleURL(*change.ConsoleURL)
 		if err != nil {
@@ -105,19 +138,25 @@ func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
 		return fmt.Errorf("begin public site settings update: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no effect after commit
-	if change.ConsoleURL != nil || change.IconFileID != nil {
+	if change.ConsoleURL != nil || change.IconFileID != nil || change.WechatName != nil || change.WechatGuide != nil || change.WechatQRCodeFileID != nil {
 		var id int64
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM platform_setting WHERE id=? FOR UPDATE`, singletonID).Scan(&id); err != nil {
 			return fmt.Errorf("lock public site settings: %w", err)
 		}
-		var origin *string
+		var origin, qrOrigin *string
+		if change.WechatQRCodeFileID != nil {
+			qrOrigin = &change.WechatQRCodeOrigin
+		}
 		if change.IconFileID != nil {
 			origin = &change.IconOrigin
 		}
 		const q = `UPDATE platform_setting SET console_url=COALESCE(?, console_url),
 			public_site_icon_file_id=COALESCE(?, public_site_icon_file_id), public_site_icon_origin=COALESCE(?, public_site_icon_origin),
+			wechat_name=COALESCE(?, wechat_name), wechat_guide=COALESCE(?, wechat_guide),
+			wechat_qrcode_file_id=COALESCE(?, wechat_qrcode_file_id), wechat_qrcode_origin=COALESCE(?, wechat_qrcode_origin),
 			updated_at=NOW(6) WHERE id=?`
-		if _, err := tx.ExecContext(ctx, q, change.ConsoleURL, change.IconFileID, origin, id); err != nil {
+		if _, err := tx.ExecContext(ctx, q, change.ConsoleURL, change.IconFileID, origin,
+			change.WechatName, change.WechatGuide, change.WechatQRCodeFileID, qrOrigin, id); err != nil {
 			return fmt.Errorf("write public site settings: %w", err)
 		}
 	}

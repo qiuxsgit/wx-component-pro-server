@@ -813,3 +813,16 @@ CREATE TABLE IF NOT EXISTS official_menu_pending (
     operation JSON NOT NULL,
     UNIQUE KEY uk_menu_pending (appid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 官网和工作台共用的公众号关注信息
+ALTER TABLE platform_setting
+    ADD COLUMN wechat_name VARCHAR(64) NOT NULL DEFAULT '' COMMENT '公众号名称';
+
+ALTER TABLE platform_setting
+    ADD COLUMN wechat_guide VARCHAR(80) NOT NULL DEFAULT '' COMMENT '公众号关注引导语';
+
+ALTER TABLE platform_setting
+    ADD COLUMN wechat_qrcode_file_id VARCHAR(32) NOT NULL DEFAULT '' COMMENT '公众号二维码 GFS 文件 ID';
+
+ALTER TABLE platform_setting
+    ADD COLUMN wechat_qrcode_origin VARCHAR(512) NOT NULL DEFAULT '' COMMENT '保存二维码时的 GFS 地址和应用标识';

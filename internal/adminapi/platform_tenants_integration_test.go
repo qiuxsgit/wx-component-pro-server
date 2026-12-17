@@ -5,6 +5,7 @@ package adminapi_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -213,12 +214,25 @@ func TestPlatformTenantOperations(t *testing.T) {
 	t.Run("public site icon upload", func(t *testing.T) {
 		const path = "/platform/public-site"
 		const fid = "9007199254740993"
+		const qrID = "9007199254740995"
+		var qrPath atomic.Value
+		qrPath.Store("wxcp-site-wechat/other/upload.png")
 		var ticketPath atomic.Value
 		ticketPath.Store("wxcp-site-icons/other/upload.png")
 		gfsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/read/url/"):
-				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":"https://test-bucket.oss.example.com/%s"}}`, ticketPath.Load().(string))
+				raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.URL.Path, "/read/url/"))
+				if err != nil {
+					t.Error(err)
+				}
+				key := ticketPath.Load().(string)
+				if strings.Contains(string(raw), qrID) {
+					key = qrPath.Load().(string)
+				}
+				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":"https://test-bucket.oss.example.com/%s"}}`, key)
+			case r.URL.Path == "/alioss/objects/"+qrID+"/metadata":
+				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":%s,"fileSize":4096,"contentType":"image/jpeg","imageMetadata":{"format":"jpeg"}}}`, qrID)
 			case r.URL.Path == "/alioss/objects/"+fid+"/metadata":
 				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":%s,"fileSize":4096,"contentType":"image/png","imageMetadata":{"format":"png"}}}`, fid)
 			default:
@@ -275,15 +289,49 @@ func TestPlatformTenantOperations(t *testing.T) {
 			}
 			return decodeMap(t, decode(t, response).Data)
 		}
-		if got := read(); len(got) != 3 || got["icon_url"] == nil || got["platform_name"] != "开源站" {
+		if got := read(); len(got) != 6 || got["icon_url"] == nil || got["platform_name"] != "开源站" {
 			t.Fatalf("public site configuration = %v", got)
+		}
+		var name, guide, file, origin string
+		if err := db.QueryRow("SELECT wechat_name,wechat_guide,wechat_qrcode_file_id,wechat_qrcode_origin FROM platform_setting WHERE id=-1").Scan(&name, &guide, &file, &origin); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			testdb.Exec(t, db, "UPDATE platform_setting SET wechat_name=?,wechat_guide=?,wechat_qrcode_file_id=?,wechat_qrcode_origin=? WHERE id=-1", name, guide, file, origin)
+		})
+		call("PUT", path, fmt.Sprintf(`{"wechat_name":%q}`, strings.Repeat("名", 65)), 400)
+		call("PUT", path, fmt.Sprintf(`{"wechat_guide":%q}`, strings.Repeat("文", 81)), 400)
+		call("POST", path+"/upload-token?purpose=wechat_qrcode&format=gif", "", 400)
+		qr := decodeMap(t, call("POST", path+"/upload-token?purpose=wechat_qrcode&format=jpeg", "", 200))
+		qrTicket := qr["upload_ticket"].(string)
+		qrBody := func(key string) string {
+			return fmt.Sprintf(`{"icon_file_id":%q,"icon_upload_ticket":%q,"wechat_name":" 示例 ","wechat_guide":" 扫码关注 ","wechat_qrcode_file_id":%q,"wechat_qrcode_upload_ticket":%q}`, fid, ticket, qrID, key)
+		}
+		call("PUT", path, `{"icon_file_id":"","wechat_qrcode_file_id":""}`, 200)
+		call("PUT", path, qrBody(ticket), 409)
+		call("PUT", path, qrBody(qrTicket), 400)
+		if got := read(); got["icon_url"] != nil || got["wechat_qrcode_url"] != nil || got["wechat_name"] != name {
+			t.Fatalf("partial update: %v", got)
+		}
+		qrPath.Store("wxcp-site-wechat/" + qrTicket + "/upload.jpg")
+		both := decodeMap(t, call("PUT", path, qrBody(qrTicket), 200))
+		if both["icon_file_id"] != fid || both["wechat_qrcode_file_id"] != qrID || both["wechat_name"] != "示例" {
+			t.Fatalf("saved images: %v", both)
+		}
+		call("PUT", path, `{"wechat_name":" 新名称 "}`, 200)
+		if got := read(); got["wechat_name"] != "新名称" || got["wechat_guide"] != "扫码关注" || got["wechat_qrcode_url"] == nil || got["icon_url"] == nil || len(got) != 6 {
+			t.Fatalf("public QR = %v", got)
 		}
 		otherApp := "other-gfs-app"
 		if _, err := settings.UpdateSetting(ctx, "gfs_app_id", &otherApp, ""); err != nil {
 			t.Fatal(err)
 		}
-		if got := read(); got["icon_url"] != nil || got["platform_name"] != "开源站" {
+		if got := read(); got["icon_url"] != nil || got["wechat_qrcode_url"] != nil || got["platform_name"] != "开源站" {
 			t.Fatalf("public site after GFS app change = %v", got)
+		}
+		qrCleared := decodeMap(t, call("PUT", path, `{"wechat_qrcode_file_id":""}`, 200))
+		if qrCleared["wechat_qrcode_file_id"] != "" || qrCleared["wechat_name"] != "新名称" || qrCleared["icon_file_id"] != fid {
+			t.Fatalf("clear QR = %v", qrCleared)
 		}
 		cleared := decodeMap(t, call("PUT", path, `{"icon_file_id":""}`, 200))
 		if cleared["icon_file_id"] != "" || cleared["icon_url"] != nil || cleared["platform_name"] != "开源站" {

@@ -21,16 +21,18 @@ import (
 )
 
 const (
-	uploadExpire = 60
-	readExpire   = 86400
-	iconDir      = "wxcp-site-icons/"
-	maxIconBytes = 512 * 1024
+	uploadExpire      = 60
+	readExpire        = 86400
+	iconDir           = "wxcp-site-icons/"
+	wechatDir         = "wxcp-site-wechat/"
+	maxSiteImageBytes = 512 * 1024
 )
 
 var (
 	ErrNotConfigured = errors.New("请先完成系统设置中的 GFS 配置")
 	ErrInvalidIcon   = errors.New("请选择通过本次上传提交的 PNG 图标，大小不超过 512 KB")
-	ErrUnavailable   = errors.New("GFS 暂时无法读取图标，请稍后重试")
+	ErrInvalidQRCode = errors.New("请选择通过本次上传提交的 PNG 或 JPEG 二维码，大小不超过 512 KB")
+	ErrUnavailable   = errors.New("GFS 暂时无法读取图片，请稍后重试")
 )
 
 type Config struct {
@@ -79,6 +81,14 @@ func (c *Client) IconUploadPolicy(ticket string) UploadResponse {
 	return c.UploadPolicy(iconDir + ticket + "/{{uuid}}.png")
 }
 
+func (c *Client) WechatUploadPolicy(ticket, format string) UploadResponse {
+	ext := ".png"
+	if format == "jpeg" {
+		ext = ".jpg"
+	}
+	return c.UploadPolicy(wechatDir + ticket + "/{{uuid}}" + ext)
+}
+
 // UploadPolicy signs a server-selected GFS object path template for browser upload.
 func (c *Client) UploadPolicy(savePath string) UploadResponse {
 	raw, _ := json.Marshal(struct {
@@ -109,6 +119,18 @@ func (c *Client) readURL(path string, fileID int64, expire int) string {
 // SDK metadata identifies the file but does not carry its object key. The SDK read
 // address exposes the OSS path, which must match the directory from this upload ticket.
 func (c *Client) ValidateIcon(ctx context.Context, fileID int64, ticket string) error {
+	return c.validateSiteImage(ctx, fileID, iconDir+ticket, false)
+}
+
+func (c *Client) ValidateWechatQRCode(ctx context.Context, fileID int64, ticket string) error {
+	err := c.validateSiteImage(ctx, fileID, wechatDir+ticket, true)
+	if errors.Is(err, ErrInvalidIcon) {
+		return ErrInvalidQRCode
+	}
+	return err
+}
+
+func (c *Client) validateSiteImage(ctx context.Context, fileID int64, dir string, allowJPEG bool) error {
 	var address struct {
 		Value string `json:"val"`
 	}
@@ -119,8 +141,14 @@ func (c *Client) ValidateIcon(ctx context.Context, fileID int64, ticket string) 
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return ErrInvalidIcon
 	}
-	key, found := strings.CutPrefix(u.Path, "/"+iconDir+ticket+"/")
-	if !found || key == "" || strings.Contains(key, "/") || !strings.HasSuffix(key, ".png") {
+	key, found := strings.CutPrefix(u.Path, "/"+dir+"/")
+	format := "png"
+	if allowJPEG && strings.HasSuffix(key, ".jpg") {
+		format = "jpeg"
+	} else if !strings.HasSuffix(key, ".png") {
+		return ErrInvalidIcon
+	}
+	if !found || key == "" || strings.Contains(key, "/") {
 		return ErrInvalidIcon
 	}
 	var image struct {
@@ -135,7 +163,7 @@ func (c *Client) ValidateIcon(ctx context.Context, fileID int64, ticket string) 
 	if err := c.get(ctx, endpoint, c.accessToken(), &image); err != nil {
 		return err
 	}
-	if image.FileID != fileID || image.Size <= 0 || image.Size > maxIconBytes || image.ContentType != "image/png" || !strings.EqualFold(image.Image.Format, "png") {
+	if image.FileID != fileID || image.Size <= 0 || image.Size > maxSiteImageBytes || image.ContentType != "image/"+format || !strings.EqualFold(image.Image.Format, format) {
 		return ErrInvalidIcon
 	}
 	return nil
