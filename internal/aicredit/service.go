@@ -224,6 +224,10 @@ func (r *Run) StreamStage(ctx context.Context, stage, system, user string, emit 
 	var outputBytes, estimatedBytes int64
 	var lastEstimate time.Time
 	insufficient := &oaedit.StageError{Stage: stage, Code: "credits_insufficient"}
+	ctx = oaedit.WithModelAccess(ctx, oaedit.ModelAccess{
+		WorkspaceID: workspaceID, UserID: r.entry.ActorID, AppID: r.entry.AppID, RunKey: r.entry.requestKey, Round: r.next,
+		Operation: stage, AgentName: step.model.AgentName, ProviderName: step.model.ProviderName, Model: model,
+	}, r.service.models.SaveModelAccess)
 	result, streamErr := step.model.Client.StreamUsage(ctx, system, user, options, func(delta oaedit.ModelDelta) error {
 		outputBytes += int64(len(delta.Content) + len(delta.Reasoning))
 		now := time.Now()

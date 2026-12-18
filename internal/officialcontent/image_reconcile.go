@@ -21,7 +21,8 @@ type ImageReconcileStats struct {
 type ToAPIsImageQuerier func(context.Context, int64, string, []byte, string) (oaedit.ToAPIsImageTask, error)
 
 type imageReconcileItem struct {
-	id, provider                 int64
+	id, provider, actor          int64
+	providerName, model          string
 	base, status, task, upstream string
 	digest                       []byte
 }
@@ -78,7 +79,7 @@ func (j ImageJobs) Reconcile(ctx context.Context, limit int) (ImageReconcileStat
 
 func (r *Repository) dueImageAttempts(ctx context.Context, limit int) ([]imageReconcileItem, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT a.id,a.provider_id,a.base_url,a.api_key_sha256,a.status,
-		COALESCE(t.task_id,''),t.toapis_status
+		COALESCE(t.task_id,''),t.toapis_status,j.actor_id,a.provider_name,a.model
 		FROM official_image_job_attempt a JOIN official_image_job_toapis t ON t.attempt_id=a.id
 		JOIN official_image_job j ON j.id=a.active_job_id
 		WHERE a.platform='toapis' AND (a.next_poll_at IS NULL OR a.next_poll_at<=NOW(3))
@@ -93,7 +94,7 @@ func (r *Repository) dueImageAttempts(ctx context.Context, limit int) ([]imageRe
 	var batch []imageReconcileItem
 	for rows.Next() {
 		var item imageReconcileItem
-		if err := rows.Scan(&item.id, &item.provider, &item.base, &item.digest, &item.status, &item.task, &item.upstream); err != nil {
+		if err := rows.Scan(&item.id, &item.provider, &item.base, &item.digest, &item.status, &item.task, &item.upstream, &item.actor, &item.providerName, &item.model); err != nil {
 			return nil, err
 		}
 		batch = append(batch, item)
@@ -127,6 +128,7 @@ func (j ImageJobs) reconcileImage(ctx context.Context, item imageReconcileItem) 
 				break
 			}
 			query, stop := context.WithTimeout(ctx, 10*time.Second)
+			query = j.imageAccess(query, scope, job.ID, item.actor, "query_image", oaedit.SelectedImageModel{ProviderName: item.providerName, Model: item.model})
 			task, err = j.QueryToAPIs(query, item.provider, item.base, item.digest, item.task)
 			stop()
 			if err == nil {

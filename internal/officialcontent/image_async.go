@@ -76,11 +76,11 @@ func (j ImageJobs) startToAPIs(ctx context.Context, scope Scope, actorID int64, 
 		}
 		return ImageJob{}, err
 	}
-	go j.submitToAPIs(scope, job, model, callbackURL)
+	go j.submitToAPIs(scope, job, model, callbackURL, actorID, operation)
 	return job, nil
 }
 
-func (j ImageJobs) submitToAPIs(scope Scope, job ImageJob, model oaedit.SelectedImageModel, callback string) {
+func (j ImageJobs) submitToAPIs(scope Scope, job ImageJob, model oaedit.SelectedImageModel, callback string, actorID int64, operation string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	submit := j.SubmitToAPIs
@@ -90,7 +90,8 @@ func (j ImageJobs) submitToAPIs(scope Scope, job ImageJob, model oaedit.Selected
 			return client.Submit(ctx, input)
 		}
 	}
-	task, err := submit(ctx, model, oaedit.ToAPIsImageRequest{Model: model.Model, Prompt: job.prompt, N: 1, CallbackURL: callback})
+	accessCtx := j.imageAccess(ctx, scope, job.ID, actorID, operation, model)
+	task, err := submit(accessCtx, model, oaedit.ToAPIsImageRequest{Model: model.Model, Prompt: job.prompt, N: 1, CallbackURL: callback})
 	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
 	defer stop()
 	if err != nil {

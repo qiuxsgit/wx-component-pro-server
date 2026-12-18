@@ -164,6 +164,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerTenantOperations(auth)
 	a.registerOfficialAIPrompts(auth)
 	a.registerOfficialAIModels(auth)
+	a.registerModelAccess(auth)
 	a.registerOfficialAIPrices(auth)
 	a.registerAIAgents(auth)
 	a.registerMCPTokens(auth)

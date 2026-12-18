@@ -35,8 +35,7 @@ func (c *Client) StreamUsage(ctx context.Context, system, user string, options U
 	return c.stream(ctx, system, user, options, true, emit)
 }
 
-func (c *Client) stream(ctx context.Context, system, user string, options UsageOptions, trackUsage bool, emit func(ModelDelta) error) (UsageResult, error) {
-	var result UsageResult
+func (c *Client) stream(ctx context.Context, system, user string, options UsageOptions, trackUsage bool, emit func(ModelDelta) error) (result UsageResult, err error) {
 	type message struct {
 		Role    string `json:"role"`
 		Content any    `json:"content"`
@@ -74,7 +73,9 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	res, err := c.http.Do(req)
+	access := beginExchange(req, payload)
+	defer func() { access.finish(ctx, c.key, result.RequestID, err) }()
+	res, err := access.do(&c.http, req)
 	result.Started = err == nil || wroteHeaders.Load()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -86,6 +87,7 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 	result.RequestID = res.Header.Get("X-Request-Id")
 	result.ServiceTier = res.Header.Get("X-Service-Tier")
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		access.readRejection(res)
 		if ctx.Value(previewKey{}) != nil && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity) {
 			return result, &StageError{Code: "image_rejected"}
 		}

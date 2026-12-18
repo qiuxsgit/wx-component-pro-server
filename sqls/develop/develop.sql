@@ -983,3 +983,31 @@ ALTER TABLE workspace_project ADD COLUMN profile JSON NULL;
 
 -- 目录内手动排序，未排序的节点继续按名称显示。
 ALTER TABLE project_node ADD COLUMN sort_order INT NULL;
+
+-- 一次上游模型 HTTP 调用一条。报文独立加密，只在平台管理端查详情时解密。
+CREATE TABLE IF NOT EXISTS oa_ai_model_access (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    actor_id BIGINT NOT NULL,
+    appid VARCHAR(32) NOT NULL,
+    run_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    round_no SMALLINT NOT NULL,
+    operation VARCHAR(32) NOT NULL,
+    agent_name VARCHAR(80) NOT NULL,
+    provider_name VARCHAR(80) NOT NULL,
+    model VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    started_at BIGINT NOT NULL,
+    duration_ms BIGINT NOT NULL,
+    method VARCHAR(8) NOT NULL,
+    http_status SMALLINT NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    request_id VARCHAR(255) NOT NULL,
+    client_request_id VARCHAR(64) NOT NULL,
+    truncated BOOLEAN NOT NULL,
+    payload_enc LONGTEXT CHARACTER SET ascii NOT NULL,
+    KEY idx_access_time (started_at, id),
+    KEY idx_access_run (run_key, round_no),
+    KEY idx_access_workspace (tenant_id, started_at),
+    KEY idx_access_request (request_id),
+    KEY idx_access_client (client_request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

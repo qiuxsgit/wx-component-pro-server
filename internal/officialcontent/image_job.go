@@ -29,6 +29,7 @@ type ImageJobs struct {
 	Content        *Service
 	Credits        ImageBilling
 	Usage          *aicredit.Service
+	Access         oaedit.AccessWriter
 	Model          func(context.Context) (oaedit.SelectedImageModel, error)
 	SubmitToAPIs   ToAPIsImageSubmitter
 	DownloadToAPIs ToAPIsImageDownloader
@@ -218,7 +219,8 @@ func (j ImageJobs) generate(scope Scope, job ImageJob, model oaedit.SelectedImag
 			usageRun, err = j.Usage.StartImageUsage(ctx, job.ID, scope.TenantID, actorID, scope.AppID, operation, job.deadline, model, entry)
 		}
 		if err == nil {
-			result, err = oaedit.GenerateImage(ctx, model, prompt)
+			accessCtx := j.imageAccess(ctx, scope, job.ID, actorID, operation, model)
+			result, err = oaedit.GenerateImage(accessCtx, model, prompt)
 			finished = time.Now().UTC()
 			if usageRun != nil {
 				store, stop := context.WithTimeout(context.WithoutCancel(ctx), imageJobWriteTimeout)
@@ -414,4 +416,9 @@ func (r *Repository) finalizeImageJob(ctx context.Context, scope Scope, job Imag
 	_, err := r.db.ExecContext(ctx, `UPDATE official_image_job SET state=?,charged_points=?,frozen_points=0,billing_pending=?,settlement=NULL
 		WHERE tenant_id=? AND appid=? AND id=? AND state=?`, job.State, job.ChargedPoints, job.BillingPending, scope.TenantID, scope.AppID, job.ID, previous)
 	return err
+}
+
+func (j ImageJobs) imageAccess(ctx context.Context, scope Scope, jobID, actorID int64, operation string, model oaedit.SelectedImageModel) context.Context {
+	return oaedit.WithModelAccess(ctx, oaedit.ModelAccess{WorkspaceID: scope.TenantID, UserID: actorID, AppID: scope.AppID,
+		RunKey: "image-" + strconv.FormatInt(jobID, 10), Round: 1, Operation: operation, ProviderName: model.ProviderName, Model: model.Model}, j.Access)
 }

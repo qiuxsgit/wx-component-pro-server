@@ -30,8 +30,7 @@ func GenerateImage(ctx context.Context, model SelectedImageModel, prompt string)
 	return generateImage(ctx, model.Endpoint, model.Key, model.Model, model.HTTPClient, model.Spec, model.Meter, prompt)
 }
 
-func generateImage(ctx context.Context, endpoint, key, model string, transport *http.Client, spec ImageSpec, meter PriceMeter, prompt string) (GeneratedImage, error) {
-	var result GeneratedImage
+func generateImage(ctx context.Context, endpoint, key, model string, transport *http.Client, spec ImageSpec, meter PriceMeter, prompt string) (result GeneratedImage, err error) {
 	if !spec.Valid() || meter != ImageCount && meter != ImageToken {
 		return result, ErrImageGeneration
 	}
@@ -64,7 +63,9 @@ func generateImage(ctx context.Context, endpoint, key, model string, transport *
 	}
 	client := *transport
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	access := beginExchange(req, raw)
+	defer func() { access.finish(ctx, key, result.RequestID, err) }()
+	resp, err := access.do(&client, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -83,7 +84,11 @@ func generateImage(ctx context.Context, endpoint, key, model string, transport *
 		} `json:"data"`
 		Usage *imageProviderUsage `json:"usage"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, maxImageResponse)).Decode(&reply) != nil ||
+	if resp.StatusCode != http.StatusOK {
+		access.readRejection(resp)
+		return result, ErrImageGeneration
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, maxImageResponse)).Decode(&reply) != nil ||
 		len(reply.Data) != 1 || reply.Data[0].Base64 == "" {
 		return result, ErrImageGeneration
 	}

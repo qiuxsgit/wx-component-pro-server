@@ -35,3 +35,13 @@ func TestAIUsageRejectsInvalidFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAccessRequiresOperator(t *testing.T) {
+	const base = "/api/admin/v1/platform/ai-model-access"
+	router := newTestRouter(t, testEnv{initialized: true, loggedIn: true, adminRole: adminuser.Role("invalid")})
+	for _, path := range []string{base, base + "/1"} {
+		if got := decode(t, doAuthed(router, http.MethodGet, path, "")).Code; got != http.StatusForbidden {
+			t.Fatalf("role check %s: %d", path, got)
+		}
+	}
+}

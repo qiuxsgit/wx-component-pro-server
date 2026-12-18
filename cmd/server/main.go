@@ -167,7 +167,7 @@ func run() error {
 
 	creditService := aicredit.NewService(credits, models)
 	imageJobs := officialcontent.ImageJobs{
-		Content: registry.OfficialContent(), Credits: creditService, Usage: creditService,
+		Content: registry.OfficialContent(), Credits: creditService, Usage: creditService, Access: models.SaveModelAccess,
 		Model: func(ctx context.Context) (oaedit.SelectedImageModel, error) {
 			model, err := models.ImageModel(ctx)
 			if err == nil && model.Platform == "toapis" && cfg.Ops.Token == "" {

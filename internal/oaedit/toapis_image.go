@@ -106,7 +106,7 @@ func NewToAPIsImageClient(baseURL, key string, client *http.Client, callbackURL 
 	}
 }
 
-func (c *ToAPIsImageClient) Submit(ctx context.Context, in ToAPIsImageRequest) (ToAPIsImageTask, error) {
+func (c *ToAPIsImageClient) Submit(ctx context.Context, in ToAPIsImageRequest) (result ToAPIsImageTask, err error) {
 	in.N = 1
 	if in.CallbackURL == "" {
 		in.CallbackURL = c.callbackURL
@@ -123,7 +123,9 @@ func (c *ToAPIsImageClient) Submit(ctx context.Context, in ToAPIsImageRequest) (
 	}
 	request.Header.Set("Authorization", "Bearer "+c.key)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := c.apiClient.Do(request)
+	access := beginExchange(request, body)
+	defer func() { access.finish(ctx, c.key, result.ID, err) }()
+	response, err := access.do(c.apiClient, request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ToAPIsImageTask{}, ctx.Err()
@@ -160,7 +162,7 @@ func (r *ModelRepository) QueryToAPIsImage(ctx context.Context, providerID int64
 
 var ErrToAPIsConnectionChanged = errors.New("ToAPIs 连接已变更，原图片任务需要核对")
 
-func (c *ToAPIsImageClient) Query(ctx context.Context, taskID string) (ToAPIsImageTask, error) {
+func (c *ToAPIsImageClient) Query(ctx context.Context, taskID string) (result ToAPIsImageTask, err error) {
 	if !validToAPIsTaskID(taskID) {
 		return ToAPIsImageTask{}, ErrToAPIsTaskID
 	}
@@ -170,7 +172,9 @@ func (c *ToAPIsImageClient) Query(ctx context.Context, taskID string) (ToAPIsIma
 	}
 	request.Header.Set("Authorization", "Bearer "+c.key)
 	request.Header.Set("Accept", "application/json")
-	response, err := c.apiClient.Do(request)
+	access := beginExchange(request, nil)
+	defer func() { access.finish(ctx, c.key, result.ID, err) }()
+	response, err := access.do(c.apiClient, request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ToAPIsImageTask{}, ctx.Err()

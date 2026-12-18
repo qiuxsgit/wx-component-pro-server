@@ -38,7 +38,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	prompts := oaedit.PromptSnapshot{Persona: "test", Work: "test", Skills: map[string]string{"continue": "test"}, Fragments: map[string]string{"common": "test", "output_continue": "test"}}
 	ctx := t.Context()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage")
+	ids := testdb.IDGen(t, db, "oa_model", "oa_model_price", "oa_credit_wallet", "oa_credit_entry", "oa_ai_usage", "oa_ai_model_access")
 	const workspace = 940103
 	const role oaedit.AgentRole = -902102
 	var calls atomic.Int32
@@ -94,6 +94,7 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 		testdb.Exec(t, db, "DELETE FROM oa_model WHERE id=?", item.ID)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_entry WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "DELETE FROM oa_ai_usage WHERE tenant_id=?", workspace)
+		testdb.Exec(t, db, "DELETE FROM oa_ai_model_access WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "DELETE FROM oa_credit_wallet WHERE tenant_id=?", workspace)
 		testdb.Exec(t, db, "UPDATE oa_credit_config SET enabled=0,model_id=0,input_limit=0,output_limit=0,output_field='' WHERE id=-1")
 	})
@@ -268,6 +269,18 @@ func TestBillableRunUsesPriceAndSettles(t *testing.T) {
 	if err := db.QueryRow(`SELECT source,cost,output_tokens FROM oa_ai_usage WHERE run_key=? AND credit_id IS NULL`, in.Key).Scan(&source, &cost, &output); err != nil ||
 		source != "official" || cost != "0.02000000000000" || output != 1000 {
 		t.Fatalf("untallied usage: source=%s cost=%s output=%d err=%v", source, cost, output, err)
+	}
+	logs, total, err := models.ListModelAccess(ctx, oaedit.AccessFilter{From: time.Now().Add(-time.Hour), Until: time.Now().Add(time.Hour), State: "success", Request: in.Key, Limit: 10})
+	if err != nil || total != 1 || len(logs) != 1 || logs[0].WorkspaceID != workspace || logs[0].RequestBody != "" || logs[0].ResponseBody != "" {
+		t.Fatalf("access list: %+v, total=%d err=%v", logs, total, err)
+	}
+	detail, err := models.ModelAccessDetail(ctx, logs[0].ID)
+	if err != nil || !strings.Contains(detail.RequestBody, "补一段") || !strings.Contains(detail.ResponseBody, "[DONE]") {
+		t.Fatalf("bad access detail %v", err)
+	}
+	var stored string
+	if err := db.QueryRow("SELECT payload_enc FROM oa_ai_model_access WHERE id=?", logs[0].ID).Scan(&stored); err != nil || strings.Contains(stored, "补一段") || strings.Contains(stored, "[DONE]") {
+		t.Fatalf("unencrypted access log: %v", err)
 	}
 	if _, err := service.Prepare(ctx, in); !errors.Is(err, ErrAlreadyStarted) {
 		t.Fatalf("replay after enabling: %v", err)
