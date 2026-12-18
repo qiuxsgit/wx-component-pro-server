@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -29,6 +30,8 @@ type tool struct {
 
 var tools = []tool{
 	{"list_projects", false, nil, nil},
+	{"read_project_profile", false, []string{"project_id"}, nil},
+	{"update_project_profile", true, []string{"project_id", "version"}, project.ProfileFields},
 	{"list_files", false, []string{"project_id"}, []string{"query"}},
 	{"read_file", false, []string{"project_id", "id"}, nil},
 	{"create_file", true, []string{"project_id", "parent_id", "name", "kind"}, []string{"text", "image"}},
@@ -48,13 +51,18 @@ func (t tool) schema() map[string]any {
 		}
 		fields[name] = field
 	}
-	return map[string]any{"type": "object", "properties": fields, "additionalProperties": false, "required": append([]string{}, t.required...)}
+	schema := map[string]any{"type": "object", "properties": fields, "additionalProperties": false, "required": append([]string{}, t.required...)}
+	if t.name == "update_project_profile" {
+		schema["minProperties"] = 3
+	}
+	return schema
 }
 
 type args struct {
 	project.Node
-	ProjectID int64  `json:"project_id,string"`
-	Query     string `json:"query"`
+	ProjectID int64             `json:"project_id,string"`
+	Query     string            `json:"query"`
+	Changes   map[string]string `json:"-"`
 }
 
 func (t tool) call(ctx context.Context, s *project.Store, i project.Identity, in *args) (any, error) {
@@ -73,6 +81,11 @@ func (t tool) call(ctx context.Context, s *project.Store, i project.Identity, in
 		return nil, tenant.ErrForbidden
 	}
 	switch t.name {
+	case "read_project_profile":
+		return s.ReadProfile(ctx, i.Actor, in.ProjectID)
+	case "update_project_profile":
+		version, err := s.UpdateProfile(ctx, i.Actor, in.ProjectID, in.Version, in.Changes)
+		return map[string]any{"project_id": strconv.FormatInt(in.ProjectID, 10), "version": version}, err
 	case "list_files":
 		return s.Nodes(ctx, i.Actor, in.ProjectID, in.Query)
 	case "read_file":
@@ -97,6 +110,26 @@ func (t tool) parse(raw json.RawMessage, in *args) error {
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return project.ErrInput
 	}
+	if t.name == "read_project_profile" || t.name == "update_project_profile" {
+		var id string
+		if json.Unmarshal(fields["project_id"], &id) != nil {
+			return project.ErrInput
+		}
+		pid, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || pid <= 0 || id[0] == '+' {
+			return project.ErrInput
+		}
+		in.ProjectID = pid
+		delete(fields, "project_id")
+		if t.write {
+			in.Version, in.Changes, err = project.ParseProfileUpdate(fields)
+			return err
+		}
+		if len(fields) != 0 {
+			return project.ErrInput
+		}
+		return nil
+	}
 	for _, k := range t.required {
 		if fields[k] == nil {
 			return project.ErrInput
@@ -120,6 +153,9 @@ func (t tool) handler(s *project.Store, logs *oplog.Repository, i project.Identi
 		rec := oplog.Record{Actor: oplog.Actor{Type: oplog.ActorTenant, ID: i.UserID, Name: account.MaskPhone(i.Phone)}, Target: oplog.Target{TenantID: &i.TenantID}, Action: "project.mcp." + t.name, RequestID: requestID, CreatedAt: time.Now(),
 			Detail: map[string]any{"source": "mcp", "token_id": strconv.FormatInt(i.ID, 10), "token_name": i.Name, "project_id": strconv.FormatInt(in.ProjectID, 10), "node_id": strconv.FormatInt(in.ID, 10)}}
 		if err == nil {
+			if in.Changes != nil {
+				rec.Detail["fields"] = slices.Sorted(maps.Keys(in.Changes))
+			}
 			store := *s
 			store.AuditWrite = func(ctx context.Context, tx *sql.Tx) error {
 				rec.Detail["node_id"] = strconv.FormatInt(in.ID, 10)

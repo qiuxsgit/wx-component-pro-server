@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -21,9 +22,11 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
-func TestPersonalMCP(t *testing.T) {
+func personalFixture(t *testing.T) (*project.Store, project.Actor, project.Project) {
+	t.Helper()
 	db := testdb.Open(t)
 	ids := testdb.IDGen(t, db, "project_mcp_token", "project_member", "project_node", "operation_log", "workspace_project")
 	s := &project.Store{DB: db, IDs: ids}
@@ -48,6 +51,12 @@ func TestPersonalMCP(t *testing.T) {
 	if e := s.Save(ctx, a, &p); e != nil {
 		t.Fatal(e)
 	}
+	return s, a, p
+}
+func TestPersonalMCP(t *testing.T) {
+	s, a, p := personalFixture(t)
+	db, ids, ctx := s.DB, s.IDs, t.Context()
+	exec := func(q string) { testdb.Exec(t, db, q) }
 	k := project.Token{Name: "personal", Write: true, ProjectIDs: []string{fmt.Sprint(p.ID)}}
 	secret, e := s.SaveToken(ctx, a, &k)
 	if e != nil {
@@ -152,5 +161,169 @@ func TestPersonalMCP(t *testing.T) {
 	exec("DELETE FROM tenant_member WHERE tenant_id=977654")
 	if _, err := s.Authenticate(ctx, secret); err == nil {
 		t.Error("removed user's token still active")
+	}
+}
+
+type failedAuditCounter struct{}
+
+func (failedAuditCounter) Incr(context.Context, string) (int64, error) {
+	return 0, errors.New("audit unavailable")
+}
+
+func TestPersonalMCPProfile(t *testing.T) {
+	s, a, p := personalFixture(t)
+	db, ctx := s.DB, t.Context()
+	pid := fmt.Sprint(p.ID)
+	newToken := func(name string, write bool) (project.Token, string) {
+		t.Helper()
+		token := project.Token{Name: name, Write: write, ProjectIDs: []string{pid}}
+		key, err := s.SaveToken(ctx, a, &token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token, key
+	}
+	_, reader := newToken("reader", false)
+	writerToken, writer := newToken("writer", true)
+	console := func(context.Context) (string, error) { return "https://workspace.example", nil }
+	h := New(s, oplog.NewRepository(db, s.IDs), console)
+	send := func(secret, method, params string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "https://workspace.example/api/v1/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":%q,"params":%s}`, method, params)))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	const read = "read_project_profile"
+	const update = "update_project_profile"
+	call := func(secret, name, params string, fail bool) string {
+		t.Helper()
+		w := send(secret, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, params))
+		var out struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Result.IsError != fail || len(out.Result.Content) != 1 {
+			t.Fatalf("MCP %d %s", w.Code, w.Body)
+		}
+		return out.Result.Content[0].Text
+	}
+	if w := send(reader, "tools/list", "{}"); w.Code != 200 || !strings.Contains(w.Body.String(), read) || strings.Contains(w.Body.String(), update) {
+		t.Fatal(w.Body)
+	}
+	const config = "UPDATE oa_prompt SET content=? WHERE name='project_update_project_profile'"
+	var original string
+	if err := db.QueryRow("SELECT content FROM oa_prompt WHERE name='project_update_project_profile'").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testdb.Exec(t, db, config, original) })
+	testdb.Exec(t, db, config, "")
+	if w := send(writer, "tools/list", "{}"); w.Code != 503 || !strings.Contains(w.Body.String(), "补齐") {
+		t.Fatal(w.Code, w.Body)
+	}
+	testdb.Exec(t, db, config, "配置已更新")
+	if w := send(writer, "tools/list", "{}"); w.Code != 200 || !strings.Contains(w.Body.String(), update) || !strings.Contains(w.Body.String(), "配置已更新") {
+		t.Fatal(w.Body)
+	}
+	args := `{"project_id":"` + pid + `"}`
+	if got := call(reader, read, args, false); !strings.Contains(got, `"brand_tone":""`) || !strings.Contains(got, `"version":1`) {
+		t.Fatal(got)
+	}
+	if got := call(reader, read, `{"project_id":"99999999"}`, true); got != "FORBIDDEN" {
+		t.Fatal(got)
+	}
+	if got := call(writer, update, `{"project_id":"`+pid+`","version":1,"brand_tone":"机密","name":"bad"}`, true); got != "INVALID_ARGUMENTS" {
+		t.Fatal(got)
+	}
+	if _, err := s.UpdateProfile(ctx, a, p.ID, 1, map[string]string{"brand_tone": "机密", "positioning": "定位", "target_users": "用户"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(reader, read, args, false); !strings.Contains(got, "机密") {
+		t.Fatal(got)
+	}
+	change := `{"project_id":"` + pid + `","version":1,"target_users":"","brand_tone":"机密二"}`
+	if got := call(writer, update, change, true); got != "VERSION_OR_NAME_CONFLICT" {
+		t.Fatal(got)
+	}
+	if got := call(writer, update, strings.Replace(change, `"version":1`, `"version":2`, 1), false); got != `{"project_id":"`+pid+`","version":3}` {
+		t.Fatal(got)
+	}
+	if got, err := s.ReadProfile(ctx, a, p.ID); err != nil || got.Positioning != "定位" || got.TargetUsers != "" || got.BrandTone != "机密二" {
+		t.Fatal(got, err)
+	}
+	records, total, err := oplog.NewRepository(db, s.IDs).List(ctx, a.TenantID, oplog.Filter{Limit: 10})
+	if err != nil || total != 6 {
+		t.Fatal(total, err)
+	}
+	for _, rec := range records {
+		detail := fmt.Sprint(rec.Detail)
+		if rec.Actor.ID != a.UserID || rec.Detail["source"] != "mcp" || strings.Contains(detail, "机密") || strings.Contains(detail, writer) || strings.Contains(detail, reader) {
+			t.Fatal("incorrect audit data")
+		}
+		if rec.Action == "project.mcp."+update && rec.Result == oplog.ResultSuccess && (rec.Detail["token_id"] != fmt.Sprint(writerToken.ID) || rec.Detail["token_name"] != "writer" || fmt.Sprint(rec.Detail["fields"]) != "[brand_tone target_users]") {
+			t.Fatal(rec.Detail)
+		}
+	}
+	// Both tokens race on version 3. Each log must carry the right token and key.
+	otherToken, other := newToken("other", true)
+	out := make(chan *httptest.ResponseRecorder, 2)
+	for key, secret := range map[string]string{"core_features": writer, "selling_points": other} {
+		go func() {
+			out <- send(secret, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":{"project_id":%q,"version":3,%q:"机密"}}`, update, pid, key))
+		}()
+	}
+	success, conflict := 0, 0
+	for range 2 {
+		w := <-out
+		if strings.Contains(w.Body.String(), `version\":4`) {
+			success++
+		}
+		if strings.Contains(w.Body.String(), "VERSION_OR_NAME_CONFLICT") {
+			conflict++
+		}
+	}
+	if success != 1 || conflict != 1 {
+		t.Fatal(success, conflict)
+	}
+	records, _, err = oplog.NewRepository(db, s.IDs).List(ctx, a.TenantID, oplog.Filter{Limit: 2})
+	if err != nil || len(records) != 2 {
+		t.Fatal(err)
+	}
+	want := map[string]string{fmt.Sprint(writerToken.ID): "[core_features]", fmt.Sprint(otherToken.ID): "[selling_points]"}
+	for _, rec := range records {
+		id := fmt.Sprint(rec.Detail["token_id"])
+		if fmt.Sprint(rec.Detail["fields"]) != want[id] {
+			t.Fatal(rec.Detail)
+		}
+		delete(want, id)
+	}
+	good := h
+	h = New(s, oplog.NewRepository(db, idgen.New(failedAuditCounter{}, 1, 1)), console)
+	for name, params := range map[string]string{read: args, update: strings.Replace(change, `"version":1`, `"version":4`, 1)} {
+		w := send(writer, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, params))
+		if !strings.Contains(w.Body.String(), "AUDIT_UNAVAILABLE") || strings.Contains(w.Body.String(), "机密") {
+			t.Fatal(w.Body)
+		}
+	}
+	h = good
+	if got, err := s.ReadProfile(ctx, a, p.ID); err != nil || got.Version != 4 {
+		t.Fatal(got, err)
+	}
+	testdb.Exec(t, db, "UPDATE tenant_member SET role=3 WHERE id=977651")
+	if got := call(writer, read, args, true); got != "FORBIDDEN" {
+		t.Fatal(got)
+	}
+	if got := call(writer, update, change, true); got != "FORBIDDEN" {
+		t.Fatal(got)
+	}
+	if err := s.Revoke(ctx, a, writerToken.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(writer, "tools/list", "{}"); w.Code != 401 {
+		t.Fatal(w.Code)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -63,4 +64,44 @@ func TestProjectMCPFollowsConsoleURL(t *testing.T) {
 	readErr = nil
 	origin = ""
 	check(newURL, "", 503)
+}
+
+func TestProfileTools(t *testing.T) {
+	for _, name := range []string{"read_project_profile", "update_project_profile"} {
+		t.Run(name, func(t *testing.T) {
+			var target tool
+			for _, item := range tools {
+				if item.name == name {
+					target = item
+				}
+			}
+			if target.name == "" {
+				t.Fatal("missing tool")
+			}
+			if target.write != (name == "update_project_profile") {
+				t.Fatal("wrong token scope")
+			}
+			var invalid []string
+			if target.write {
+				invalid = []string{`{"project_id":"1","version":1}`, `{"project_id":"1","brand_tone":"a"}`, `{"project_id":"1","version":-1,"brand_tone":"a"}`,
+					`{"project_id":"1","version":1,"brand_tone":null}`, `{"project_id":"1","version":1,"brand_tone":123}`,
+					`{"project_id":"1","version":1,"name":"a"}`, `{"project_id":"1","version":1,"brand_tone":"` + strings.Repeat("🌲", 4001) + `"}`}
+				for _, k := range project.ProfileFields {
+					if err := target.parse([]byte(`{"project_id":"9007199254740993","version":2,"`+k+`":""}`), &args{}); err != nil {
+						t.Error(k, err)
+					}
+				}
+			} else {
+				invalid = []string{`{"project_id":"1","version":1}`, `{"project_id":"1","target_users":"x"}`, `{"project_id":"0"}`, `{"project_id":1}`}
+				if err := target.parse([]byte(`{"project_id":"9007199254740993"}`), &args{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, raw := range invalid {
+				if err := target.parse([]byte(raw), &args{}); !errors.Is(err, project.ErrInput) {
+					t.Errorf("accepted %.100s", raw)
+				}
+			}
+		})
+	}
 }

@@ -3,7 +3,11 @@
 package project
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -139,5 +143,120 @@ func TestPersonalTokens(t *testing.T) {
 	}
 	if _, e = s.Authenticate(ctx, secret); !errors.Is(e, tenant.ErrForbidden) {
 		t.Fatal(e)
+	}
+}
+
+func TestProfileAccessAndVersion(t *testing.T) {
+	s, owner, member := fixture(t)
+	ctx := t.Context()
+	p := Project{Name: "项目", Description: "简介"}
+	if err := s.Save(ctx, owner, &p); err != nil {
+		t.Fatal(err)
+	}
+	read := func(a Actor) Profile {
+		t.Helper()
+		got, err := s.ReadProfile(ctx, a, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(owner); got.ProjectID != p.ID || got.Version != 1 || len(got.NonEmpty()) != 0 {
+		t.Fatal(got)
+	}
+	changes := map[string]string{"brand_tone": "平实", "core_features": "发布"}
+	denied := func(a Actor) {
+		t.Helper()
+		if _, err := s.ReadProfile(ctx, a, p.ID); !errors.Is(err, tenant.ErrForbidden) {
+			t.Fatal(err)
+		}
+		if _, err := s.UpdateProfile(ctx, a, p.ID, 1, changes); !errors.Is(err, tenant.ErrForbidden) {
+			t.Fatal(err)
+		}
+	}
+	testdb.Exec(t, s.DB, "INSERT INTO project_authorizer(id,project_id,appid) VALUES (978654,?,'wxprofile')", p.ID)
+	testdb.Exec(t, s.DB, "INSERT INTO member_authorizer VALUES (978654,978654,978652,'wxprofile',NOW(),NOW())")
+	t.Cleanup(func() { testdb.Exec(t, s.DB, "DELETE FROM member_authorizer WHERE id=978654") })
+	denied(member)
+	denied(Actor{owner.TenantID + 1, owner.UserID})
+	p.Version = 1
+	p.MemberIDs = []string{"978652"}
+	if err := s.Assign(ctx, owner, &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(member); got.Version != 2 {
+		t.Fatal(got)
+	}
+	if _, err := s.UpdateProfile(ctx, member, p.ID, 2, changes); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, s.DB, "INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES(978653,978654,3,'project.edit',NOW(),NOW())")
+	for _, bad := range []map[string]string{nil, {"name": "bad"}, {"brand_tone": strings.Repeat("🌲", 4001)}} {
+		if _, err := s.UpdateProfile(ctx, member, p.ID, 2, bad); !errors.Is(err, ErrInput) {
+			t.Fatal(err)
+		}
+	}
+	if v, err := s.UpdateProfile(ctx, member, p.ID, 2, changes); err != nil || v != 3 {
+		t.Fatal(v, err)
+	}
+	p.Version = 2
+	p.MemberIDs = nil
+	p.Description = "新简介"
+	if err := s.Save(ctx, owner, &p); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	p.Version = 3
+	if err := s.Save(ctx, owner, &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(owner); got.Version != 4 || !maps.Equal(got.NonEmpty(), changes) {
+		t.Fatal(got)
+	}
+	if _, err := s.UpdateProfile(ctx, owner, p.ID, 4, map[string]string{"core_features": "", "target_users": "运动员"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(member); got.Version != 5 || !maps.Equal(got.NonEmpty(), map[string]string{"brand_tone": "平实", "target_users": "运动员"}) {
+		t.Fatal(got)
+	}
+	if items, err := s.List(ctx, owner); err != nil || len(items) != 1 || items[0].Description != p.Description || items[0].Version != 5 {
+		t.Fatal(items, err)
+	}
+	testdb.Exec(t, s.DB, "DELETE FROM tenant_role_permission WHERE id=978652")
+	denied(member)
+	testdb.Exec(t, s.DB, "INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES(978652,978654,3,'project.read',NOW(),NOW())")
+	testdb.Exec(t, s.DB, "UPDATE tenant_member SET id=978653 WHERE id=978652")
+	denied(member)
+}
+
+func TestProfileAuditRollbackAndConcurrentWrites(t *testing.T) {
+	s, owner, _ := fixture(t)
+	ctx := t.Context()
+	p := Project{Name: "项目"}
+	if err := s.Save(ctx, owner, &p); err != nil {
+		t.Fatal(err)
+	}
+	reject := errors.New("audit failed")
+	s.AuditWrite = func(context.Context, *sql.Tx) error { return reject }
+	update := func(text string) error {
+		_, err := s.UpdateProfile(ctx, owner, p.ID, 1, map[string]string{"positioning": text})
+		return err
+	}
+	if err := update("失败"); !errors.Is(err, reject) {
+		t.Fatal(err)
+	}
+	s.AuditWrite = nil
+	res := make(chan error, 2)
+	for _, text := range []string{"窗口一", "窗口二"} {
+		go func() { res <- update(text) }()
+	}
+	a, b := <-res, <-res
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, ErrConflict) {
+		t.Fatal(a, b)
+	}
+	if got, err := s.ReadProfile(ctx, owner, p.ID); err != nil || got.Version != 2 || !strings.HasPrefix(got.Positioning, "窗口") {
+		t.Fatal(got, err)
 	}
 }

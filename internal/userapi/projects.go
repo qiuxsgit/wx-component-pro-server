@@ -1,16 +1,21 @@
 package userapi
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+
+	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
-	"github.com/gin-gonic/gin"
 )
 
 func projectActor(c *gin.Context) project.Actor {
@@ -39,6 +44,41 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 	a.reg(g, "GET", base, tenantperm.ProjectRead, "", func(c *gin.Context) {
 		items, err := s.List(c.Request.Context(), projectActor(c))
 		projectResult(c, gin.H{"items": items}, err)
+	})
+	a.reg(g, "GET", base+"/:pid/profile", tenantperm.ProjectRead, "", func(c *gin.Context) {
+		pid, ok := parseID(c, c.Param("pid"))
+		if !ok {
+			return
+		}
+		p, err := s.ReadProfile(c.Request.Context(), projectActor(c), pid)
+		projectResult(c, p, err)
+	})
+	a.reg(g, "PUT", base+"/:pid/profile", tenantperm.ProjectEdit, "project.profile.update", func(c *gin.Context) {
+		pid, ok := parseID(c, c.Param("pid"))
+		if !ok {
+			return
+		}
+		id := strconv.FormatInt(pid, 10)
+		detail := gin.H{"source": "console", "project_id": id}
+		oplog.SetDetail(c, detail)
+		if c.GetHeader("X-Workspace-Request") != "1" || c.ContentType() != "application/json" {
+			httpx.ErrorL(c, 400, "请在工作台内操作")
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10))
+		var fields map[string]json.RawMessage
+		if err != nil || json.Unmarshal(raw, &fields) != nil {
+			httpx.ErrorL(c, 400, "请求体须为 JSON")
+			return
+		}
+		version, changes, err := project.ParseProfileUpdate(fields)
+		if err != nil {
+			httpx.ErrorL(c, 400, "请检查项目档案字段和版本，每项最多 4000 字")
+			return
+		}
+		detail["fields"] = slices.Sorted(maps.Keys(changes))
+		version, err = s.UpdateProfile(c.Request.Context(), projectActor(c), pid, version, changes)
+		projectResult(c, gin.H{"project_id": id, "version": version}, err)
 	})
 	a.reg(g, "GET", base+"/:pid/icon", tenantperm.ProjectRead, "", func(c *gin.Context) {
 		pid, ok := parseID(c, c.Param("pid"))

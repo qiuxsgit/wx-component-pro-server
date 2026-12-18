@@ -86,11 +86,12 @@ type ToolResult struct {
 }
 type Material struct {
 	Reference
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	ParentID    int64  `json:"parent_id,string,omitempty"`
-	Description string `json:"description,omitempty"`
-	Version     int    `json:"version,omitempty"`
+	Name        string            `json:"name"`
+	Kind        string            `json:"kind"`
+	ParentID    int64             `json:"parent_id,string,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Profile     map[string]string `json:"profile,omitempty"`
+	Version     int               `json:"version,omitempty"`
 }
 type Attachment struct {
 	Reference

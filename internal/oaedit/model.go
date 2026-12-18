@@ -210,7 +210,7 @@ type StageError struct {
 func (e *StageError) Error() string {
 	switch e.Code {
 	case "material_limit":
-		return "本次查阅已达到上限，请缩小资料范围或分段引用。"
+		return "本次查阅已达到上限，请缩小引用范围或精简项目档案。"
 	case "material_access":
 		return "资料不可用或超出当前授权，请重新选择。"
 	case "timeout":
@@ -288,6 +288,9 @@ func Validate(req Request) error {
 		n += utf8.RuneCountInString(block.Text)
 	}
 	if n > maxInput || len(req.Blocks) > maxInput {
+		if len(req.Materials) > 0 {
+			return &StageError{"chat", "material_limit"}
+		}
 		return errors.New("提交的内容过长，请缩小范围后重试")
 	}
 	return nil

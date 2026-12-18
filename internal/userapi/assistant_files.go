@@ -41,7 +41,14 @@ func (s *assistantSession) references(ctx context.Context, req *oaedit.Request) 
 			return errReference
 		}
 		if ref.NodeID == 0 {
-			roots.Items = append(roots.Items, oaedit.Material{Reference: ref, Name: projects[i].Name, Description: projects[i].Description, Kind: "project"})
+			profile, err := s.store.ReadProfile(ctx, s.actor, ref.ProjectID)
+			if err != nil {
+				return errReference
+			}
+			roots.Items = append(roots.Items, oaedit.Material{
+				Reference: ref, Name: projects[i].Name, Kind: "project",
+				Description: projects[i].Description, Profile: profile.NonEmpty(),
+			})
 			continue
 		}
 		nodes, ok := trees[ref.ProjectID]

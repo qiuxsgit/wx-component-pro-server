@@ -35,18 +35,30 @@ func TestAssistantReadsImageAndChecksSelection(t *testing.T) {
 		if len(f.calls) == 0 {
 			return emit(`{"type":"tool","name":"view_image","project_id":"3","node_id":"7"}`)
 		}
+		if len(f.calls) == 2 {
+			if ctx.Value(previewKey{}) != nil || strings.Contains(input, "文件.png") || strings.Contains(input, "旧档案") {
+				t.Fatal("previous project data reused")
+			}
+			return emit(`{"type":"reply","text":"收到"}`)
+		}
 		if !strings.Contains(input, "文件.png") || ctx.Value(previewKey{}) == nil || strings.Contains(input, "data:image") {
 			t.Fatal("preview outside image channel")
 		}
 		return emit(`{"type":"action","instruction":"真实配图","skill":"compose","images":[{"project_id":"3","node_id":"7","version":2,"after_paragraph":2}]}`)
 	})
 	req := Request{Operation: "chat", Tools: f, Assistant: &AssistantInput{Vision: true}, Skills: []string{"compose"}, Instruction: "写稿"}
+	req.Materials = []ToolResult{{Items: []Material{{Profile: map[string]string{"positioning": "旧档案"}}}}}
 	var result Event
-	if err := NewAgent(model).Run(t.Context(), req, func(e Event) error { result = e; return nil }); err != nil {
+	agent := NewAgent(model)
+	if err := agent.Run(t.Context(), req, func(e Event) error { result = e; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Images) != 1 || len(f.calls) != 2 || f.calls[1] != "check" {
 		t.Fatal(result, f.calls)
+	}
+	req.Materials = nil
+	if err := agent.Run(t.Context(), req, func(Event) error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 func TestQuestionsCannotSetAccess(t *testing.T) {
@@ -101,5 +113,33 @@ func TestAssistantDisabledVisionAlsoChecksBudget(t *testing.T) {
 	req.Instruction = strings.Repeat("字", maxInput-assistantSize(req))
 	if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil || calls != 1 {
 		t.Fatal(calls, err)
+	}
+}
+
+func TestAssistantProfileBudget(t *testing.T) {
+	profile := map[string]string{"positioning": ""}
+	req := Request{Operation: "chat", Assistant: &AssistantInput{}, Materials: []ToolResult{{Items: []Material{{Profile: profile}}}}}
+	req.Instruction = strings.Repeat("字", maxInput-assistantSize(req)-4000)
+	profile["positioning"] = strings.Repeat("🍊", 4000)
+	if err := Validate(req); err != nil {
+		t.Fatal(err)
+	}
+	req.Instruction += "字"
+	if err := Validate(req); err == nil || !strings.Contains(err.Error(), "档案") {
+		t.Fatal("over budget", err)
+	}
+}
+
+func TestAssistantRejectsProfileWrites(t *testing.T) {
+	tools := new(assistantFixture)
+	req := Request{Operation: "chat", Assistant: &AssistantInput{}, Tools: tools, Instruction: "写稿"}
+	model := modelFunc(func(_ context.Context, system, _ string, emit func(string) error) error {
+		if strings.Contains(system, "update_project_profile") {
+			t.Fatal("MCP write tool exposed")
+		}
+		return emit(`{"type":"tool","name":"update_project_profile","project_id":"3","version":2,"precautions":"test"}`)
+	})
+	if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil || len(tools.calls) != 0 {
+		t.Fatal("profile write accepted", err)
 	}
 }
