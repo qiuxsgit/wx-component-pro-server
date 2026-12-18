@@ -961,3 +961,7 @@ CREATE TABLE IF NOT EXISTS project_mcp_token (
  version INT NOT NULL DEFAULT 1, created_at DATETIME(6) NOT NULL, revoked_at DATETIME(6) NULL,
  UNIQUE KEY uk_project_digest(digest), KEY idx_project_token_owner(member_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 项目图标保留旧文字，用户上传或移除图标时清空。
+ALTER TABLE workspace_project ADD COLUMN icon_file_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workspace_project ADD COLUMN icon_origin CHAR(64) NOT NULL DEFAULT '';

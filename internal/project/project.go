@@ -36,7 +36,9 @@ type Project struct {
 	ID          int64     `json:"id,string"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
-	Icon        string    `json:"icon"`
+	Icon        string    `json:"icon"` // Legacy display text only.
+	HasIcon     bool      `json:"has_icon"`
+	IconImage   []byte    `json:"icon_image,omitempty"` // nil keeps the current icon, empty removes it.
 	CreatorID   int64     `json:"creator_id,string"`
 	AppIDs      []string  `json:"appids"`
 	MemberIDs   []string  `json:"member_ids,omitempty"`
@@ -95,7 +97,7 @@ func stringsFor(ctx context.Context, q reader, query string, args ...any) ([]str
 }
 
 func (s *Store) List(ctx context.Context, a Actor) ([]Project, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT p.id,p.name,p.icon,p.description,p.creator_id,p.version,p.created_at,p.updated_at FROM workspace_project p
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.id,p.name,p.icon,p.icon_file_id>0,p.description,p.creator_id,p.version,p.created_at,p.updated_at FROM workspace_project p
  WHERE p.tenant_id=? AND EXISTS(SELECT 1`+actorSQL+allowedSQL+assignedSQL+`) ORDER BY p.updated_at DESC`, a.TenantID, a.TenantID, a.UserID, tenantperm.ProjectRead)
 	if err != nil {
 		return nil, err
@@ -104,7 +106,7 @@ func (s *Store) List(ctx context.Context, a Actor) ([]Project, error) {
 	out := []Project{}
 	for rows.Next() {
 		var p Project
-		if err = rows.Scan(&p.ID, &p.Name, &p.Icon, &p.Description, &p.CreatorID, &p.Version, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err = rows.Scan(&p.ID, &p.Name, &p.Icon, &p.HasIcon, &p.Description, &p.CreatorID, &p.Version, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -144,8 +146,17 @@ func (s *Store) Assign(ctx context.Context, a Actor, p *Project) error {
 	return s.save(ctx, a, p, true)
 }
 func (s *Store) save(ctx context.Context, a Actor, p *Project, assignment bool) error {
-	if !assignment && !validName(p.Name) || utf8.RuneCountInString(p.Icon) > 32 || utf8.RuneCountInString(p.Description) > 4000 {
+	if !assignment && !validName(p.Name) || utf8.RuneCountInString(p.Description) > 4000 {
 		return ErrInput
+	}
+	var iconID int64
+	var iconOrigin string
+	if !assignment && len(p.IconImage) > 0 {
+		var err error
+		iconID, iconOrigin, err = s.uploadIcon(ctx, a, p)
+		if err != nil {
+			return err
+		}
 	}
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -172,7 +183,7 @@ func (s *Store) save(ctx context.Context, a Actor, p *Project, assignment bool) 
 		}
 		err = s.IDs.Insert(ctx, "workspace_project", func(id int64) error {
 			p.ID = id
-			_, e := tx.ExecContext(ctx, `INSERT INTO workspace_project(id,tenant_id,name,icon,description,creator_id,created_at,updated_at) VALUES(?,?,?,?,?,?,NOW(6),NOW(6))`, id, a.TenantID, p.Name, p.Icon, p.Description, a.UserID)
+			_, e := tx.ExecContext(ctx, `INSERT INTO workspace_project(id,tenant_id,name,description,creator_id,created_at,updated_at) VALUES(?,?,?,?,?,NOW(6),NOW(6))`, id, a.TenantID, p.Name, p.Description, a.UserID)
 			return e
 		})
 	} else if assignment {
@@ -184,7 +195,7 @@ func (s *Store) save(ctx context.Context, a Actor, p *Project, assignment bool) 
 			return err
 		}
 		var result sql.Result
-		result, err = tx.ExecContext(ctx, `UPDATE workspace_project SET name=?,icon=?,description=?,version=version+1,updated_at=NOW(6) WHERE id=? AND tenant_id=? AND version=?`, p.Name, p.Icon, p.Description, p.ID, a.TenantID, p.Version)
+		result, err = tx.ExecContext(ctx, `UPDATE workspace_project SET name=?,description=?,version=version+1,updated_at=NOW(6) WHERE id=? AND tenant_id=? AND version=?`, p.Name, p.Description, p.ID, a.TenantID, p.Version)
 		if err == nil {
 			if n, _ := result.RowsAffected(); n == 0 {
 				return ErrConflict
@@ -247,6 +258,11 @@ func (s *Store) save(ctx context.Context, a Actor, p *Project, assignment bool) 
 			if err != nil {
 				return err
 			}
+		}
+	}
+	if !assignment && p.IconImage != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE workspace_project SET icon='',icon_file_id=?,icon_origin=? WHERE tenant_id=? AND id=?", iconID, iconOrigin, a.TenantID, p.ID); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

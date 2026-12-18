@@ -20,6 +20,8 @@ func projectResult(c *gin.Context, v any, err error) {
 	switch {
 	case err == nil:
 		httpx.OK(c, v)
+	case errors.Is(err, project.ErrIcon):
+		httpx.ErrorL(c, 400, project.ErrIcon.Error())
 	case errors.Is(err, project.ErrInput):
 		httpx.ErrorL(c, 400, project.ErrInput.Error())
 	case errors.Is(err, project.ErrConflict):
@@ -38,7 +40,26 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 		items, err := s.List(c.Request.Context(), projectActor(c))
 		projectResult(c, gin.H{"items": items}, err)
 	})
+	a.reg(g, "GET", base+"/:pid/icon", tenantperm.ProjectRead, "", func(c *gin.Context) {
+		pid, ok := parseID(c, c.Param("pid"))
+		if !ok {
+			return
+		}
+		data, err := s.ReadIcon(c.Request.Context(), projectActor(c), pid)
+		if err != nil {
+			projectResult(c, nil, err)
+			return
+		}
+		kind := http.DetectContentType(data)
+		if kind != "image/png" && kind != "image/jpeg" {
+			projectResult(c, nil, gfs.ErrObjectUnavailable)
+			return
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, kind, data)
+	})
 	save := func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var p project.Project
 		if !bind(c, &p) {
 			return

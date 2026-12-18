@@ -122,6 +122,17 @@ func (s *Store) Read(ctx context.Context, a Actor, pid, id int64) (Node, error) 
 	return n, err
 }
 
+func imageFormat(data []byte) string {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || (format != "png" && format != "jpeg") || cfg.Height <= 0 || cfg.Width > 40000000/cfg.Height {
+		return ""
+	}
+	if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
+		return ""
+	}
+	return format
+}
+
 func (n Node) validate() error {
 	if !validName(n.Name) {
 		return ErrInput
@@ -141,11 +152,8 @@ func (n Node) validate() error {
 			return ErrInput
 		}
 		if n.Image != nil {
-			cfg, format, e := image.DecodeConfig(bytes.NewReader(n.Image))
-			if e != nil || cfg.Height <= 0 || cfg.Width > 40000000/cfg.Height || (format == "png") != (ext == ".png") {
-				return ErrInput
-			}
-			if _, _, e = image.Decode(bytes.NewReader(n.Image)); e != nil {
+			format := imageFormat(n.Image)
+			if format == "" || (format == "png") != (ext == ".png") {
 				return ErrInput
 			}
 		}
