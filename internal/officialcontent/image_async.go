@@ -2,11 +2,9 @@ package officialcontent
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -141,92 +139,7 @@ func (r *Repository) markAsyncSubmissionFailure(ctx context.Context, scope Scope
 	return err
 }
 
-func (j ImageJobs) applyUnfencedToAPIsResult(ctx context.Context, attemptID int64, task oaedit.ToAPIsImageTask) error {
-	job, tenantID, appID, err := j.Content.Jobs.asyncByAttempt(ctx, attemptID)
-	if err != nil {
-		return err
-	}
-	scope := Scope{TenantID: tenantID, AppID: appID}
-	if task.State != "completed" && task.State != "failed" && task.State != "expired" {
-		return j.Content.Jobs.saveAsyncTask(ctx, attemptID, task, "submitted")
-	}
-	if task.State == "failed" || task.State == "expired" {
-		return j.finishAsyncFailure(ctx, scope, job, attemptID, task)
-	}
-	if task.ResultURL == "" || task.BillingStatus == "" || !imageResultURL(task.ResultURL) {
-		return j.Content.Jobs.saveAsyncTask(ctx, attemptID, task, "unknown")
-	}
-	if err := j.Content.Jobs.saveAsyncTask(ctx, attemptID, task, "completed"); err != nil {
-		return err
-	}
-	if j.DownloadToAPIs == nil {
-		client := oaedit.NewToAPIsImageClient("", "", nil)
-		j.DownloadToAPIs = func(ctx context.Context, resultURL string) ([]byte, error) {
-			return client.Download(ctx, resultURL)
-		}
-	}
-	data, err := j.DownloadToAPIs(ctx, task.ResultURL)
-	if err != nil {
-		return err
-	}
-	asset, err := j.Content.UploadDraftAsset(ctx, scope, "generated-image", data)
-	if err != nil {
-		return err
-	}
-	job.AssetID = asset.ID
-	job.settlement = aicredit.ImageFinish{WorkspaceID: tenantID, EntryID: job.creditID, FinishedAt: time.Unix(task.CompletedAt, 0).UTC()}
-	if task.CompletedAt == 0 {
-		job.settlement.FinishedAt = time.Now().UTC()
-	}
-	if err := j.Content.Jobs.recordImageResult(ctx, scope, job); err != nil {
-		return err
-	}
-	job.State = imageSettling
-	_, err = j.recover(ctx, scope, job)
-	return err
-}
-
-func (j ImageJobs) finishAsyncFailure(ctx context.Context, scope Scope, job ImageJob, attemptID int64, task oaedit.ToAPIsImageTask) error {
-	if err := j.Content.Jobs.saveAsyncTask(ctx, attemptID, task, "failed"); err != nil {
-		return err
-	}
-	job.Failure = "图片生成失败，请重试"
-	job.settlement = aicredit.ImageFinish{WorkspaceID: scope.TenantID, EntryID: job.creditID, FinishedAt: time.Now().UTC()}
-	if err := j.Content.Jobs.recordImageResult(ctx, scope, job); err != nil && !errors.Is(err, ErrRevision) {
-		return err
-	}
-	_, err := j.recover(ctx, scope, job)
-	return err
-}
-
-func (r *Repository) saveAsyncTask(ctx context.Context, attemptID int64, task oaedit.ToAPIsImageTask, attemptStatus string) error {
-	usage := any(nil)
-	if len(task.Usage) > 0 {
-		usage = task.Usage
-	}
-	_, err := r.db.ExecContext(ctx, `UPDATE official_image_job_attempt a JOIN official_image_job_toapis t ON t.attempt_id=a.id
-		SET a.status=?,a.finished_at=CASE WHEN ? IN ('completed','failed') THEN NOW(3) ELSE a.finished_at END,
-		t.toapis_status=?,t.result_url=?,t.billing_status=?,t.billing_credits=?,t.billing_cost_usd=?,t.usage_json=?,
-		t.error_code=?,t.toapis_finished_at=FROM_UNIXTIME(NULLIF(?,0)),t.toapis_completed_at=FROM_UNIXTIME(NULLIF(?,0)),
-		t.toapis_expires_at=FROM_UNIXTIME(NULLIF(?,0)),t.updated_at=NOW(3)
-		WHERE a.id=?`, attemptStatus, attemptStatus, task.State, task.ResultURL, task.BillingStatus, task.Credits, task.CostUSD,
-		usage, task.ErrorCode, task.FinishedAt, task.CompletedAt, task.ExpiresAt, attemptID)
-	return err
-}
-
-func (r *Repository) deliverAsyncResult(ctx context.Context, scope Scope, job ImageJob, task oaedit.ToAPIsImageTask) error {
-	_ = scope
-	_ = job
-	_ = task
-	return fmt.Errorf("officialcontent: async result delivery requires configured downloader")
-}
-
 func imageResultURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
-}
-
-func imageKeyDigest(key string) []byte {
-	digest := sha256.Sum256([]byte(key))
-	return digest[:]
 }

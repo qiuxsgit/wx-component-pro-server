@@ -40,7 +40,7 @@ func TestWorkspaceCreditsReserveAndSettle(t *testing.T) {
 		Operation: "continue", Fingerprint: "content-fingerprint", PointValue: "0.01", Markup: "1.5", Budget: 6, Deadline: time.Now().Add(time.Minute)}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	idsOfRuns := make(chan int64, 1)
+	idsOfRuns := make(chan int64, 2)
 	for _, key := range []string{"run-a", "run-b"} {
 		wg.Go(func() {
 			input := start
@@ -53,9 +53,12 @@ func TestWorkspaceCreditsReserveAndSettle(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	got := []error{<-errs, <-errs}
-	if !((got[0] == nil && errors.Is(got[1], ErrInsufficient)) || (got[1] == nil && errors.Is(got[0], ErrInsufficient))) {
-		t.Fatalf("concurrent reserve: %v", got)
+	winner, loser := <-errs, <-errs
+	if winner != nil {
+		winner, loser = loser, winner
+	}
+	if winner != nil || !errors.Is(loser, ErrInsufficient) {
+		t.Fatalf("concurrent reserve: %v, %v", winner, loser)
 	}
 	runID := <-idsOfRuns
 	balance, err := repo.Balance(ctx, workspaceID)

@@ -25,6 +25,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -50,6 +51,7 @@ func (r *ownershipRegistry) PreAuthCodeExpiry(ctx context.Context) (string, int,
 func (r *ownershipRegistry) Exchange(context.Context, string) (string, error) {
 	return r.app, nil
 }
+func (r *ownershipRegistry) SyncAuthorizedProfile(context.Context, string) error { return nil }
 
 func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	ctx := context.Background()
@@ -188,6 +190,13 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 			path := strings.NewReplacer(":appid", "bad!appid", ":tid", "bad", ":id", "bad", ":key", "missing").Replace(route.Path)
 			before := countLogs()
 			w := doWithCookie(r, route.Method, path, "{", operator)
+			if strings.HasSuffix(route.Handler, ".aiConfigUpgraded") {
+				// Legacy AI endpoints only return the upgrade notice.
+				if got := decode(t, w); got.Code != http.StatusConflict || got.SubCode != httpx.SubAIConfigUpgraded || countLogs() != before {
+					t.Errorf("%s %s expected upgrade notice without a write audit, got %s", route.Method, route.Path, w.Body)
+				}
+				continue
+			}
 			if after := countLogs(); after != before+1 {
 				t.Errorf("%s %s response=%s did not append one audit (%d -> %d)", route.Method, route.Path, w.Body, before, after)
 			}

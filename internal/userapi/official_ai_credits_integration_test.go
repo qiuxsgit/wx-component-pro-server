@@ -18,12 +18,14 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func TestOfficialAICreditEventsRequireOptIn(t *testing.T) {
 	db := testdb.Open(t)
 	const workspaceID = 940115
-	credits := aicredit.NewRepository(db, testdb.IDGen(t, db, "oa_ai_usage"))
+	ids := testdb.IDGen(t, db, "oa_ai_usage", "oa_ai_model_access")
+	credits := aicredit.NewRepository(db, ids)
 	config, err := credits.Config(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -32,13 +34,19 @@ func TestOfficialAICreditEventsRequireOptIn(t *testing.T) {
 	t.Cleanup(func() {
 		testdb.Exec(t, db, `UPDATE oa_credit_config SET enabled=? WHERE id=-1`, config.Enabled)
 		testdb.Exec(t, db, `DELETE FROM oa_ai_usage WHERE tenant_id=?`, workspaceID)
+		testdb.Exec(t, db, `DELETE FROM oa_ai_model_access WHERE tenant_id=?`, workspaceID)
 	})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"正文\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer upstream.Close()
 	client := oaedit.NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
-	service := aicredit.NewService(credits, nil)
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := oaedit.NewModelRepository(db, ids, box, upstream.URL, nil, "")
+	service := aicredit.NewService(credits, models)
 	request := oaedit.Request{Operation: "write", Instruction: "写正文"}
 	for i, item := range []struct {
 		accept string

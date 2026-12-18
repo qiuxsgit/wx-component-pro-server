@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -32,7 +33,7 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	}
 	db := testdb.Open(t)
 	ctx := context.Background()
-	mc := cache.NewRedis(redisAddr, "", 0)
+	mc := &signupCache{Cache: cache.NewRedis(redisAddr, "", 0)}
 	if err := mc.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,9 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 		testdb.Exec(t, db, `DELETE FROM tenant_member WHERE tenant_id IN `+own, phone, newPhone)
 		testdb.Exec(t, db, `DELETE FROM tenant WHERE owner_account_id IN `+owner, phone, newPhone)
 		testdb.Exec(t, db, `DELETE FROM account WHERE phone IN (?, ?, ?)`, phone, smsOnlyPhone, newPhone)
+		if err := mc.ReturnQuota(ctx, mc.counters); err != nil {
+			t.Error(err)
+		}
 		for _, number := range []string{phone, smsOnlyPhone, newPhone} {
 			if err := mc.Del(ctx, "wxcp:sms:cd:"+number); err != nil {
 				t.Error(err)
@@ -249,6 +253,30 @@ func TestTenantSignupThroughRouter(t *testing.T) {
 	if len(memberships) != 1 || memberships[0] != originalMembership {
 		t.Fatalf("换号后工作空间关系 = %+v，原关系 %+v", memberships, originalMembership)
 	}
+}
+
+// 记录本轮实际增加的密码失败、验证码和短信计数，结束后按次数退回。
+type signupCache struct {
+	cache.Cache
+	counters []string
+}
+
+func (c *signupCache) IncrWithTTL(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	n, err := c.Cache.IncrWithTTL(ctx, key, ttl)
+	if err == nil {
+		c.counters = append(c.counters, key)
+	}
+	return n, err
+}
+
+func (c *signupCache) TakeQuota(ctx context.Context, quotas []cache.Quota) (int, error) {
+	exceeded, err := c.Cache.TakeQuota(ctx, quotas)
+	if err == nil && exceeded < 0 {
+		for _, q := range quotas {
+			c.counters = append(c.counters, q.Key)
+		}
+	}
+	return exceeded, err
 }
 
 type captureSender struct {

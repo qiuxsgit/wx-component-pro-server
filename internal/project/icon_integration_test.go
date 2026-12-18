@@ -41,8 +41,8 @@ func TestProjectIcon(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer f.Close()
 			raw, err := io.ReadAll(f)
+			_ = f.Close()
 			if err != nil {
 				t.Error(err)
 				return
@@ -51,11 +51,11 @@ func TestProjectIcon(t *testing.T) {
 			if !bytes.Equal(raw, [][]byte{first.Bytes(), second.Bytes()}[id-1]) {
 				t.Error("wrong image")
 			}
-			fmt.Fprintf(w, `{"code":0,"data":{"val":%d}}`, id)
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%d}}`, id)
 		case strings.HasPrefix(r.URL.Path, "/read/url/"):
-			fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
 		case r.URL.Path == "/object":
-			w.Write([][]byte{first.Bytes(), second.Bytes()}[uploads.Load()-1])
+			_, _ = w.Write([][]byte{first.Bytes(), second.Bytes()}[uploads.Load()-1])
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}

@@ -146,8 +146,11 @@ func TestUpdatePhoneRejectsOccupiedNumberAndStaleSnapshot(t *testing.T) {
 		wg.Go(func() { errorsByRequest[i] = repo.UpdatePhone(ctx, current, number) })
 	}
 	wg.Wait()
-	if !(errorsByRequest[0] == nil && errors.Is(errorsByRequest[1], account.ErrCredentialChanged) ||
-		errorsByRequest[1] == nil && errors.Is(errorsByRequest[0], account.ErrCredentialChanged)) {
+	winner, loser := errorsByRequest[0], errorsByRequest[1]
+	if winner != nil {
+		winner, loser = loser, winner
+	}
+	if winner != nil || !errors.Is(loser, account.ErrCredentialChanged) {
 		t.Fatalf("concurrent updates = %v", errorsByRequest)
 	}
 	got, err := repo.GetByID(ctx, current.ID)

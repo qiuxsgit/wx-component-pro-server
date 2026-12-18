@@ -98,35 +98,6 @@ func (r *Repository) updateAsyncSubmission(ctx context.Context, jobID int64, tas
 	return nil
 }
 
-func (r *Repository) claimAsyncDelivery(ctx context.Context, attemptID int64) (bool, error) {
-	result, err := r.db.ExecContext(ctx, `UPDATE official_image_job_toapis
-		SET download_status='downloading',updated_at=NOW(3)
-		WHERE attempt_id=? AND toapis_status='completed' AND download_status IN ('','retry')`, attemptID)
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return count == 1, nil
-}
-
-func (r *Repository) markAsyncDownload(ctx context.Context, attemptID int64, status string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE official_image_job_toapis SET download_status=?,updated_at=NOW(3)
-		WHERE attempt_id=? AND download_status='downloading'`, status, attemptID)
-	return err
-}
-
-func (r *Repository) markAsyncDelivered(ctx context.Context, attemptID, assetID int64) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE official_image_job_toapis t
-		JOIN official_image_job_attempt a ON a.id=t.attempt_id
-		JOIN official_image_job j ON j.id=a.image_job_id
-		SET t.download_status='delivered', j.asset_id=?, j.state='settling', j.frozen_points=j.frozen_points
-		WHERE t.attempt_id=? AND t.download_status='downloading' AND j.asset_id=0`, assetID, attemptID)
-	return err
-}
-
 func (r *Repository) asyncByAttempt(ctx context.Context, attemptID int64) (ImageJob, int64, string, error) {
 	var job ImageJob
 	var tenantID int64

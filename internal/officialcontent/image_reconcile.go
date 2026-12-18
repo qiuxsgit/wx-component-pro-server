@@ -110,12 +110,12 @@ func (j ImageJobs) reconcileImage(ctx context.Context, item imageReconcileItem) 
 	}
 	scope := Scope{TenantID: tenant, AppID: app}
 	if job.State == imageRunning {
-		switch {
-		case item.status == "pending":
+		switch item.status {
+		case "pending":
 			err = r.markAsyncSubmissionFailure(ctx, scope, job, "unknown", "图片生成提交结果待核对")
-		case item.status == "compensation_pending":
+		case "compensation_pending":
 			err = j.ApplyToAPIsResult(ctx, item.id, oaedit.ToAPIsImageTask{ID: item.task, State: item.upstream})
-		case item.status == "submitted":
+		case "submitted":
 			task, receiptErr := r.toAPIsReceipt(ctx, item.id)
 			if receiptErr == nil {
 				err = j.ApplyToAPIsResult(ctx, item.id, task)

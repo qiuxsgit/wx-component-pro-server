@@ -68,13 +68,14 @@ func TestWriteAndRemoveTokenFile(t *testing.T) {
 }
 
 func TestTokenMatchesUsesHashComparison(t *testing.T) {
-	tok, _ := setup.GenerateToken()
+	prefix := strings.Repeat("a", 63)
+	tok := prefix + "0"
 	digest := setup.HashToken(tok)
 
 	if !setup.TokenMatches(digest, tok) {
 		t.Error("正确 token 未通过校验")
 	}
-	if setup.TokenMatches(digest, tok[:len(tok)-1]+"0") {
+	if setup.TokenMatches(digest, prefix+"1") {
 		t.Error("错误 token 通过了校验")
 	}
 	if setup.TokenMatches(digest, "") {

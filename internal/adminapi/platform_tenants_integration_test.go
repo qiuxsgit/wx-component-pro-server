@@ -450,7 +450,7 @@ func TestPlatformTenantOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := accounts.UpdatePassword(ctx, owner.ID, hash); err != nil {
+	if err := accounts.UpdatePassword(ctx, owner, hash); err != nil {
 		t.Fatal(err)
 	}
 	loginBody := fmt.Sprintf(`{"phone":%q,"password":"operations-password"}`, phone)

@@ -58,7 +58,10 @@ func TestMigratedCallbackKeepsSnapshotAndDestination(t *testing.T) {
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
 	defer old.Close()
 	const privateDiagnostic = "tenant-b-private-diagnostic"
-	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); http.Error(w, privateDiagnostic, 503) }))
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, privateDiagnostic, http.StatusServiceUnavailable)
+	}))
 	defer next.Close()
 	if _, err := ep.SaveAllowPrivate(ctx, app, old.URL, true); err != nil {
 		t.Fatal(err)

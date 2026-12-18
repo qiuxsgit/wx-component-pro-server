@@ -3,6 +3,7 @@
 package oaedit
 
 import (
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -25,8 +26,11 @@ func TestNamedConfigurationVersionsAndPatches(t *testing.T) {
 	}
 	models := NewModelRepository(db, testdb.IDGen(t, db, "oa_ai_agent", "oa_ai_provider", "oa_prompt", "oa_prompt_version", "oa_model"), box, "", nil, "")
 	repo := NewAgentRepository(models)
-	name := "Task2 版本资源"
-	otherName := "Task2 同名资源"
+	name := "版本资源 " + rand.Text()
+	t.Cleanup(func() {
+		testdb.Exec(t, db, `DELETE v FROM oa_prompt_version v JOIN oa_prompt p ON p.id=v.prompt_id WHERE p.name=?`, name)
+		testdb.Exec(t, db, `DELETE FROM oa_prompt WHERE name=?`, name)
+	})
 	created, err := repo.UpsertAssetByName(ctx, "rule", AssetPatch{NamePresent: true, Name: name, ContentPresent: true, Content: "第一版\r\n内容"}, nil)
 	if err != nil || created.Version != 1 || created.Asset.Content != "第一版\n内容" {
 		t.Fatalf("create named asset = %+v, %v", created, err)
@@ -41,7 +45,7 @@ func TestNamedConfigurationVersionsAndPatches(t *testing.T) {
 	if _, err := repo.UpsertAssetByName(ctx, "rule", AssetPatch{NamePresent: true, Name: name, ContentPresent: true, Content: ""}, intPtr(2)); !errors.Is(err, ErrAssetInput) {
 		t.Fatalf("empty content = %v", err)
 	}
-	other, err := repo.UpsertAssetByName(ctx, "persona", AssetPatch{NamePresent: true, Name: otherName, ContentPresent: true, Content: "独立类型"}, nil)
+	other, err := repo.UpsertAssetByName(ctx, "persona", AssetPatch{NamePresent: true, Name: name, ContentPresent: true, Content: "独立类型"}, nil)
 	if err != nil || other.Asset.Kind != "persona" {
 		t.Fatalf("same name in another kind = %+v, %v", other, err)
 	}

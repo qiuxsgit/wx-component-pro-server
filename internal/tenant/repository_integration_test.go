@@ -137,9 +137,12 @@ func TestConcurrentWorkspaceIdentifierConflict(t *testing.T) {
 			results <- err
 		}()
 	}
-	one, two := <-results, <-results
-	if !(one == nil && errors.Is(two, tenant.ErrIdentifierTaken) || two == nil && errors.Is(one, tenant.ErrIdentifierTaken)) {
-		t.Fatalf("concurrent creates: %v, %v", one, two)
+	winner, loser := <-results, <-results
+	if winner != nil {
+		winner, loser = loser, winner
+	}
+	if winner != nil || !errors.Is(loser, tenant.ErrIdentifierTaken) {
+		t.Fatalf("concurrent creates: %v, %v", winner, loser)
 	}
 }
 

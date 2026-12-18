@@ -133,15 +133,15 @@ func TestPersonalMCP(t *testing.T) {
 				return
 			}
 			raw, e := io.ReadAll(file)
-			file.Close()
+			_ = file.Close()
 			if e != nil || !bytes.Equal(raw, img.Bytes()) {
 				t.Error("original image changed")
 			}
-			fmt.Fprint(w, `{"code":0,"data":{"val":291}}`)
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"val":291}}`)
 		case strings.HasPrefix(r.URL.Path, "/read/url/"):
-			fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/source")
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/source")
 		case r.URL.Path == "/source":
-			w.Write(img.Bytes())
+			_, _ = w.Write(img.Bytes())
 		default:
 			t.Error("unexpected GFS path")
 		}

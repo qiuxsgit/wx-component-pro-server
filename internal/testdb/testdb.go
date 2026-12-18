@@ -41,7 +41,8 @@ func Open(t testing.TB) *sql.DB {
 	// 清理数据后才归还专用连接。随后关闭连接池，MySQL 释放会话锁。
 	t.Cleanup(func() { _ = conn.Close() })
 	var locked int
-	err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('wxcp-test:', SHA1(DATABASE())), 30)`).Scan(&locked)
+	// 模板入库超时用例会持锁等待 30 秒，其他包还要留出排队和清理时间。
+	err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('wxcp-test:', SHA1(DATABASE())), 60)`).Scan(&locked)
 	if err != nil || locked != 1 {
 		t.Fatalf("获取测试库锁失败: locked = %d, err = %v", locked, err)
 	}

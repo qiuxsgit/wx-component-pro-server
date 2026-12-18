@@ -132,7 +132,7 @@ func TestOwnershipLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("UPDATE authorizer SET tenant_id=? WHERE appid=?", a, app); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +170,7 @@ func TestOwnershipLifecycle(t *testing.T) {
 	select {
 	case err := <-moveDone:
 		close(proceed)
-		<-writeDone
-		t.Fatalf("move bypassed endpoint row lock: %v", err)
+		t.Fatalf("move bypassed endpoint row lock: move=%v write=%v", err, <-writeDone)
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(proceed)
