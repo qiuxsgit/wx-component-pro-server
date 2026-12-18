@@ -7,8 +7,8 @@ import (
 	"errors"
 	"strings"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 var ErrProviderConfig = errors.New("短信供应商列表不完整、重复或缺少启用所需的配置")

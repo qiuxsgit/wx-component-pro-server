@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 const ukAuthorizerToken = "uk_authorizer_token_appid"

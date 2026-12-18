@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 )
 
 // Repository 只做 SQL。

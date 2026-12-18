@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 

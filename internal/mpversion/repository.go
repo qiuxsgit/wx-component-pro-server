@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 )
 
 // Repository 只做 SQL，不含业务判断。

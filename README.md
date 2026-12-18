@@ -28,7 +28,7 @@
 | 数据库 | MySQL 8.0，`database/sql` + `go-sql-driver/mysql`，纯 SQL，无 ORM |
 | 缓存 | Redis（`go-redis/v9`）。主键计数器、令牌缓存、分布式锁都在 Redis |
 | 日志 | `log/slog`，JSON 格式；写文件时用 lumberjack 在应用内轮转 |
-| 凭据加密 | AES-256-GCM（`pkg/secretbox`） |
+| 公共 Go 库 | [wx-component-pro-common](https://gitee.com/qiuxsgit/wx-component-pro-common) 提供访问密钥签名、AES-256-GCM 凭据加密与主键取号 |
 
 ## 目录结构
 
@@ -50,7 +50,7 @@ wx-component-pro-server/
 │   ├── httpx/                响应助手（标准信封 + inner 信封）
 │   ├── middleware/           RequestID / Recovery / AccessLog / 就绪门
 │   └── router/               路由注册
-├── pkg/                      可复用库：wxopen（微信客户端）· wxcrypto（回调加解密）· secretbox · idgen（取号）
+├── pkg/                      可复用库：wxopen（微信客户端）· wxcrypto（回调加解密）
 ├── sqls/
 │   ├── full/v<版本>.sql      该版本的完整 schema，新装用
 │   ├── release/v<版本>.sql   该版本相对上一版的增量，升级用，已冻结

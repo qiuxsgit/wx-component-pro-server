@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func TestMCPConfigAuditTransaction(t *testing.T) {

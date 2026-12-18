@@ -13,6 +13,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
@@ -40,8 +42,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/version"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func main() {

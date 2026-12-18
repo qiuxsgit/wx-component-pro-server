@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 )
 
 const tokenColumns = `id,label,fingerprint,permissions,ver,created_by,created_at,expires_at,last_used_at,revoked_at`

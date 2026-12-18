@@ -12,11 +12,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 var (

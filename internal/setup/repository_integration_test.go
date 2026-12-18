@@ -8,11 +8,11 @@ import (
 	"errors"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 func initFixture(t *testing.T) (*sql.DB, *adminuser.Repository, *systemconfig.Repository, *setup.Repository) {

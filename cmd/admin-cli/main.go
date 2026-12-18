@@ -13,13 +13,13 @@ import (
 	"os/signal"
 	"syscall"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func main() {

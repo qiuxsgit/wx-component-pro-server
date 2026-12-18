@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 )
 
 func TestProviderModels(t *testing.T) {

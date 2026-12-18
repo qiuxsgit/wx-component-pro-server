@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

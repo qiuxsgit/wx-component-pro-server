@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 // Repository 只做 SQL，不碰明文密钥。

@@ -12,8 +12,8 @@ import (
 
 	_ "github.com/go-sql-driver/mysql" // 注册 mysql 驱动
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 // DSNEnv 是集成测试读取的 DSN 环境变量名，与既有 dispatch / callback 集成测试一致。

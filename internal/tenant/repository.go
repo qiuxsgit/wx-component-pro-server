@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 // Repository 只做 SQL。

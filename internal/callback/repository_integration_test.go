@@ -12,9 +12,9 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 // 本文件专盯 InsertOrReclaim 的四条撞键分支与那条 CAS 抢占 —— 它们全在 SQL 里，

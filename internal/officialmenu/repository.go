@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"github.com/go-sql-driver/mysql"
 )
 

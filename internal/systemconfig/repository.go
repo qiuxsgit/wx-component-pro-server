@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 // singletonValue 标记唯一的服务商记录；运营设置行的 singleton 为 NULL。

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 var errNoDB = errors.New("connector: 本用例不提供真实连接")

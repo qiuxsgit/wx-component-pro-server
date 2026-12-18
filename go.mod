@@ -3,6 +3,7 @@ module gitee.com/qiuxsgit/wx-component-pro-server
 go 1.25.7
 
 require (
+	gitee.com/qiuxsgit/wx-component-pro-common v0.0.0-20261218080437-c90caeeb6139
 	github.com/alibabacloud-go/darabonba-openapi/v2 v2.0.11
 	github.com/alibabacloud-go/dysmsapi-20170525/v4 v4.1.3
 	github.com/alibabacloud-go/tea v1.2.2

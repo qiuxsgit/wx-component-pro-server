@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 func TestMCPTokenLifecycle(t *testing.T) {

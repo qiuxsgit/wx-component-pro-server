@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 var ErrConflict = errors.New("规则已被其他成员修改，请刷新后重试")

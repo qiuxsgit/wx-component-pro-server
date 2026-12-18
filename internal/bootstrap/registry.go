@@ -19,6 +19,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -33,8 +35,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )

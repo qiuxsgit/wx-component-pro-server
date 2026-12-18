@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 // Store 是 Service 需要的持久化能力，便于测试替换。

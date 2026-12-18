@@ -13,10 +13,10 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 // 本文件专盯 Repository 的「先查后写」与撞唯一键转 UPDATE —— 两者都是数据库行为，

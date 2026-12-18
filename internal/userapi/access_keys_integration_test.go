@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -21,12 +20,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 type keyTokens struct {
@@ -98,9 +98,12 @@ func TestWorkspaceAccessKeys(t *testing.T) {
 	exchange := func(k pair, app string, want int) {
 		t.Helper()
 		before := tokens.calls
-		nonce := make([]byte, 16)
-		rand.Read(nonce)
-		data := call(signedTokenRequest(k.AK, k.Secret, `{"appid":"`+app+`"}`, strconv.FormatInt(time.Now().Unix(), 10), hex.EncodeToString(nonce)), want)
+		body := `{"appid":"` + app + `"}`
+		req := httptest.NewRequest(http.MethodPost, exchangePath, strings.NewReader(body))
+		if err := accesskey.NewSigner(k.AK, k.Secret).Sign(req, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		data := call(req, want)
 		if want == 200 && !strings.Contains(data, `"access_token":"issued-`+app+`"`) {
 			t.Fatal("missing token")
 		}

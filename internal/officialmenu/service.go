@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 

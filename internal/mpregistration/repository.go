@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 )
 
 const attemptTable = "mp_registration_attempt"

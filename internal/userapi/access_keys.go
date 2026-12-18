@@ -2,14 +2,8 @@ package userapi
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/hkdf"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
@@ -36,9 +32,6 @@ type AccessKeyStore interface {
 	CheckAccessKey(context.Context, string, string) (int64, string, error)
 }
 
-const signatureWindow = 5 * time.Minute
-
-var keyNonce = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var keyIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
@@ -89,13 +82,17 @@ func (a *API) saveAccessKey(c *gin.Context) {
 	var encrypted string
 	var serverPublicKey []byte
 	if c.Param("id") == "" {
-		peer, err := ecdh.P256().NewPublicKey(input.ClientPublicKey)
-		if err != nil {
+		key, secret, public, err := accesskey.Issue(input.ClientPublicKey)
+		if errors.Is(err, accesskey.ErrPublicKey) {
 			httpx.ErrorL(c, 400, "创建密钥需要有效的 P-256 临时公钥")
 			return
 		}
-		k.Key = "ak_" + rand.Text()
-		serverPublicKey, encrypted, err = a.agreeAccessSecret(k.Key, peer)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		k.Key, serverPublicKey = key, public
+		encrypted, err = a.deps.KeyBox.Seal(secret)
 		if err != nil {
 			fail(c, err)
 			return
@@ -136,47 +133,26 @@ func (a *API) revokeAccessKey(c *gin.Context) {
 	httpx.NoData(c)
 }
 
-// 只交换一次性公钥。浏览器独立派生相同的 AccessSecret，服务端只保存密文。
-func (a *API) agreeAccessSecret(key string, peer *ecdh.PublicKey) ([]byte, string, error) {
-	private, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, "", err
-	}
-	shared, err := private.ECDH(peer)
-	if err != nil {
-		return nil, "", err
-	}
-	raw, err := hkdf.Key(sha256.New, shared, []byte(key), "wxcp-access-secret-v1", 32)
-	if err != nil {
-		return nil, "", err
-	}
-	encrypted, err := a.deps.KeyBox.Seal(base64.RawURLEncoding.EncodeToString(raw))
-	return private.PublicKey().Bytes(), encrypted, err
-}
-
 func (a *API) exchangeAccessKey(c *gin.Context) {
-	key, ts, nonce := c.GetHeader("X-Access-Key"), c.GetHeader("X-Timestamp"), c.GetHeader("X-Nonce")
-	signature, err := hex.DecodeString(c.GetHeader("X-Signature"))
-	if err != nil || len(signature) != sha256.Size || !strings.HasPrefix(key, "ak_") || !keyIdentifier.MatchString(key) || !keyNonce.MatchString(nonce) {
-		httpx.ErrorL(c, 401, "请提供完整的 HMAC-SHA256 签名参数")
-		return
-	}
 	var in struct {
 		AppID string `json:"appid"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	sig, parseErr := accesskey.Parse(c.Request.Header, time.Now())
+	if errors.Is(parseErr, accesskey.ErrHeader) {
+		httpx.ErrorL(c, 401, "请提供完整的 HMAC-SHA256 签名参数")
+		return
+	}
 	if err != nil || c.Request.URL.RawQuery != "" || json.Unmarshal(body, &in) != nil || !keyIdentifier.MatchString(in.AppID) {
 		httpx.ErrorL(c, 400, "请在 JSON 正文中提供有效的 appid")
 		return
 	}
-	stamp, err := strconv.ParseInt(ts, 10, 64)
-	now := time.Now()
-	if err != nil || stamp < now.Add(-signatureWindow).Unix() || stamp > now.Add(signatureWindow).Unix() {
+	if parseErr != nil {
 		httpx.ErrorL(c, 401, "请求时间戳无效或超出 5 分钟窗口")
 		return
 	}
 	ctx := c.Request.Context()
-	id, encrypted, err := a.deps.AccessKeys.CheckAccessKey(ctx, key, in.AppID)
+	id, encrypted, err := a.deps.AccessKeys.CheckAccessKey(ctx, sig.Key, in.AppID)
 	if err != nil {
 		fail(c, err)
 		return
@@ -186,16 +162,12 @@ func (a *API) exchangeAccessKey(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	// 最后一段使用接收到的原始 JSON 字节，避免重新序列化导致签名不一致。
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(strings.Join([]string{c.Request.Method, c.Request.URL.Path, key, ts, nonce, ""}, "\n")))
-	mac.Write(body)
-	if !hmac.Equal(signature, mac.Sum(nil)) {
+	if !sig.Verify(c.Request, body, secret) {
 		httpx.ErrorL(c, 401, "请求签名无效")
 		return
 	}
 	// 仅在验签成功后占用随机数。允许未来时间戳，去重须覆盖完整的双向时间窗口。
-	fresh, err := a.deps.Cache.SetNX(ctx, "wxcp:aknonce:"+key+":"+nonce, "1", 2*signatureWindow+time.Second)
+	fresh, err := a.deps.Cache.SetNX(ctx, "wxcp:aknonce:"+sig.Key+":"+sig.Nonce, "1", accesskey.NonceTTL)
 	if err != nil {
 		fail(c, err)
 		return
@@ -224,7 +196,7 @@ func (a *API) exchangeAccessKey(c *gin.Context) {
 		return
 	}
 	// 微信刷新可能耗时，期间可能发生吊销、范围变更或账号迁移。
-	if _, _, err := a.deps.AccessKeys.CheckAccessKey(ctx, key, in.AppID); err != nil {
+	if _, _, err := a.deps.AccessKeys.CheckAccessKey(ctx, sig.Key, in.AppID); err != nil {
 		fail(c, err)
 		return
 	}

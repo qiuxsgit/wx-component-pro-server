@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
 
 func TestProviderWebhookSecretLifecycle(t *testing.T) {

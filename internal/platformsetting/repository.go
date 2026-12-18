@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 )
 
 type Repository struct {

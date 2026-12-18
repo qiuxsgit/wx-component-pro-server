@@ -50,7 +50,7 @@ wx-component-pro-server/
 │   ├── httpx/                # 响应助手（标准信封 + inner 信封）
 │   ├── middleware/           # RequestID / Recovery / AccessLog
 │   └── router/               # 路由注册（router.New 装配依赖 → 路由）
-├── pkg/                      # 可复用库：wxopen(微信客户端) · wxcrypto(加解密) · idgen(取号)
+├── pkg/                      # 可复用库：wxopen(微信客户端) · wxcrypto(加解密)
 └── sqls/
     ├── develop/develop.sql   # 开发期唯一累积 DDL（发布时冻结进 release/）
     ├── release/              # 已冻结的增量脚本，存量库按版本升级用
@@ -58,6 +58,8 @@ wx-component-pro-server/
 ```
 
 每个业务域固定分层：`handler.go`（Gin 收发）→ `service.go`（业务）→ `repository.go`（纯 SQL）→ `model.go`（结构体）。
+
+访问密钥协议、主键取号和凭据加密使用 `gitee.com/qiuxsgit/wx-component-pro-common` 的 `accesskey`、`idgen` 和 `secretbox`。服务商负责权限、存储及防重放，依赖版本由 `go.mod` 固定。
 
 ## Architecture Principles
 

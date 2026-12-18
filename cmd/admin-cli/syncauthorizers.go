@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
-	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 

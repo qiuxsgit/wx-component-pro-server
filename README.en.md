@@ -28,7 +28,7 @@ The per-feature list is in [`FEATURES.md`](FEATURES.md). The full capability inv
 | Database | MySQL 8.0, `database/sql` + `go-sql-driver/mysql`, plain SQL, no ORM |
 | Cache | Redis (`go-redis/v9`). Primary key counters, token cache and distributed locks live in Redis |
 | Logging | `log/slog`, JSON format; in-app rotation with lumberjack when writing to a file |
-| Credential encryption | AES-256-GCM (`pkg/secretbox`) |
+| Shared Go library | [wx-component-pro-common](https://gitee.com/qiuxsgit/wx-component-pro-common) provides request signing, AES-256-GCM credential encryption and ID generation |
 
 ## Layout
 
@@ -50,7 +50,7 @@ wx-component-pro-server/
 │   ├── httpx/                response helpers (standard envelope + inner envelope)
 │   ├── middleware/           RequestID / Recovery / AccessLog / readiness gate
 │   └── router/               route registration
-├── pkg/                      reusable libraries: wxopen (WeChat client) · wxcrypto (callback crypto) · secretbox · idgen (ID allocation)
+├── pkg/                      reusable libraries: wxopen (WeChat client) · wxcrypto (callback crypto)
 ├── sqls/
 │   ├── full/v<version>.sql   complete schema of that version, for new installs
 │   ├── release/v<version>.sql  delta from the previous version, for upgrades; frozen
