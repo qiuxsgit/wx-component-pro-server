@@ -975,3 +975,6 @@ ALTER TABLE workspace_project ADD COLUMN icon_origin CHAR(64) NOT NULL DEFAULT '
 
 -- 项目档案与基本信息共用版本。旧项目没有档案。
 ALTER TABLE workspace_project ADD COLUMN profile JSON NULL;
+
+-- 目录内手动排序，未排序的节点继续按名称显示。
+ALTER TABLE project_node ADD COLUMN sort_order INT NULL;

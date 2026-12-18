@@ -5,8 +5,11 @@ package project
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +36,74 @@ func fixture(t *testing.T) (*Store, Actor, Actor) {
 	exec("INSERT INTO tenant_member VALUES(978651,978654,978651,1,NOW(),NOW()),(978652,978654,978652,3,NOW(),NOW())")
 	exec("INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES(978652,978654,3,'project.read',NOW(),NOW())")
 	return &Store{DB: db, IDs: testdb.IDGen(t, db, "workspace_project", "project_member", "project_authorizer", "project_node")}, Actor{978654, 978651}, Actor{978654, 978652}
+}
+
+func TestNodeDropOrder(t *testing.T) {
+	ctx := t.Context()
+	s, owner, _ := fixture(t)
+	p := Project{Name: "排序"}
+	if err := s.Save(ctx, owner, &p); err != nil {
+		t.Fatal(err)
+	}
+	create := func(name, kind string, parent int64) Node {
+		t.Helper()
+		n := Node{Name: name, Kind: kind, ParentID: parent}
+		if err := s.SaveNode(ctx, owner, p.ID, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	order := func(parent int64, want ...string) {
+		t.Helper()
+		nodes, err := s.Nodes(ctx, owner, p.ID, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, n := range nodes {
+			if n.ParentID == parent {
+				got = append(got, n.Name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	drop := func(n *Node, anchor Node, side string) error {
+		t.Helper()
+		raw := fmt.Sprintf(`{"position":{"id":"%d","version":%d,"side":%q}}`, anchor.ID, anchor.Version, side)
+		if err := json.Unmarshal([]byte(raw), n); err != nil {
+			t.Fatal(err)
+		}
+		return s.SaveNode(ctx, owner, p.ID, n)
+	}
+	folder := create("folder", "dir", 0)
+	c := create("c.md", "text", folder.ID)
+	a := create("a.md", "text", folder.ID)
+	b := create("b.md", "text", folder.ID)
+	order(folder.ID, "a.md", "b.md", "c.md")
+	old := c
+	if err := drop(&c, a, "before"); err != nil {
+		t.Fatal(err)
+	}
+	order(folder.ID, "c.md", "a.md", "b.md")
+	if err := drop(&b, old, "after"); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale anchor", err)
+	}
+	if err := drop(&b, c, "after"); err != nil {
+		t.Fatal(err)
+	}
+	order(folder.ID, "c.md", "b.md", "a.md")
+	root := create("root.md", "text", 0)
+	if err := drop(&root, a, "after"); err == nil {
+		t.Fatal("accepted anchor from another directory")
+	}
+	root.ParentID = folder.ID
+	if err := drop(&root, b, "before"); err != nil {
+		t.Fatal(err)
+	}
+	order(folder.ID, "c.md", "root.md", "b.md", "a.md")
+	order(0, "folder")
 }
 
 func TestProjectAccessAndMoves(t *testing.T) {

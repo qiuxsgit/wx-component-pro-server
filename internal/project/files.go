@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -20,14 +21,22 @@ import (
 )
 
 type Node struct {
-	ID        int64     `json:"id,string"`
-	ParentID  int64     `json:"parent_id,string"`
-	Name      string    `json:"name"`
-	Kind      string    `json:"kind"`
-	Version   int       `json:"version"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Text      *string   `json:"text,omitempty"`
-	Image     []byte    `json:"image,omitempty"`
+	ID        int64         `json:"id,string"`
+	ParentID  int64         `json:"parent_id,string"`
+	Name      string        `json:"name"`
+	Kind      string        `json:"kind"`
+	Version   int           `json:"version"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	Text      *string       `json:"text,omitempty"`
+	Image     []byte        `json:"image,omitempty"`
+	Position  *NodePosition `json:"position,omitempty"`
+}
+
+// NodePosition identifies the sibling beside which the client dropped the node.
+type NodePosition struct {
+	ID      int64  `json:"id,string"`
+	Version int    `json:"version"`
+	Side    string `json:"side"`
 }
 
 func lookup(nodes []Node, id int64) (Node, bool) {
@@ -76,7 +85,7 @@ func listNodes(ctx context.Context, q reader, pid int64, search string) ([]Node,
 		query += " AND (LOCATE(?,name)>0 OR LOCATE(?,body)>0)"
 		args = append(args, search, search)
 	}
-	rows, err := q.QueryContext(ctx, query+" ORDER BY name", args...)
+	rows, err := q.QueryContext(ctx, query+" ORDER BY sort_order IS NULL,sort_order,name,id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +144,9 @@ func imageFormat(data []byte) string {
 
 func (n Node) validate() error {
 	if !validName(n.Name) {
+		return ErrInput
+	}
+	if p := n.Position; p != nil && (n.ID == 0 || p.ID <= 0 || p.ID == n.ID || p.Version <= 0 || p.Side != "before" && p.Side != "after") {
 		return ErrInput
 	}
 	ext := strings.ToLower(path.Ext(n.Name))
@@ -211,7 +223,15 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 			if old.Kind != n.Kind || n.Kind == "image" && file == nil && !strings.EqualFold(path.Ext(old.Name), path.Ext(n.Name)) {
 				return ErrInput
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE project_node SET name=?,parent_id=?,body=COALESCE(?,body),gfs_id=COALESCE(?,gfs_id),gfs_origin=COALESCE(?,gfs_origin),version=version+1,updated_at=NOW(6) WHERE id=? AND project_id=?`, n.Name, n.ParentID, n.Text, file, origin, n.ID, pid)
+			if p := n.Position; p != nil {
+				target, found := lookup(nodes, p.ID)
+				if !found || target.ParentID != n.ParentID || target.Version != p.Version {
+					return ErrConflict
+				}
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE project_node SET name=?,sort_order=IF(parent_id=?,sort_order,NULL),parent_id=?,
+ body=COALESCE(?,body),gfs_id=COALESCE(?,gfs_id),gfs_origin=COALESCE(?,gfs_origin),version=version+1,updated_at=NOW(6)
+ WHERE id=? AND project_id=?`, n.Name, n.ParentID, n.ParentID, n.Text, file, origin, n.ID, pid)
 			n.Version++
 			// A directory move changes the path shown when deleting or editing its descendants.
 			if err == nil && n.Kind == "dir" && (old.Name != n.Name || old.ParentID != n.ParentID) {
@@ -230,8 +250,38 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 		if err != nil {
 			return err
 		}
+		if n.Position != nil {
+			if err := orderSiblings(ctx, tx, pid, nodes, n); err != nil {
+				return err
+			}
+		}
 		return touchParents(ctx, tx, nodes, parents...)
 	})
+}
+
+// Use the order read under the project lock. Reordering does not edit sibling contents.
+func orderSiblings(ctx context.Context, tx *sql.Tx, pid int64, nodes []Node, n *Node) error {
+	var ids []int64
+	for _, item := range nodes {
+		if item.ParentID != n.ParentID || item.ID == n.ID {
+			continue
+		}
+		if item.ID == n.Position.ID && n.Position.Side == "before" {
+			ids = append(ids, n.ID)
+		}
+		ids = append(ids, item.ID)
+		if item.ID == n.Position.ID && n.Position.Side == "after" {
+			ids = append(ids, n.ID)
+		}
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE project_node n
+ JOIN JSON_TABLE(?, '$[*]' COLUMNS (ordinal FOR ORDINALITY, node_id BIGINT PATH '$')) AS seq ON seq.node_id=n.id
+ SET n.sort_order=seq.ordinal WHERE n.project_id=? AND n.parent_id=?`, string(data), pid, n.ParentID)
+	return err
 }
 
 func touchParents(ctx context.Context, tx *sql.Tx, nodes []Node, parents ...int64) error {
