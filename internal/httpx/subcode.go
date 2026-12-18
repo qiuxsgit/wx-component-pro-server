@@ -53,6 +53,8 @@ const (
 	SubSMSTooFrequent         = 42902 // 短信发送过于频繁
 	SubSMSDailyQuotaExhausted = 42903 // 今日短信额度已用完
 	SubPasswordLocked         = 42904 // 密码错误次数过多，已锁定
+
+	SubOAInvalidIdentity = 50201 // 微信网页授权身份不完整或不一致
 )
 
 // allSubCodes 供 subcode_test.go 校验自洽性。新增常量必须同时加到这里。
@@ -68,4 +70,5 @@ var allSubCodes = []int{
 	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered, SubTenantIdentifierTaken,
 	SubAIAgentChanged, SubAIConfigInUse, SubAIConfigUpgraded, SubMCPTokenChanged,
 	SubTooManyRequests, SubSMSTooFrequent, SubSMSDailyQuotaExhausted, SubPasswordLocked,
+	SubOAInvalidIdentity,
 }

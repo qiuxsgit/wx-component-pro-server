@@ -1,0 +1,277 @@
+package userapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+// OAIntegration is an independently configured service caller, not a workspace key.
+type OAIntegration struct {
+	Key, Secret string
+	Profiles    interface {
+		GetProfile(context.Context, string) (*authorizer.Profile, error)
+		OABinding(context.Context, int64, string) (string, error)
+		ListOAProfiles(context.Context, int64, *int64) ([]authorizer.TenantSummary, error)
+	}
+	Platform interface {
+		Ready(context.Context) error
+		ComponentAppID() string
+		OAAuthorizerToken(context.Context, string) (string, error)
+	}
+	Exchange func(context.Context, string, string) (wxopen.OfficialIdentity, error)
+}
+
+type oaScope struct {
+	TenantID   string `json:"tenant_id"`
+	AppID      string `json:"appid"`
+	Capability string `json:"capability,omitempty"`
+	Binding    string `json:"binding,omitempty"`
+}
+
+func (a *API) registerOA(g, protected *gin.RouterGroup) {
+	cfg := a.deps.OA
+	a.reg(protected, "GET", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "", a.oaEntry)
+	if cfg.Key == "" || cfg.Secret == "" {
+		return
+	}
+	g.POST("/internal/oa/session", a.oaSession)
+	g.POST("/internal/oa/account", a.oaAccount)
+	g.POST("/internal/oa/authorizer-token", a.oaToken)
+	if cfg.Exchange != nil {
+		g.POST("/internal/oa/oauth-exchange", a.oaOAuthExchange)
+	}
+}
+
+func (a *API) oaEntry(c *gin.Context) {
+	if a.deps.OA.Key == "" {
+		httpx.OK(c, gin.H{"enabled": false})
+		return
+	}
+	if _, err := a.oaBinding(c.Request.Context(), tenantID(c), c.Param("appid"), ""); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"enabled": true})
+}
+
+func (a *API) readOARequest(c *gin.Context, target any) bool {
+	sig, err := accesskey.Parse(c.Request.Header, time.Now())
+	if err != nil || sig.Key != a.deps.OA.Key {
+		httpx.ErrorL(c, 401, "服务签名无效")
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	if err != nil || c.Request.URL.ForceQuery || c.Request.URL.RawQuery != "" {
+		httpx.ErrorL(c, 400, "请求格式无效")
+		return false
+	}
+	if !sig.Verify(c.Request, body, a.deps.OA.Secret) {
+		httpx.ErrorL(c, 401, "服务签名无效")
+		return false
+	}
+	fresh, err := a.deps.Cache.SetNX(c.Request.Context(), "wxcp:oa-service-nonce:"+sig.Key+":"+sig.Nonce, "1", accesskey.NonceTTL)
+	if err != nil {
+		fail(c, err)
+		return false
+	}
+	if !fresh {
+		httpx.ErrorL(c, 401, "服务请求已使用")
+		return false
+	}
+	if json.Unmarshal(body, target) != nil {
+		httpx.ErrorL(c, 400, "请求格式无效")
+		return false
+	}
+	return true
+}
+
+func (a *API) oaProfile(ctx context.Context, appID string, needWeb bool) error {
+	p, err := a.deps.OA.Profiles.GetProfile(ctx, appID)
+	if errors.Is(err, authorizer.ErrNotFound) {
+		return tenant.ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+	const webServicePermission = 4
+	if p.AppID != appID || p.AccountType != 1 || p.AuthStatus != authorizer.AuthStatusAuthorized || needWeb && !slices.Contains(p.FuncIDs, webServicePermission) {
+		return tenant.ErrForbidden
+	}
+	return nil
+}
+
+func (a *API) oaBinding(ctx context.Context, tid int64, appID, expected string) (string, error) {
+	binding, err := a.deps.OA.Profiles.OABinding(ctx, tid, appID)
+	if errors.Is(err, authorizer.ErrNotFound) || err == nil && (binding == "" || expected != "" && binding != expected) {
+		return "", tenant.ErrForbidden
+	}
+	return binding, err
+}
+
+func (a *API) checkOAAccount(ctx context.Context, in oaScope) (string, error) {
+	tid, ok := positiveID(in.TenantID)
+	if !ok || !keyIdentifier.MatchString(in.AppID) || (in.Capability != "oauth" && in.Capability != "jssdk") {
+		return "", tenant.ErrForbidden
+	}
+	binding, err := a.oaBinding(ctx, tid, in.AppID, in.Binding)
+	if err != nil {
+		return "", err
+	}
+	if err := a.oaProfile(ctx, in.AppID, true); err != nil {
+		return "", err
+	}
+	return a.oaBinding(ctx, tid, in.AppID, binding)
+}
+
+func (a *API) oaAccount(c *gin.Context) {
+	var in oaScope
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	ctx := c.Request.Context()
+	binding, err := a.checkOAAccount(ctx, in)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if err := a.deps.OA.Platform.Ready(ctx); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"component_appid": a.deps.OA.Platform.ComponentAppID(), "binding": binding})
+}
+
+func (a *API) oaToken(c *gin.Context) {
+	var in oaScope
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	ctx := c.Request.Context()
+	if in.Capability != "jssdk" || in.Binding == "" {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	if _, err := a.checkOAAccount(ctx, in); err != nil {
+		fail(c, err)
+		return
+	}
+	token, err := a.deps.OA.Platform.OAAuthorizerToken(ctx, in.AppID)
+	if err != nil {
+		httpx.Fail(c, 502, "获取微信令牌失败", errors.New("OA authorizer token unavailable"))
+		return
+	}
+	if _, err := a.checkOAAccount(ctx, in); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"access_token": token})
+}
+
+func (a *API) oaOAuthExchange(c *gin.Context) {
+	var in struct {
+		oaScope
+		Code string `json:"code"`
+	}
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	if in.Code == "" || len(in.Code) > 256 || in.Binding == "" {
+		httpx.ErrorL(c, 400, "无效的微信授权码")
+		return
+	}
+	in.Capability = "oauth"
+	ctx := c.Request.Context()
+	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+		fail(c, err)
+		return
+	}
+	id, err := a.deps.OA.Exchange(ctx, in.AppID, in.Code)
+	if errors.Is(err, wxopen.ErrOfficialOAuthIdentity) {
+		httpx.ErrorS(c, httpx.SubOAInvalidIdentity, "微信网页授权身份校验失败")
+		return
+	}
+	if err != nil {
+		httpx.Fail(c, 502, "暂时无法完成微信授权", errors.New("OA WeChat identity unavailable"))
+		return
+	}
+	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, id)
+}
+
+func (a *API) oaSession(c *gin.Context) {
+	var in struct {
+		oaScope
+		Session string `json:"session"`
+	}
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	row, err := a.resolveUser(c.Request.Context(), in.Session)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	id, ok := positiveID(in.TenantID)
+	if !ok || !keyIdentifier.MatchString(in.AppID) {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	ctx := c.Request.Context()
+	if err := a.authorizeTenantApp(c, id, row.ID, PermMember, in.AppID); err != nil {
+		fail(c, err)
+		return
+	}
+	binding, err := a.oaBinding(ctx, id, in.AppID, "")
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	role := currentMembership(c).Role
+	canManage := role == tenantperm.RoleOwner
+	if role == tenantperm.RoleAdmin {
+		canManage, err = a.deps.Management.HasPermission(ctx, id, role, tenantperm.OfficialAccessKeyManage)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+	}
+	var assignedTo *int64
+	if role == tenantperm.RoleUser {
+		assignedTo = &row.ID
+	}
+	profiles, err := a.deps.OA.Profiles.ListOAProfiles(ctx, id, assignedTo)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	accounts := make([]gin.H, 0, len(profiles))
+	for _, p := range profiles {
+		if p.AccountType == 1 && p.AuthStatus == authorizer.AuthStatusAuthorized {
+			kind := "公众号"
+			if p.ServiceType == 2 {
+				kind = "服务号"
+			}
+			accounts = append(accounts, gin.H{"appid": p.AppID, "name": p.NickName, "type": kind})
+		}
+	}
+	httpx.OK(c, gin.H{"operator_id": strconv.FormatInt(row.ID, 10), "session_max_age": int(usersession.TTL.Seconds()), "binding": binding, "can_manage_keys": canManage, "accounts": accounts})
+}

@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -70,6 +71,34 @@ func (r *Registry) ComponentTokenProvider() innerapi.ComponentTokenProvider {
 // AuthorizerTokenProvider 返回 /inner 用的授权方令牌提供者。
 func (r *Registry) AuthorizerTokenProvider() innerapi.AuthorizerTokenProvider {
 	return authorizerTokenAdapter{reg: r}
+}
+
+// OAAuthorizerToken reuses the existing authorization token provider.
+func (r *Registry) OAAuthorizerToken(ctx context.Context, appID string) (string, error) {
+	return r.AuthorizerTokenProvider().Token(ctx, appID)
+}
+
+// OAExchangeWebCode uses the same component token lifecycle as the other WeChat adapters.
+func (r *Registry) OAExchangeWebCode(ctx context.Context, appID, code string) (wxopen.OfficialIdentity, error) {
+	c, err := r.Components(ctx)
+	if err != nil {
+		return wxopen.OfficialIdentity{}, err
+	}
+	call := func(ctx context.Context) (wxopen.OfficialIdentity, error) {
+		token, err := c.ComponentToken.Token(ctx)
+		if err != nil {
+			return wxopen.OfficialIdentity{}, err
+		}
+		return r.wx.OfficialOAuthIdentity(ctx, appID, code, r.ComponentAppID(), token)
+	}
+	id, err := call(ctx)
+	if !errors.Is(err, wxopen.ErrOfficialOAuthComponentToken) {
+		return id, err
+	}
+	if err := c.ComponentToken.Invalidate(ctx); err != nil {
+		return wxopen.OfficialIdentity{}, err
+	}
+	return call(ctx)
 }
 
 // AuthFlowProvider 返回 /inner 用的授权链路提供者。

@@ -71,8 +71,16 @@ func TestOwnershipLifecycle(t *testing.T) {
 			t.Fatalf("%s rows=%d want=%d err=%v", table, n, want, err)
 		}
 	}
+	testdb.Exec(t, db, "UPDATE authorizer SET account_type=1 WHERE appid=?", app)
+	binding, err := r.OABinding(ctx, a, app)
+	if err != nil || binding == "" {
+		t.Fatalf("initial binding: %q %v", binding, err)
+	}
 	if _, err := r.ClaimOwnership(ctx, app, &a); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := r.OABinding(ctx, a, app); err != nil || got != binding {
+		t.Fatalf("same-tenant claim changed binding: %q → %q (%v)", binding, got, err)
 	}
 	count("member_authorizer", 1)
 	count("authorizer_endpoint", 1)

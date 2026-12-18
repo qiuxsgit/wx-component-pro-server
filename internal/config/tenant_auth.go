@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -12,6 +13,8 @@ type TenantAuthConfig struct {
 	RedirectHosts   []string
 	PublicOrigins   []string
 	CaptchaProvider string
+	OAKey           string
+	OASecret        string
 }
 
 // LoadTenantAuth reads tenant API configuration after Load has loaded the environment.
@@ -39,5 +42,9 @@ func LoadTenantAuth() (TenantAuthConfig, error) {
 		return TenantAuthConfig{}, errors.New("CAPTCHA_PROVIDER 当前仅支持 image")
 	}
 
+	c.OAKey, c.OASecret = os.Getenv("OA_INBOUND_ACCESS_KEY"), os.Getenv("OA_INBOUND_ACCESS_SECRET")
+	if (c.OAKey != "" || c.OASecret != "") && (!regexp.MustCompile(`^ak_[A-Za-z0-9_-]{1,29}$`).MatchString(c.OAKey) || len(c.OASecret) < 32) {
+		return TenantAuthConfig{}, errors.New("OA_INBOUND_ACCESS_KEY 与 OA_INBOUND_ACCESS_SECRET 须同时配置且格式有效")
+	}
 	return c, nil
 }

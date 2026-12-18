@@ -58,28 +58,29 @@ type Key string
 
 // 可配置的权限点。owner 专属操作（转让、注销、改权限、管 admin、改角色）不在此列。
 const (
-	ProjectRead           Key = "project.read"
-	ProjectEdit           Key = "project.edit"
-	ProjectCreate         Key = "project.create"
-	ProjectAssign         Key = "project.assign"
-	TenantUpdate          Key = "tenant.update"
-	MemberManage          Key = "member.manage"
-	MemberAssign          Key = "member.assign"
-	AuthorizerAuthorize   Key = "authorizer.authorize"
-	AuthorizerUnbind      Key = "authorizer.unbind"
-	AccessKeyManage       Key = "access_key.manage"
-	OplogView             Key = "oplog.view"
-	MPCodeCommit          Key = "mp.code.commit"
-	MPCategoryManage      Key = "mp.category.manage"
-	MPAudit               Key = "mp.audit"
-	MPRelease             Key = "mp.release"
-	DispatchManage        Key = "dispatch.manage"
-	TokenRefresh          Key = "token.refresh"
-	OfficialContentManage Key = "oa.content.manage"
-	OfficialPublish       Key = "oa.publish"
-	OfficialMenuManage    Key = "oa.menu.manage"
-	OfficialMenuPublish   Key = "oa.menu.publish"
-	OfficialReplyManage   Key = "oa.reply.manage"
+	ProjectRead             Key = "project.read"
+	ProjectEdit             Key = "project.edit"
+	ProjectCreate           Key = "project.create"
+	ProjectAssign           Key = "project.assign"
+	TenantUpdate            Key = "tenant.update"
+	MemberManage            Key = "member.manage"
+	MemberAssign            Key = "member.assign"
+	AuthorizerAuthorize     Key = "authorizer.authorize"
+	AuthorizerUnbind        Key = "authorizer.unbind"
+	AccessKeyManage         Key = "access_key.manage"
+	OplogView               Key = "oplog.view"
+	MPCodeCommit            Key = "mp.code.commit"
+	MPCategoryManage        Key = "mp.category.manage"
+	MPAudit                 Key = "mp.audit"
+	MPRelease               Key = "mp.release"
+	DispatchManage          Key = "dispatch.manage"
+	TokenRefresh            Key = "token.refresh"
+	OfficialContentManage   Key = "oa.content.manage"
+	OfficialPublish         Key = "oa.publish"
+	OfficialMenuManage      Key = "oa.menu.manage"
+	OfficialMenuPublish     Key = "oa.menu.publish"
+	OfficialReplyManage     Key = "oa.reply.manage"
+	OfficialAccessKeyManage Key = "oa.access_key.manage"
 )
 
 // 沿用平台操作日志的历史动作名，租户不能授予这些权限。
@@ -118,6 +119,7 @@ var catalog = []Permission{
 	{AuthorizerAuthorize, "添加微信账号、重新授权和同步资料", RoleAdmin, true, false},
 	{AuthorizerUnbind, "解除授权方的归属", RoleAdmin, true, false},
 	{AccessKeyManage, "管理工作空间访问密钥", RoleAdmin, false, false},
+	{OfficialAccessKeyManage, "管理公众号开放接口访问密钥", RoleAdmin, false, false},
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},
 	{MPCategoryManage, "管理小程序服务类目和资质", RoleUser, true, false},

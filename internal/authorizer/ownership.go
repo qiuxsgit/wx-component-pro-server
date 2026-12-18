@@ -75,10 +75,11 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 		}
 	}
 	var stale bool
+	var previousBoundAt *time.Time
 	var authStatus, accountType int8
 	readOwner := func() error {
-		return tx.QueryRowContext(ctx, `SELECT tenant_id, COALESCE(unauthorized_at > tenant_bound_at, FALSE),auth_status,account_type
-			FROM authorizer WHERE appid=? FOR UPDATE`, appID).Scan(&change.Previous, &stale, &authStatus, &accountType)
+		return tx.QueryRowContext(ctx, `SELECT tenant_id, COALESCE(unauthorized_at > tenant_bound_at, FALSE),auth_status,account_type,tenant_bound_at
+			FROM authorizer WHERE appid=? FOR UPDATE`, appID).Scan(&change.Previous, &stale, &authStatus, &accountType, &previousBoundAt)
 	}
 	err = readOwner()
 	if errors.Is(err, sql.ErrNoRows) && (action == claim || action == platformClaim) {
@@ -125,6 +126,9 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	var boundAt *time.Time
 	if change.Current != nil {
 		boundAt = &now
+		if same && !stale && previousBoundAt != nil {
+			boundAt = previousBoundAt
+		}
 	}
 	if registration != nil && accountType == 0 {
 		// The registration response identifies this app as a mini program even if profile lookup failed.

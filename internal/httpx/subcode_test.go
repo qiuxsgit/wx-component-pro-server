@@ -5,7 +5,7 @@ import "testing"
 // 子码的三条不变量：5 位、前三位是本项目用到的 HTTP 语义码、互不重复。
 // 新增子码时把它加进 allSubCodes，这条测试就会替你检查。
 func TestSubCodesAreConsistent(t *testing.T) {
-	allowed := map[int]bool{400: true, 401: true, 403: true, 404: true, 409: true, 429: true}
+	allowed := map[int]bool{400: true, 401: true, 403: true, 404: true, 409: true, 429: true, 502: true}
 	seen := map[int]bool{}
 	for _, sc := range allSubCodes {
 		if sc < 10000 || sc > 99999 {

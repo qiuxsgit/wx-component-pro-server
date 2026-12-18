@@ -278,6 +278,9 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 						case role != tenantperm.RoleOwner && route.Perm != PermMember && !granted:
 							want = httpx.SubForbidden
 						}
+						if want == 0 && strings.HasSuffix(route.Path, "/oa-entry") && services.calls == 0 && res.Code == 200 && string(res.Data) == `{"enabled":false}` {
+							continue
+						}
 						if want == 0 && services.calls == 1 && (res.Code == 200 || res.SubCode == httpx.SubNotMiniProgram) {
 							continue
 						}

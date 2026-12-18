@@ -138,6 +138,13 @@ func (a *API) authorize(c *gin.Context, perm tenantperm.Key, authorizerPath bool
 }
 
 func (a *API) authorizeTenant(c *gin.Context, id, uid int64, perm tenantperm.Key, authorizerPath bool) error {
+	if authorizerPath {
+		return a.authorizeTenantApp(c, id, uid, perm, c.Param("appid"))
+	}
+	return a.authorizeTenantApp(c, id, uid, perm, "")
+}
+
+func (a *API) authorizeTenantApp(c *gin.Context, id, uid int64, perm tenantperm.Key, appID string) error {
 	ctx, store := c.Request.Context(), a.deps.Management
 	tn, err := store.Get(ctx, id)
 	if err != nil {
@@ -152,8 +159,7 @@ func (a *API) authorizeTenant(c *gin.Context, id, uid int64, perm tenantperm.Key
 		return errTenantDisabled
 	}
 	c.Set("tenant.membership", &tenant.Membership{Tenant: *tn, Role: member.Role})
-	if authorizerPath {
-		appID := c.Param("appid")
+	if appID != "" {
 		if err := a.checkOwnership(ctx, appID, id); err != nil {
 			return err
 		}

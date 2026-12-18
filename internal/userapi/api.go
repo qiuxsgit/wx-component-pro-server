@@ -57,6 +57,7 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	OA         OAIntegration
 	Projects   *project.Store
 	AccessKeys AccessKeyStore
 	KeyBox     *secretbox.Box
@@ -132,6 +133,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerMiniProgramRegistration(protected)
 	a.registerTenantRoutes(protected)
 	a.registerAccessKeys(g, protected)
+	a.registerOA(g, protected)
 	a.registerProjects(protected)
 	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)

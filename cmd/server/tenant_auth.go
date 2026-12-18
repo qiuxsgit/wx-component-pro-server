@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"log/slog"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
@@ -34,8 +35,14 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	if err != nil {
 		return nil, err
 	}
+	if cfg.OAKey != "" {
+		if _, redisBacked := mc.(*cache.Redis); !redisBacked {
+			return nil, errors.New("OA 服务间认证需要 Redis 原子防重放")
+		}
+	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
+		OA:               userapi.OAIntegration{Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Exchange: registry.OAExchangeWebCode},
 		Projects:         &project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS},
 		KeyBox:           box,
 		AccessKeys:       tenants,

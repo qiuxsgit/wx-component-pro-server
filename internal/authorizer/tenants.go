@@ -5,7 +5,25 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"time"
 )
+
+// OABinding returns the active ownership generation for the requested tenant.
+func (r *Repository) OABinding(ctx context.Context, tenantID int64, appID string) (string, error) {
+	var bound time.Time
+	err := r.db.QueryRowContext(ctx, `SELECT a.tenant_bound_at FROM authorizer a
+		JOIN tenant t ON t.id=a.tenant_id AND t.status=1
+		WHERE a.appid=? AND CAST(a.appid AS BINARY)=? AND a.tenant_id=? AND a.account_type=1 AND a.auth_status=1
+		AND a.tenant_bound_at IS NOT NULL AND (a.unauthorized_at IS NULL OR a.tenant_bound_at >= a.unauthorized_at)`, appID, appID, tenantID).Scan(&bound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("authorizer.OABinding: %w", err)
+	}
+	return strconv.FormatInt(bound.UnixMicro(), 10), nil
+}
 
 // TenantOf distinguishes an unbound authorizer (nil) from an unknown appid.
 func (r *Repository) TenantOf(ctx context.Context, appID string) (*int64, error) {
@@ -37,9 +55,22 @@ type TenantSummary struct {
 
 // ListProfilesForTenant limits users to their assignments within the owning tenant.
 func (r *Repository) ListProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64) ([]TenantSummary, error) {
+	return r.listProfilesForTenant(ctx, tenantID, accountID, false)
+}
+
+// ListOAProfiles returns only active official accounts with a current binding.
+func (r *Repository) ListOAProfiles(ctx context.Context, tenantID int64, accountID *int64) ([]TenantSummary, error) {
+	return r.listProfilesForTenant(ctx, tenantID, accountID, true)
+}
+
+func (r *Repository) listProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64, oaOnly bool) ([]TenantSummary, error) {
 	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status, a.service_type
         FROM authorizer a WHERE a.tenant_id = ?`
 	args := []any{tenantID}
+	if oaOnly {
+		query += ` AND a.account_type=1 AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
+		AND (a.unauthorized_at IS NULL OR a.tenant_bound_at >= a.unauthorized_at)`
+	}
 	if accountID != nil {
 		query += ` AND EXISTS (SELECT 1 FROM member_authorizer m
             WHERE m.tenant_id = a.tenant_id AND m.authorizer_appid = a.appid AND m.account_id = ?)`

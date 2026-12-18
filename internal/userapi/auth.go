@@ -379,28 +379,30 @@ func (a *API) revokeSessions(c *gin.Context, row *account.Account) {
 
 func (a *API) requireUser(c *gin.Context) {
 	id, _ := c.Cookie(usersession.CookieName)
-	aid, version, err := a.deps.Sessions.Resolve(c.Request.Context(), id)
+	row, err := a.resolveUser(c.Request.Context(), id)
 	if err != nil {
 		fail(c, err)
 		c.Abort()
 		return
 	}
-	row, err := a.deps.Accounts.GetByID(c.Request.Context(), aid)
-	switch {
-	case errors.Is(err, account.ErrNotFound), err == nil &&
-		(row.Status != account.StatusActive || row.SessionVersion != version || !usersession.MatchesCredential(id, row.PasswordHash)):
-		if err := a.deps.Sessions.Destroy(c.Request.Context(), id); err != nil {
-			a.deps.Logger.WarnContext(c.Request.Context(), "清理已失效的租户会话失败", "request_id", httpx.RequestID(c), "err", err)
-		}
-		fail(c, usersession.ErrNoSession)
-		c.Abort()
-	case err != nil:
-		fail(c, err)
-		c.Abort()
-	default:
-		c.Set(userKey, row)
-		c.Next()
+	c.Set(userKey, row)
+	c.Next()
+}
+
+func (a *API) resolveUser(ctx context.Context, id string) (*account.Account, error) {
+	aid, version, err := a.deps.Sessions.Resolve(ctx, id)
+	if err != nil {
+		return nil, err
 	}
+	row, err := a.deps.Accounts.GetByID(ctx, aid)
+	if errors.Is(err, account.ErrNotFound) || err == nil &&
+		(row.Status != account.StatusActive || row.SessionVersion != version || !usersession.MatchesCredential(id, row.PasswordHash)) {
+		if err := a.deps.Sessions.Destroy(ctx, id); err != nil {
+			a.deps.Logger.WarnContext(ctx, "清理已失效的租户会话失败")
+		}
+		return nil, usersession.ErrNoSession
+	}
+	return row, err
 }
 
 func (a *API) renewCookie(c *gin.Context) {
