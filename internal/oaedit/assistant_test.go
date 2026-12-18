@@ -17,7 +17,7 @@ func (f *assistantFixture) Recheck(context.Context, []ToolResult) error { return
 func (f *assistantFixture) Browse(_ context.Context, c ToolCall) (ToolResult, string, error) {
 	f.calls = append(f.calls, c.Name)
 	if c.Name == "list_files" {
-		return ToolResult{ToolCall: c, NameLabel: "浏览项目目录", Items: []Material{{Reference: Reference{3, 1}, Name: "宣传资料.md", Kind: "text"}}}, "", nil
+		return ToolResult{ToolCall: c, NameLabel: "浏览项目目录", Items: []Material{{Reference: Reference{c.ProjectID, 1}, Name: "宣传资料.md", Kind: "text"}}}, "", nil
 	}
 	if c.Name == "read_file" {
 		return ToolResult{ToolCall: c, NameLabel: "宣传资料.md", Text: "对话记账"}, "", nil
@@ -213,5 +213,62 @@ func TestAssistantEditingAfterReadingProject(t *testing.T) {
 				t.Fatalf("got %v, %v", action, err)
 			}
 		})
+	}
+}
+
+const dsmlRead = `<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="tool">
+<｜｜DSML｜｜ parameter name="name" string="true">read_file</｜｜DSML｜｜ parameter>
+<｜｜DSML｜｜ parameter name="project_id" string="true">1</｜｜DSML｜｜ parameter>
+<｜｜DSML｜｜ parameter name="node_id" string="true">1</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>`
+
+func TestAssistantDeepSeekProjectAfterClearingBody(t *testing.T) {
+	const list = `{"type":"tool","name":"list_files","project_id":"1"}`
+	const action = `{"type":"action","skill":"compose","instruction":"依据对话记账重新编写"}`
+	outputs := []string{list + "\n\n本轮只需输出目录请求。✅" + list, dsmlRead, action}
+	model := modelFunc(func(_ context.Context, _, input string, emit func(string) error) error {
+		if len(outputs) == 1 && (!strings.Contains(input, `"project_id":"1","node_id":"1","name":"read_file"`) || !strings.Contains(input, "对话记账")) {
+			t.Fatal("missing project text")
+		}
+		out := outputs[0]
+		outputs = outputs[1:]
+		return emit(out)
+	})
+	cursor := 0
+	tools := new(assistantFixture)
+	req := Request{Operation: "chat", Platform: true, Instruction: "我都删除了 你重新编写吧",
+		History: []ChatTurn{{User: "读完资料后重写宣传稿", Reply: "请先选择文字"}},
+		Blocks:  []Block{{0, "paragraph", ""}}, Cursor: &cursor, Skills: []string{"compose", "write"},
+		Assistant: &AssistantInput{Refs: []Reference{{1, 0}}, Vision: true}, Tools: tools}
+	var result Event
+	err := NewAgent(model).Run(t.Context(), req, func(e Event) error { result = e; return nil })
+	if err != nil || result.Skill != "compose" || strings.Join(tools.calls, ",") != "list_files,read_file" {
+		t.Fatalf("skill=%s, tools=%v, err=%v", result.Skill, tools.calls, err)
+	}
+}
+
+func TestAssistantRejectsAmbiguousProjectCalls(t *testing.T) {
+	const list = `{"type":"tool","name":"list_files","project_id":"1"}`
+	const action = `{"type":"action","skill":"compose","instruction":"成稿"}`
+	for _, out := range []string{
+		list + "改用另一个项目" + strings.Replace(list, "1", "2", 1),
+		list + action + list, list + dsmlRead + list, action + "重复" + action, dsmlRead + dsmlRead,
+		strings.Replace(dsmlRead, "read_file", "update_file", 1),
+		strings.Replace(dsmlRead, "node_id", "project_id", 1),
+	} {
+		tools := new(assistantFixture)
+		req := Request{Operation: "chat", Instruction: "写稿", Skills: []string{"compose"}, Assistant: &AssistantInput{}, Tools: tools}
+		model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error { return emit(out) })
+		err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+			if e.Type != "stage" {
+				t.Fatalf("unexpected %s", e.Type)
+			}
+			return nil
+		})
+		if err == nil || len(tools.calls) != 0 {
+			t.Fatalf("accepted %q", out)
+		}
 	}
 }

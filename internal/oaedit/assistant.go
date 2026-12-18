@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -130,6 +132,55 @@ func validQuestions(qs []Question) bool {
 	return true
 }
 
+var repeatedTool = regexp.MustCompile(`^(\{[^{}]+\})[^{}<]*(\{[^{}]+\})$`)
+var dsmlTool = regexp.MustCompile(`(?s)^<｜｜DSML｜｜ calls>\s*<｜｜DSML｜｜ invoke name="tool">\s*(.*?)\s*</｜｜DSML｜｜ invoke>\s*</｜｜DSML｜｜ calls>$`)
+var dsmlParameter = regexp.MustCompile(`^<｜｜DSML｜｜ parameter name="(name|project_id|node_id|query|offset)" string="(?:true|false)">([^<]*)</｜｜DSML｜｜ parameter>\s*`)
+
+// DeepSeek 有时重复同一个查阅请求，或把它写成 DSML。只恢复单个只读工具，仍走正常授权检查。
+func recoverProjectTool(body string) (ToolCall, bool) {
+	if pair := repeatedTool.FindStringSubmatch(body); pair != nil && pair[1] == pair[2] {
+		var call struct {
+			Type string `json:"type"`
+			ToolCall
+		}
+		decoder := json.NewDecoder(strings.NewReader(pair[1]))
+		decoder.DisallowUnknownFields()
+		err := decoder.Decode(&call)
+		return call.ToolCall, err == nil && call.Type == "tool"
+	}
+	match := dsmlTool.FindStringSubmatch(body)
+	if match == nil {
+		return ToolCall{}, false
+	}
+	params := map[string]string{}
+	for rest := match[1]; rest != ""; {
+		part := dsmlParameter.FindStringSubmatch(rest)
+		if part == nil {
+			return ToolCall{}, false
+		}
+		if _, duplicate := params[part[1]]; duplicate {
+			return ToolCall{}, false
+		}
+		params[part[1]] = part[2]
+		rest = rest[len(part[0]):]
+	}
+	call := ToolCall{Name: params["name"], Query: params["query"]}
+	var err error
+	call.ProjectID, err = strconv.ParseInt(params["project_id"], 10, 64)
+	if err != nil || call.ProjectID <= 0 {
+		return ToolCall{}, false
+	}
+	if node, ok := params["node_id"]; ok {
+		if call.NodeID, err = strconv.ParseInt(node, 10, 64); err != nil || call.NodeID < 0 {
+			return ToolCall{}, false
+		}
+	}
+	if offset, ok := params["offset"]; ok {
+		call.Offset, err = strconv.Atoi(offset)
+	}
+	return call, err == nil
+}
+
 func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event) error) error {
 	invalid := &StageError{"chat", "invalid_output"}
 	input := *req.Assistant
@@ -178,7 +229,11 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 			}
 		}
 		if json.Unmarshal([]byte(body), &result) != nil {
-			return invalid
+			call, ok := recoverProjectTool(body)
+			if !ok {
+				return invalid
+			}
+			result.Type, result.ToolCall = "tool", call
 		}
 		switch result.Type {
 		case "tool":
