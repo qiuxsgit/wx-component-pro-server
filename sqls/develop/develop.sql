@@ -1011,3 +1011,8 @@ CREATE TABLE IF NOT EXISTS oa_ai_model_access (
     KEY idx_access_request (request_id),
     KEY idx_access_client (client_request_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ToAPIs 可使用独立的公网回调入口，留空保留原平台地址逻辑。
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -9, NULL, 'toapis_callback_url', '', 'ToAPIs 完整 HTTPS 回调地址，留空使用平台 HTTPS 地址加 /callback/toapis', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE singleton IS NULL AND config_key='toapis_callback_url');

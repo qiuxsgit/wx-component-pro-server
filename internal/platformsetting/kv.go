@@ -22,6 +22,7 @@ const (
 	KeyGFSAppSecret        = "gfs_app_secret"
 	KeyGFSPublicReadSecret = "gfs_public_read_secret"
 	KeyPlatformBaseURL     = "platform_base_url"
+	KeyToAPIsCallbackURL   = "toapis_callback_url"
 )
 
 var ErrSettingNotFound = errors.New("系统设置项不存在")
@@ -205,6 +206,16 @@ func normalizeSettingValue(key, value string) (string, error) {
 		}
 	case KeyPlatformBaseURL:
 		return value, nil
+	case KeyToAPIsCallbackURL:
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return "", nil
+		}
+		u, err := url.Parse(value)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			strings.ContainsAny(value, "# \\") || strings.Contains(u.Hostname(), "*") || utf8.RuneCountInString(value) > 1024 {
+			return "", fmt.Errorf("%w: 请输入有效的 ToAPIs HTTPS 回调地址，最多 1024 个字符", ErrInvalid)
+		}
 	case KeyGFSAppID:
 		value = strings.TrimSpace(value)
 	}

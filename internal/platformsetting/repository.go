@@ -100,6 +100,23 @@ func (r *Repository) PlatformBaseURL(ctx context.Context) (string, error) {
 	return value, nil
 }
 
+func (r *Repository) ToAPIsCallback(ctx context.Context, configured bool) (string, error) {
+	if !configured {
+		return "", nil
+	}
+	var callback string
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(config_value, '') FROM system_config
+		WHERE singleton IS NULL AND config_key=?`, KeyToAPIsCallbackURL).Scan(&callback)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("读取 ToAPIs 回调地址: %w", err)
+	}
+	if callback != "" {
+		return callback, nil
+	}
+	origin, err := r.PlatformBaseURL(ctx)
+	return ToAPIsCallbackURL(origin, configured), err
+}
+
 func (r *Repository) ConsoleURL(ctx context.Context) (string, error) {
 	var value string
 	err := r.db.QueryRowContext(ctx, `SELECT console_url FROM platform_setting WHERE id = ?`, singletonID).Scan(&value)

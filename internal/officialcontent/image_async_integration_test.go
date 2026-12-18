@@ -17,6 +17,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
 )
@@ -72,24 +73,35 @@ func TestAsyncImagePersistsBeforeSubmission(t *testing.T) {
 	}
 	jobs.Credits = aicredit.NewService(credits, models)
 	jobs.Model = func(context.Context) (oaedit.SelectedImageModel, error) {
-		return oaedit.SelectedImageModel{ID: model.ID, Name: model.Name, Model: "gpt-image-2", Platform: "toapis", ProviderID: 1, BaseURL: base, Key: "test-only", Markup: "1", Spec: oaedit.ImageSpec{Width: 2, Height: 3}, Meter: oaedit.ImageCount}, nil
+		return oaedit.SelectedImageModel{ID: model.ID, Name: model.Name, Model: "gpt-image-2", Platform: "toapis", WebhookConfigured: true, ProviderID: 1, BaseURL: base, Key: "test-only", Markup: "1", Spec: oaedit.ImageSpec{Width: 2, Height: 3}, Meter: oaedit.ImageCount}, nil
 	}
 	var submitted atomic.Int64
 	const taskID = "tsk_image_before_writeback"
-	jobs.ToAPIsCallback = func(context.Context, bool) (string, error) { return "https://example.com/callback/toapis", nil }
+	const callback = "https://open.example.com/callback/toapis"
+	var previous string
+	if err := db.QueryRow("SELECT config_value FROM system_config WHERE config_key=?", platformsetting.KeyToAPIsCallbackURL).Scan(&previous); err != nil {
+		t.Fatal(err)
+	}
+	const setCallback = "UPDATE system_config SET config_value=? WHERE config_key=?"
+	testdb.Exec(t, db, setCallback, callback, platformsetting.KeyToAPIsCallbackURL)
+	t.Cleanup(func() { testdb.Exec(t, db, setCallback, previous, platformsetting.KeyToAPIsCallbackURL) })
+	jobs.ToAPIsCallback = platformsetting.NewRepository(db, nil).ToAPIsCallback
 	task := oaedit.ToAPIsImageTask{ID: taskID, State: "completed", BillingStatus: "settled", ResultURL: "https://example.com/result.png", Usage: json.RawMessage(`{"charge_type":"per_request","requests":1}`)}
 	jobs.QueryToAPIs = func(context.Context, int64, string, []byte, string) (oaedit.ToAPIsImageTask, error) {
 		return oaedit.ToAPIsImageTask{}, fmt.Errorf("the verified receipt should win over polling")
 	}
 	jobs.SubmitToAPIs = func(ctx context.Context, _ oaedit.SelectedImageModel, request oaedit.ToAPIsImageRequest) (oaedit.ToAPIsImageTask, error) {
 		submitted.Add(1)
-		var prompt string
+		var prompt, savedCallback string
 		var external sql.NullString
 		var held int64
-		err := db.QueryRowContext(ctx, `SELECT r.prompt,x.task_id,e.held FROM official_image_job j
+		err := db.QueryRowContext(ctx, `SELECT r.prompt,x.task_id,e.held,x.callback_url FROM official_image_job j
 		 JOIN official_image_job_request r ON r.image_job_id=j.id JOIN official_image_job_attempt a ON a.active_job_id=j.id
 		 JOIN official_image_job_toapis x ON x.attempt_id=a.id JOIN oa_credit_entry e ON e.id=j.credit_id
-		 WHERE j.tenant_id=? AND j.request_key=?`, scope.TenantID, in.RequestID).Scan(&prompt, &external, &held)
+		 WHERE j.tenant_id=? AND j.request_key=?`, scope.TenantID, in.RequestID).Scan(&prompt, &external, &held, &savedCallback)
+		if request.CallbackURL != callback || savedCallback != callback {
+			t.Errorf("callback sent=%q stored=%q, want %q", request.CallbackURL, savedCallback, callback)
+		}
 		if err != nil || !strings.HasSuffix(prompt, "\n\n"+in.Prompt) || request.Prompt != prompt || external.Valid || held != *in.Points {
 			t.Errorf("unexpected pre-submit snapshot: prompt=%q sent=%q task=%v held=%d error=%v", prompt, request.Prompt, external, held, err)
 		}

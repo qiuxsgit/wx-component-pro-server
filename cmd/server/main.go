@@ -175,13 +175,7 @@ func run() error {
 			}
 			return model, err
 		}, QueryToAPIs: models.QueryToAPIsImage,
-		ToAPIsCallback: func(ctx context.Context, configured bool) (string, error) {
-			if !configured {
-				return "", nil
-			}
-			origin, err := settings.PlatformBaseURL(ctx)
-			return platformsetting.ToAPIsCallbackURL(origin, configured), err
-		},
+		ToAPIsCallback: settings.ToAPIsCallback,
 	}
 	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, imageJobs, auditRecorder, box)
 	if err != nil {
