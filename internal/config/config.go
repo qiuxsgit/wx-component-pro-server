@@ -18,18 +18,16 @@ import (
 // [重要] 服务商四件套不在这里 —— 它们由 setup 向导写进 system_config 表并加密存储，
 // 运行时由 internal/bootstrap 解密后装配。这里只保留解密它们所需的主密钥。
 type Config struct {
-	Port             string
-	DB               DBConfig
-	Log              LogConfig
-	Cache            CacheConfig
-	IDGen            IDGenConfig
-	Security         SecurityConfig
-	Dispatch         DispatchConfig
-	Audit            AuditConfig
-	Ops              OpsConfig
-	OfficialAI       OfficialAIConfig
-	MCPPublicOrigin  string
-	ProjectMCPOrigin string
+	Port       string
+	DB         DBConfig
+	Log        LogConfig
+	Cache      CacheConfig
+	IDGen      IDGenConfig
+	Security   SecurityConfig
+	Dispatch   DispatchConfig
+	Audit      AuditConfig
+	Ops        OpsConfig
+	OfficialAI OfficialAIConfig
 }
 
 type OfficialAIConfig struct {
@@ -242,8 +240,6 @@ func Load() (*Config, error) {
 		Ops: OpsConfig{
 			Token: env("OPS_TOKEN", ""),
 		},
-		ProjectMCPOrigin: strings.TrimSpace(env("PROJECT_MCP_ORIGIN", "")),
-		MCPPublicOrigin:  strings.TrimSpace(env("MCP_PUBLIC_ORIGIN", "")),
 		OfficialAI: OfficialAIConfig{
 			Endpoint: strings.TrimSpace(env("OFFICIAL_AI_ENDPOINT", "")),
 			Model:    strings.TrimSpace(env("OFFICIAL_AI_MODEL", "")),
@@ -284,15 +280,6 @@ func databaseFromEnv() (DBConfig, error) {
 
 // validate 只校验「缺了就跑不起来」的项，可选项交给使用方判断。
 func (c *Config) validate() error {
-	for key, origin := range map[string]string{"MCP_PUBLIC_ORIGIN": c.MCPPublicOrigin, "PROJECT_MCP_ORIGIN": c.ProjectMCPOrigin} {
-		if origin == "" {
-			continue
-		}
-		u, err := url.Parse(origin)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return errors.New("config.Load: " + key + " 须为完整 HTTP(S) 来源，不含路径、凭据或查询参数")
-		}
-	}
 	if c.DB.Name == "" {
 		return fmt.Errorf("config.Load: 环境变量 DB_NAME 必填但为空")
 	}

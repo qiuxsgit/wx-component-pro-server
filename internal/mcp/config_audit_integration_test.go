@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/secretbox"
@@ -77,14 +78,23 @@ func TestMCPConfigAuditTransaction(t *testing.T) {
 	testdb.Exec(t, db, `UPDATE oa_ai_role SET active_agent_id=NULL WHERE id=-1`)
 	testdb.Exec(t, db, `UPDATE oa_credit_config SET enabled=0 WHERE id=-1`)
 
-	good := mcp.NewPlatformHandler(service, agents, models, db, ids, "")
+	settings := platformsetting.NewRepository(db, nil)
+	origin := settings.PlatformBaseURL
+	previousOrigin, err := origin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const setAddress = "UPDATE system_config SET config_value=? WHERE singleton IS NULL AND config_key='platform_base_url'"
+	t.Cleanup(func() { testdb.Exec(t, db, setAddress, previousOrigin) })
+	testdb.Exec(t, db, setAddress, "https://admin.example")
+	good := mcp.NewPlatformHandler(service, agents, models, db, ids, origin)
 	invoke := func(h http.Handler, tool string, args map[string]any, want string) json.RawMessage {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(string(body)))
+		r := httptest.NewRequest(http.MethodPost, "https://admin.example/mcp", strings.NewReader(string(body)))
 		r.Header.Set("Authorization", "Bearer "+issued.Secret)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "application/json, text/event-stream")
@@ -123,7 +133,7 @@ func TestMCPConfigAuditTransaction(t *testing.T) {
 		// The subsequent failure record must not consume the normal allocator's
 		// next ID or collide with a previous injected failure record.
 		failureLane += 1_000_000
-		return mcp.NewPlatformHandler(service, agents, models, db, idgen.New(cache.NewLocal(), collision, failureLane), "")
+		return mcp.NewPlatformHandler(service, agents, models, db, idgen.New(cache.NewLocal(), collision, failureLane), origin)
 	}
 	invoke(failing(), "upsert_ai_rule", map[string]any{"name": assetName, "expected_version": 1, "content": "changed"}, "TEMPORARILY_UNAVAILABLE")
 	invoke(failing(), "delete_ai_rule", map[string]any{"name": assetName, "expected_version": 1}, "TEMPORARILY_UNAVAILABLE")

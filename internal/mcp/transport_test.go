@@ -33,28 +33,30 @@ func TestMCPTransport(t *testing.T) {
 	calls, authCalls := 0, 0
 	var revoked bool
 	description := "配置一"
-	h := NewServer(ToolsDependencies{Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
-		authCalls++
-		mask, err := strconv.ParseUint(token, 10, 32)
-		if err != nil || revoked {
-			return TokenIdentity{}, ErrUnauthenticated
-		}
-		return TokenIdentity{TokenID: "1", OwnerID: 2, Permissions: uint32(mask)}, nil
-	}), descriptions: func(context.Context) (map[string]string, error) {
-		return map[string]string{"fixture": description}, nil
-	}, tools: []toolDefinition{
-		{name: "read_fixture", descriptionKey: "fixture", permission: MCPReadPermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
-		{name: "write_fixture", descriptionKey: "fixture", permission: MCPWritePermission, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
-			calls++
-			return nil, audit(nil, 42)
-		}},
-		{name: "delete_fixture", descriptionKey: "fixture", permission: MCPDeletePermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
-	}, audit: func(_ context.Context, _ SQLExecutor, event callRecord) error {
-		if event.TokenID != "1" || event.ActorID != 2 {
-			t.Error("unexpected audit identity")
-		}
-		return nil
-	}})
+	h := NewServer(ToolsDependencies{
+		PublicOrigin: func(context.Context) (string, error) { return "https://platform.example", nil },
+		Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
+			authCalls++
+			mask, err := strconv.ParseUint(token, 10, 32)
+			if err != nil || revoked {
+				return TokenIdentity{}, ErrUnauthenticated
+			}
+			return TokenIdentity{TokenID: "1", OwnerID: 2, Permissions: uint32(mask)}, nil
+		}), descriptions: func(context.Context) (map[string]string, error) {
+			return map[string]string{"fixture": description}, nil
+		}, tools: []toolDefinition{
+			{name: "read_fixture", descriptionKey: "fixture", permission: MCPReadPermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+			{name: "write_fixture", descriptionKey: "fixture", permission: MCPWritePermission, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
+				calls++
+				return nil, audit(nil, 42)
+			}},
+			{name: "delete_fixture", descriptionKey: "fixture", permission: MCPDeletePermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+		}, audit: func(_ context.Context, _ SQLExecutor, event callRecord) error {
+			if event.TokenID != "1" || event.ActorID != 2 {
+				t.Error("unexpected audit identity")
+			}
+			return nil
+		}})
 	for _, headers := range [][]string{nil, {"Basic 1"}, {"Bearer 1", "Bearer 2"}, {"Bearer missing"}, {"Bearer 8"}} {
 		w := makeRequest(h, http.MethodPost, list, headers...)
 		if w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" {

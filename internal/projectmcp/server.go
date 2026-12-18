@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,13 +159,10 @@ func (t tool) handler(s *project.Store, logs *oplog.Repository, i project.Identi
 	}
 }
 
-func New(s *project.Store, logs *oplog.Repository, origin string) http.Handler {
-	public, _ := url.Parse(origin)
+func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Context) (string, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		origins := r.Header.Values("Origin")
-		if public.Host != "" && !strings.EqualFold(public.Host, r.Host) || len(origins) > 1 || len(origins) == 1 && (origin == "" || !strings.EqualFold(origins[0], origin)) {
-			http.Error(w, "invalid origin", http.StatusForbidden)
+		if !mcp.CheckOrigin(w, r, consoleURL) {
 			return
 		}
 		secret, err := mcp.BearerToken(r.Header)
@@ -197,7 +193,7 @@ func New(s *project.Store, logs *oplog.Repository, origin string) http.Handler {
 			server.AddTool(&sdk.Tool{Name: t.name, Description: desc, InputSchema: t.schema()}, t.handler(s, logs, i, w.Header().Get("X-Request-ID")))
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 15<<20)
-		stream := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: public.Host != ""})
+		stream := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
 		stream.ServeHTTP(w, r)
 	})
 }

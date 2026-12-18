@@ -7,7 +7,6 @@
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `PROJECT_MCP_ORIGIN` | (空) | 个人项目 MCP 的工作台外部来源，含协议和端口 |
 | `PORT` | `8080` | HTTP 监听端口 |
 | `DB_HOST` | `127.0.0.1` | MySQL 主机 |
 | `DB_PORT` | `3306` | MySQL 端口 |
@@ -41,7 +40,6 @@
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `USER_AUTH_REDIRECT_HOSTS` | (空) | 租户授权回跳允许的主机名，多个主机用逗号分隔。留空时无法生成租户授权链接 |
-| `MCP_PUBLIC_ORIGIN` | (空) | Agent MCP 反代对外的完整 HTTP(S) 来源，含必要端口，不带路径。配置后 `/mcp` 仅接受该 Host，并用其校验浏览器 Origin；公网使用 HTTPS。 |
 | `USER_AUTH_PUBLIC_ORIGINS` | (空) | 官网登录态查询允许的 HTTP(S) 来源，多个用逗号分隔。每项包含协议、主机和必要的端口，不带路径 |
 | `CAPTCHA_PROVIDER` | `image` | 租户 API 人机验证，当前支持图形验证码 |
 

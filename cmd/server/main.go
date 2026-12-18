@@ -197,8 +197,8 @@ func run() error {
 		PublicSite:    settings,
 		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, imageJobs),
 		ToAPIsWebhook: newToAPIsWebhook(models, imageJobs),
-		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS}, oplog.NewRepository(db, ids), cfg.ProjectMCPOrigin),
-		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, cfg.MCPPublicOrigin),
+		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS}, oplog.NewRepository(db, ids), settings.ConsoleURL),
+		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
 	})
 
 	srv := &http.Server{

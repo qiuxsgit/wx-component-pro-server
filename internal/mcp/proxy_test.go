@@ -18,7 +18,7 @@ func TestMCPInitializeBehindLoopbackProxy(t *testing.T) {
 	const public = "https://platform.example:8443"
 	backend := httptest.NewServer(NewServer(ToolsDependencies{Tokens: authFunc(func(context.Context, string) (TokenIdentity, error) {
 		return TokenIdentity{TokenID: "1", OwnerID: 2}, nil
-	}), PublicOrigin: public}))
+	}), PublicOrigin: func(context.Context) (string, error) { return public, nil }}))
 	t.Cleanup(backend.Close)
 	target, err := url.Parse(backend.URL)
 	if err != nil {
@@ -77,5 +77,35 @@ func TestMCPToolTextFallback(t *testing.T) {
 		if err != nil || text.Text != string(wire) || result.IsError != (code != "SUCCESS") {
 			t.Fatalf("%s: inconsistent text and structured results", code)
 		}
+	}
+}
+
+func TestPlatformMCPFollowsSystemSetting(t *testing.T) {
+	origin := "https://admin.example"
+	var readErr error
+	h := NewServer(ToolsDependencies{PublicOrigin: func(context.Context) (string, error) { return origin, readErr }})
+	check := func(target, source string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodOptions, target+"/mcp", nil)
+		r.Header.Set("Origin", source)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || (want == 204 && w.Header().Get("Access-Control-Allow-Origin") != source) {
+			t.Fatalf("target=%s source=%s got %d want %d", target, source, w.Code, want)
+		}
+	}
+	const old = "https://admin.example"
+	const next = "https://new.example:9443"
+	check(old, old, 204)
+	origin = next
+	check(old, old, 403)
+	check(next, old, 403)
+	check(next, next, 204)
+	readErr = io.ErrUnexpectedEOF
+	check(next, next, 503)
+	readErr = nil
+	for _, bad := range []string{"", "https://new.example:9443/path", "https://bad:port"} {
+		origin = bad
+		check(next, next, 503)
 	}
 }

@@ -19,7 +19,7 @@ type identityKey struct{}
 
 type ToolsDependencies struct {
 	Tokens       TokenAuthenticator
-	PublicOrigin string
+	PublicOrigin func(context.Context) (string, error)
 	tools        []toolDefinition
 	audit        callAudit
 	descriptions func(context.Context) (map[string]string, error)
@@ -32,7 +32,7 @@ type toolDefinition struct {
 	run                  func(context.Context, json.RawMessage, writeAudit) (any, error)
 }
 
-func NewPlatformHandler(tokens TokenAuthenticator, agents AgentConfigs, models ModelCatalog, db *sql.DB, ids *idgen.Generator, publicOrigin string) http.Handler {
+func NewPlatformHandler(tokens TokenAuthenticator, agents AgentConfigs, models ModelCatalog, db *sql.DB, ids *idgen.Generator, publicOrigin func(context.Context) (string, error)) http.Handler {
 	return NewServer(ToolsDependencies{Tokens: tokens, PublicOrigin: publicOrigin, tools: aiConfigTools(agents, models), descriptions: func(ctx context.Context) (map[string]string, error) { return oaedit.ReadFragments(ctx, db, "mcp") }, audit: newCallAudit(db, ids)})
 }
 
@@ -100,43 +100,20 @@ func NewServer(deps ToolsDependencies) http.Handler {
 		}
 		servers[mask] = s
 	}
-	public, err := url.Parse(deps.PublicOrigin)
-	if err != nil || deps.PublicOrigin != "" && !isOrigin(public) {
-		panic("invalid MCP public origin")
-	}
 	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		id, _ := r.Context().Value(identityKey{}).(TokenIdentity)
 		return servers[id.Permissions]
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true,
-		// In proxy mode the wrapper checks the configured public Host on every request.
-		DisableLocalhostProtection: public.Host != "",
+		// CheckOrigin validates the external Host before each request reaches the SDK.
+		DisableLocalhostProtection: true,
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Add("Vary", "Origin")
-		scheme, authority := "http", r.Host
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if public.Host != "" {
-			if !strings.EqualFold(public.Host, r.Host) {
-				http.Error(w, "invalid host", http.StatusForbidden)
-				return
-			}
-			scheme, authority = public.Scheme, public.Host
-		}
-		origins := r.Header.Values("Origin")
-		if len(origins) > 1 {
-			http.Error(w, "invalid origin", http.StatusForbidden)
+		if !CheckOrigin(w, r, deps.PublicOrigin) {
 			return
 		}
-		if len(origins) == 1 {
-			origin := origins[0]
-			u, err := url.Parse(origin)
-			if err != nil || !isOrigin(u) || u.Scheme != scheme || !strings.EqualFold(u.Host, authority) {
-				http.Error(w, "invalid origin", http.StatusForbidden)
-				return
-			}
+		if origin := r.Header.Get("Origin"); origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID")
@@ -231,6 +208,27 @@ func toolResult(code, message string, data any) *sdk.CallToolResult {
 	return &sdk.CallToolResult{StructuredContent: json.RawMessage(text), Content: []sdk.Content{&sdk.TextContent{Text: string(text)}}, IsError: code != "SUCCESS"}
 }
 
-func isOrigin(u *url.URL) bool {
-	return u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (u.Scheme == "http" || u.Scheme == "https")
+// CheckOrigin reads the current site address on every request, including
+// requests without a browser Origin. Reverse proxies must preserve Host.
+func CheckOrigin(w http.ResponseWriter, r *http.Request, load func(context.Context) (string, error)) bool {
+	value, err := load(r.Context())
+	if err != nil {
+		http.Error(w, "MCP 地址暂不可用", http.StatusServiceUnavailable)
+		return false
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || value != u.Scheme+"://"+u.Host {
+		http.Error(w, "请在管理端配置对应的站点地址", http.StatusServiceUnavailable)
+		return false
+	}
+	if !strings.EqualFold(u.Host, r.Host) {
+		http.Error(w, "invalid host", http.StatusForbidden)
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) > 1 || len(origins) == 1 && !strings.EqualFold(origins[0], value) {
+		http.Error(w, "invalid origin", http.StatusForbidden)
+		return false
+	}
+	return true
 }

@@ -6,19 +6,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
-
-	"encoding/json"
-	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
@@ -53,7 +53,16 @@ func TestPersonalMCP(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	h := New(s, oplog.NewRepository(db, ids), "https://workspace.example")
+	settings := platformsetting.NewRepository(db, nil)
+	previousOrigin, err := settings.ConsoleURL(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testdb.Exec(t, db, "UPDATE platform_setting SET console_url=? WHERE id=-1", previousOrigin) })
+	h := New(s, oplog.NewRepository(db, ids), settings.ConsoleURL)
+	if _, err := settings.UpdateConsoleURL(ctx, "https://workspace.example"); err != nil {
+		t.Fatal(err)
+	}
 	call := func(name, args string, fail bool) string {
 		t.Helper()
 		req := httptest.NewRequest("POST", "https://workspace.example/api/v1/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)))
