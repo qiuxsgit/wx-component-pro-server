@@ -166,11 +166,18 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 			Text      string     `json:"text"`
 			Questions []Question `json:"questions"`
 			ToolCall
-			Images      []Attachment `json:"images"`
-			Skill       string       `json:"skill"`
-			Instruction string       `json:"instruction"`
+			Images      json.RawMessage `json:"images"`
+			Skill       string          `json:"skill"`
+			Instruction string          `json:"instruction"`
 		}
-		if json.Unmarshal([]byte(text.String()), &result) != nil {
+		body := strings.TrimSpace(text.String())
+		// 部分模型把整个 JSON 对象包在 Markdown 代码块里，仍只接受单个对象。
+		if tag, rest, ok := strings.Cut(body, "\n"); ok && (strings.TrimSpace(tag) == "```json" || strings.TrimSpace(tag) == "```") {
+			if inner, closed := strings.CutSuffix(rest, "```"); closed {
+				body = inner
+			}
+		}
+		if json.Unmarshal([]byte(body), &result) != nil {
 			return invalid
 		}
 		switch result.Type {
@@ -219,23 +226,33 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 			}
 			return emit(Event{Type: "questions", Questions: qs, TaskID: id})
 		case "action":
-			if req.Assistant.Manual != "" && req.Assistant.Manual != result.Skill || !slices.Contains(req.Skills, result.Skill) || strings.TrimSpace(result.Instruction) == "" || len(result.Images) > 4 {
+			if result.Skill == "compose" && len(req.Blocks) > 0 && !slices.Contains(req.Skills, "compose") {
+				return &StageError{"chat", "compose_requires_empty"}
+			}
+			if req.Assistant.Manual != "" && req.Assistant.Manual != result.Skill || !slices.Contains(req.Skills, result.Skill) || strings.TrimSpace(result.Instruction) == "" {
 				return invalid
 			}
-			if len(result.Images) > 0 {
+			// 改稿只预览文字，不执行模型附带的插图操作。
+			var images []Attachment
+			if result.Skill != "rewrite" && result.Images != nil {
+				if json.Unmarshal(result.Images, &images) != nil || len(images) > 4 {
+					return invalid
+				}
+			}
+			if len(images) > 0 {
 				if !slices.Contains([]string{"compose", "write", "continue"}, result.Skill) {
 					return invalid
 				}
-				if err := req.Tools.CheckImages(ctx, result.Images); err != nil {
+				if err := req.Tools.CheckImages(ctx, images); err != nil {
 					return err
 				}
 			}
-			return emit(Event{Type: "action", Skill: result.Skill, Instruction: result.Instruction, Images: result.Images})
+			return emit(Event{Type: "action", Skill: result.Skill, Instruction: result.Instruction, Images: images})
 		}
 		if req.Assistant.Manual != "" && result.Type != "reply" {
 			return invalid
 		}
-		return chatResult(text.String(), req, emit)
+		return chatResult(body, req, emit)
 	}
 	return &StageError{"chat", "material_limit"}
 }

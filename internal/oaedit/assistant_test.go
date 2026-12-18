@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/jpeg"
 	"strings"
@@ -15,6 +16,12 @@ type assistantFixture struct{ calls []string }
 func (f *assistantFixture) Recheck(context.Context, []ToolResult) error { return nil }
 func (f *assistantFixture) Browse(_ context.Context, c ToolCall) (ToolResult, string, error) {
 	f.calls = append(f.calls, c.Name)
+	if c.Name == "list_files" {
+		return ToolResult{ToolCall: c, NameLabel: "浏览项目目录", Items: []Material{{Reference: Reference{3, 1}, Name: "宣传资料.md", Kind: "text"}}}, "", nil
+	}
+	if c.Name == "read_file" {
+		return ToolResult{ToolCall: c, NameLabel: "宣传资料.md", Text: "对话记账"}, "", nil
+	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
 		return ToolResult{}, "", err
@@ -141,5 +148,70 @@ func TestAssistantRejectsProfileWrites(t *testing.T) {
 	})
 	if err := NewAgent(model).Run(t.Context(), req, func(Event) error { return nil }); err == nil || len(tools.calls) != 0 {
 		t.Fatal("profile write accepted", err)
+	}
+}
+
+func TestAssistantEditingAfterReadingProject(t *testing.T) {
+	const rewrite = `{"type":"action","skill":"rewrite","instruction":"介绍对话记账"}`
+
+	for _, tc := range []struct {
+		name, output, wantError string
+	}{
+		{"text only", rewrite, ""},
+		{"rewrite does not insert images", `{"type":"action","skill":"rewrite","instruction":"介绍对话记账","images":[{"project_id":"3","node_id":"7","version":2,"after_paragraph":1}]}`, ""},
+		{"unused image metadata", `{"type":"action","skill":"rewrite","instruction":"介绍对话记账","images":[{"project_id":3,"node_id":7}]}`, ""},
+		{"JSON code block", "```json\n" + rewrite + "\n```", ""},
+		{"nonempty draft", `{"type":"action","skill":"compose","instruction":"重做宣传稿"}`, "compose_requires_empty"},
+		{"unknown skill", `{"type":"action","skill":"publish","instruction":"发布"}`, "invalid_output"},
+		{"multiple results", rewrite + rewrite, "invalid_output"},
+		{"trailing commentary", "```json\n" + rewrite + "\n```说明", "invalid_output"},
+		{"invalid image metadata", `{"type":"action","skill":"write","instruction":"写宣传稿","images":[{"project_id":3,"node_id":7}]}`, "invalid_output"},
+		{"unapproved image", `{"type":"action","skill":"write","instruction":"写宣传稿","images":[{"project_id":"3","node_id":"99","version":1,"after_paragraph":1}]}`, "material_access"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor := 0
+			req := Request{
+				Operation: "chat", Instruction: "重新做一下这个宣传吧、读取项目资料", Platform: true,
+				Blocks: []Block{{0, "paragraph", "原宣传文案"}}, Cursor: &cursor, Skills: []string{"write", "rewrite"},
+				Assistant: &AssistantInput{Refs: []Reference{{3, 0}}}, Tools: new(assistantFixture),
+			}
+			outputs := []string{
+				`{"type":"tool","name":"list_files","project_id":"3"}`,
+				`{"type":"tool","name":"read_file","project_id":"3","node_id":"1"}`,
+				tc.output,
+			}
+			model := modelFunc(func(_ context.Context, _, input string, emit func(string) error) error {
+				if len(outputs) == 1 && !strings.Contains(input, "对话记账") {
+					t.Fatal("missing project text")
+				}
+				out := outputs[0]
+				outputs = outputs[1:]
+				return emit(out)
+			})
+			var action Event
+			reads := 0
+			err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+				switch e.Type {
+				case "material":
+					reads++
+				case "action":
+					action = e
+				}
+				return nil
+			})
+			if reads != 2 {
+				t.Fatal(reads, err)
+			}
+			if tc.wantError != "" {
+				var failure *StageError
+				if !errors.As(err, &failure) || failure.Code != tc.wantError || action.Type != "" {
+					t.Fatalf("got %v, %v", action, err)
+				}
+				return
+			}
+			if err != nil || action.Skill != "rewrite" || action.Instruction != "介绍对话记账" || len(action.Images) != 0 {
+				t.Fatalf("got %v, %v", action, err)
+			}
+		})
 	}
 }

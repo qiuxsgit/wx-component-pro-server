@@ -215,6 +215,8 @@ func (e *StageError) Error() string {
 		return "资料不可用或超出当前授权，请重新选择。"
 	case "timeout":
 		return "AI 请求超时，请重试。"
+	case "compose_requires_empty":
+		return "当前已有正文。请选中要修改的文字后使用「改稿」，或在空白稿中使用「AI 成稿」。"
 	case "invalid_output":
 		return "AI 返回的内容格式无效，请重试。"
 	case "credits_pending":
