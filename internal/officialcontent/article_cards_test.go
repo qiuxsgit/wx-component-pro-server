@@ -14,6 +14,26 @@ const profileCard = `<mp-common-profile data-pluginname="mpprofile" data-id="MzE
 const miniCard = `<mp-miniprogram` + mpTarget + ` data-miniprogram-title="试试" data-miniprogram-imageurl="https://mmbiz.qpic.cn/abc"></mp-miniprogram>`
 const textCard = `<a` + mpTarget + ` href="">记账</a>`
 const imageCard = `<a` + mpTarget + ` href=""><img src="https://mmbiz.qpic.cn/a"></a>`
+const compactLink = `<a` + mpTarget + ` href=""><img src="https://wx.qlogo.cn/mmopen/avatar"><strong>下单前</strong><span>聊天记账</span></a>`
+const compactReadback = `<a` + mpTarget + ` class="weapp" data-miniprogram-nickname="下单前" data-miniprogram-title="下单前" style="display:block;"><img data-src="https://wx.qlogo.cn/mmopen/avatar?wx_lazy=1" data-type="png"><b><span>下单前</span></b><span style="color:#777;">聊天记账</span></a>`
+
+func TestCompactWechatReadback(t *testing.T) {
+	sent := platformWechatArticle(PlatformArticle{Content: compactLink})
+	if err := prepareWechatCards(sent); err != nil {
+		t.Fatal(err)
+	}
+	before := articleText(sent, "content")
+	if kind := changedCard(before, compactReadback); kind != "" {
+		t.Errorf("formatting alone triggered %s", kind)
+	}
+	for _, body := range []string{"", strings.Replace(compactReadback, "wx0189", "wx0190", 1),
+		strings.Replace(compactReadback, "a=2", "a=3", 1), strings.Replace(compactReadback, ">下单前", ">其它", 1),
+		strings.Replace(compactReadback, "聊天记账", "其它", 1), strings.Replace(compactReadback, "/avatar", "/other", 1)} {
+		if changedCard(before, body) != "小程序小卡片" {
+			t.Errorf("missed changed card: %s", body)
+		}
+	}
+}
 
 func TestCardRoundTrip(t *testing.T) {
 	for _, body := range []string{profileCard, miniCard, textCard, imageCard} {

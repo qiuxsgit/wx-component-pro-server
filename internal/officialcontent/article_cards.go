@@ -179,7 +179,7 @@ func cardContents(body string) []string {
 		if isCard(n) {
 			var out strings.Builder
 			_ = html.Render(&out, n)
-			result = append(result, canonicalWechatBody(out.String()))
+			result = append(result, readbackBody(out.String()))
 		}
 	}
 	return result

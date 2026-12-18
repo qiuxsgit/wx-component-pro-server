@@ -142,13 +142,12 @@ func (s *Service) rejectUnlinkedPush(ctx context.Context, scope Scope, draft Dra
 func matchingPushAttempts(rows *sql.Rows, draft Draft) ([]pushAttempt, error) {
 	defer rows.Close() //nolint:errcheck // Rows.Err reports iteration errors.
 	var attempts []pushAttempt
-	fingerprints := wechatDraftFingerprints(draft.Articles)
 	for rows.Next() {
 		attempt, err := scanPush(rows)
 		if err != nil {
 			return nil, err
 		}
-		if slices.Equal(fingerprints, wechatDraftFingerprints(attempt.Articles)) {
+		if slices.EqualFunc(attempt.Articles, draft.Articles, matchesReadback) {
 			attempts = append(attempts, attempt)
 		}
 	}
@@ -237,7 +236,7 @@ func publishedArticlesMatch(published, sent []wxopen.OfficialArticle) bool {
 			expected = maps.Clone(expected)
 			delete(expected, "digest")
 		}
-		if wechatArticleFingerprint(article) != wechatArticleFingerprint(expected) {
+		if !matchesReadback(expected, article) {
 			return false
 		}
 	}

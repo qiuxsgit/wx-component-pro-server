@@ -46,6 +46,61 @@ func TestWechatHarmlessRewriteDoesNotConflict(t *testing.T) {
 	}
 }
 
+func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
+	s, scope := platformDraftFixture(t)
+	article := testPushArticles()[0]
+	article.Content = `<p style="color: #777">正文</p>` + compactLink
+	remote := article
+	remote.Content = `<section style="margin:0"><p style="color:#777;">正文</p></section>` + compactReadback
+	group := wxopen.OfficialArticleGroup{Articles: []wxopen.OfficialArticle{platformWechatArticle(remote)}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cgi-bin/draft/add":
+			_, _ = w.Write([]byte(`{"media_id":"compact-test"}`))
+		case "/cgi-bin/draft/get":
+			_ = json.NewEncoder(w).Encode(group)
+		default:
+			t.Errorf("unexpected call: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	s.Wx, s.Cache = wxopen.NewClient(wxopen.WithBaseURL(server.URL)), cache.NewLocal()
+	s.Profiles, s.Tokens = publishTestAccount{}, publishTestAccount{}
+	scope.Recheck = func(context.Context) error { return nil }
+	ctx := t.Context()
+	draft, err := s.CreatePlatformDraft(ctx, scope, []PlatformArticle{article})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err = s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision, false)
+	if err != nil || draft.WechatState != "pushed" || draft.wechatRevision != revision(wechatDraftFingerprints(group.Articles)) {
+		t.Fatalf("readback: %s %s %v", draft.WechatState, draft.PushError, err)
+	}
+	// A later change on WeChat must still stop publication, even if it only affects layout.
+	remote.Content = "<section style='color:red'>" + remote.Content + "</section>"
+	group.Articles[0] = platformWechatArticle(remote)
+	if _, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision); !errors.Is(err, ErrRevision) {
+		t.Fatalf("published an externally modified draft: %v", err)
+	}
+}
+
+func TestReadbackKeepsArticleContent(t *testing.T) {
+	original := testPushArticles()[0]
+	original.Content = `<p>正文<a href="https://example.com/a">阅读</a></p>` + miniCard + imageCard
+	sent := platformWechatArticle(original)
+	for _, body := range []string{
+		`<p>改写<a href="https://example.com/a">阅读</a></p>` + miniCard + imageCard,
+		`<p>正文<a href="https://example.com/b">阅读</a></p>` + miniCard + imageCard,
+		original.Content + `<iframe src="https://v.qq.com/video"></iframe>`,
+	} {
+		changed := original
+		changed.Content = body
+		if matchesReadback(sent, platformWechatArticle(changed)) {
+			t.Errorf("missed article change: %s", body)
+		}
+	}
+}
+
 func TestPushRecoversPartialWechatUpdate(t *testing.T) {
 	s, scope := platformDraftFixture(t)
 	var remote []wxopen.OfficialArticle
@@ -76,6 +131,7 @@ func TestPushRecoversPartialWechatUpdate(t *testing.T) {
 				return
 			}
 			remote[body.Index] = body.Articles
+			remote[body.Index]["content"], _ = json.Marshal(`<section style="padding:0">` + articleText(body.Articles, "content") + "</section>")
 			_, _ = w.Write([]byte(`{"errcode":0}`))
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -117,7 +173,10 @@ func TestUnknownPushNeedsReconcile(t *testing.T) {
 	article := platformWechatArticle(testPushArticles()[0])
 	sent := []wxopen.OfficialArticle{article}
 	start := time.Now().Truncate(time.Second)
-	item := wxopen.OfficialItem{MediaID: "id", Update: start.Unix(), Content: wxopen.OfficialArticleGroup{Articles: sent}}
+	item := wxopen.OfficialItem{MediaID: "id", Update: start.Unix()}
+	rewritten := testPushArticles()[0]
+	rewritten.Content = "<p style='margin:0'><b>第一篇</b></p>"
+	item.Content.Articles = []wxopen.OfficialArticle{platformWechatArticle(rewritten)}
 	if !pushCandidateMatches(pushAttempt{Articles: sent, StartedAt: start}, item) {
 		t.Fatal("matching timestamp and content was not recognized")
 	}

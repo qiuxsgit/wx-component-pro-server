@@ -45,9 +45,40 @@ func platformWechatArticle(article PlatformArticle) wxopen.OfficialArticle {
 }
 
 func canonicalWechatBody(body string) string {
+	return normalizeWechatBody(body, false)
+}
+
+// Ignore presentation only across the write boundary. Keep stored WeChat
+// fingerprints strict so later edits on WeChat are still detected.
+func readbackBody(body string) string {
+	return normalizeWechatBody(body, true)
+}
+
+func readbackAttributes(node *html.Node) []html.Attribute {
+	return slices.DeleteFunc(node.Attr, func(a html.Attribute) bool {
+		switch node.Data {
+		case "img":
+			return a.Key != "src"
+		case "a":
+			if a.Key == "href" {
+				return a.Val == ""
+			}
+			return a.Key != miniApp && a.Key != miniPath
+		case miniTag:
+			return a.Key != miniApp && a.Key != miniPath && a.Key != miniCover && a.Key != "data-miniprogram-title"
+		}
+		return a.Key == "style" || a.Key == "class" || a.Key == "id"
+	})
+}
+
+func normalizeWechatBody(body string, readback bool) string {
 	root := parsePlatformHTML(body)
+	validImage := wechatContentImage
+	if readback {
+		validImage = validAvatar
+	}
 	_ = walkPlatformImages(root, func(node *html.Node) error {
-		if lazy := platformAttribute(node, "data-src"); wechatContentImage(lazy) {
+		if lazy := platformAttribute(node, "data-src"); lazy != "" && validImage(lazy) {
 			node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool { return attr.Key == "src" || attr.Key == "data-src" })
 			node.Attr = append(node.Attr, html.Attribute{Key: "src", Val: lazy})
 		}
@@ -65,13 +96,16 @@ func canonicalWechatBody(body string) string {
 				continue
 			}
 			normalize(child)
+			if readback {
+				child.Attr = readbackAttributes(child)
+			}
 			switch child.Data {
 			case "b":
 				child.Data, child.DataAtom = "strong", 0
 			case "i":
 				child.Data, child.DataAtom = "em", 0
-			case "section":
-				if child.Type == html.ElementNode && len(child.Attr) == 0 {
+			case "section", "span":
+				if len(child.Attr) == 0 && (child.Data == "section" || readback) {
 					for child.FirstChild != nil {
 						node := child.FirstChild
 						child.RemoveChild(node)
@@ -80,9 +114,9 @@ func canonicalWechatBody(body string) string {
 					parent.RemoveChild(child)
 				}
 			case "img", miniTag:
-				for i := range child.Attr {
-					if (child.Attr[i].Key == "src" || child.Attr[i].Key == miniCover) && wechatContentImage(child.Attr[i].Val) {
-						address, _ := url.Parse(child.Attr[i].Val)
+				for i, attr := range child.Attr {
+					if (attr.Key == "src" || attr.Key == miniCover) && attr.Val != "" && validImage(attr.Val) {
+						address, _ := url.Parse(attr.Val)
 						query := address.Query()
 						for _, key := range []string{"wxfrom", "from", "wx_lazy", "tp"} {
 							query.Del(key)
@@ -100,7 +134,7 @@ func canonicalWechatBody(body string) string {
 	return strings.TrimSpace(renderPlatformHTML(root))
 }
 
-func wechatArticleFingerprint(article wxopen.OfficialArticle) string {
+func wechatArticleFields(article wxopen.OfficialArticle) []string {
 	values := make([]string, 0, 9)
 	for _, field := range []string{"title", "author", "digest", "content_source_url", "thumb_media_id"} {
 		values = append(values, strings.TrimSpace(articleText(article, field)))
@@ -110,8 +144,16 @@ func wechatArticleFingerprint(article wxopen.OfficialArticle) string {
 		_ = json.Unmarshal(article[field], &val)
 		values = append(values, strconv.Itoa(val))
 	}
-	values = append(values, canonicalWechatBody(articleText(article, "content")))
-	return revision(values)
+	return values
+}
+
+func matchesReadback(sent, got wxopen.OfficialArticle) bool {
+	return slices.Equal(wechatArticleFields(sent), wechatArticleFields(got)) &&
+		readbackBody(articleText(sent, "content")) == readbackBody(articleText(got, "content"))
+}
+
+func wechatArticleFingerprint(article wxopen.OfficialArticle) string {
+	return revision(append(wechatArticleFields(article), canonicalWechatBody(articleText(article, "content"))))
 }
 
 func wechatDraftFingerprints(articles []wxopen.OfficialArticle) []string {
@@ -125,7 +167,7 @@ func wechatDraftFingerprints(articles []wxopen.OfficialArticle) []string {
 func pushCandidateMatches(attempt pushAttempt, item wxopen.OfficialItem) bool {
 	stamp := time.Unix(item.Update, 0)
 	return !stamp.Before(attempt.StartedAt.Add(-2*time.Second)) && !stamp.After(attempt.StartedAt.Add(2*time.Minute)) &&
-		slices.Equal(wechatDraftFingerprints(attempt.Articles), wechatDraftFingerprints(item.Content.Articles))
+		slices.EqualFunc(attempt.Articles, item.Content.Articles, matchesReadback)
 }
 
 func localDraftLockKey(id int64) string { return "platform:" + strconv.FormatInt(id, 10) }
@@ -160,6 +202,7 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 
 	mediaID := draft.WechatMediaID
 	var current []string
+	var previous pushAttempt
 	if forceNew {
 		mediaID = ""
 	}
@@ -169,11 +212,11 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 			return s.Jobs.setPushState(ctx, scope, id, "conflict", "暂时无法核对微信草稿，请核对后选择推送为新稿", "")
 		}
 		current = wechatDraftFingerprints(remote.Articles)
-		previous, err := s.Jobs.lastPushForMedia(ctx, scope, id, mediaID)
+		previous, err = s.Jobs.lastPushForMedia(ctx, scope, id, mediaID)
 		if err != nil {
 			return draft, err
 		}
-		if !canUpdatePlatformWechat(current, previous) {
+		if !canUpdatePlatformWechat(current, remote.Articles, previous) {
 			return s.Jobs.setPushState(ctx, scope, id, "conflict", "微信草稿内容已变化，请核对后选择推送为新稿", "")
 		}
 		if len(current) != len(draft.Articles) {
@@ -200,19 +243,18 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 	if err := s.Jobs.startPush(ctx, scope, id, &attempt); err != nil {
 		return draft, err
 	}
-	return s.sendPlatformPush(ctx, scope, draft, attempt)
+	return s.sendPlatformPush(ctx, scope, draft, attempt, previous)
 }
 
-func canUpdatePlatformWechat(current []string, prior pushAttempt) bool {
+func canUpdatePlatformWechat(current []string, remote []wxopen.OfficialArticle, prior pushAttempt) bool {
 	if slices.Equal(current, prior.Baseline) {
 		return true
 	}
 	if prior.State == "pushed" || len(current) != len(prior.Baseline) || len(current) != len(prior.Articles) {
 		return false
 	}
-	sent := wechatDraftFingerprints(prior.Articles)
 	for i, fingerprint := range current {
-		if fingerprint != prior.Baseline[i] && fingerprint != sent[i] {
+		if fingerprint != prior.Baseline[i] && !matchesReadback(prior.Articles[i], remote[i]) {
 			return false
 		}
 	}
@@ -383,7 +425,7 @@ func inlineWechatImage(data []byte, name string) ([]byte, string, error) {
 	return nil, "", InputError("正文图片转换后超过微信大小限制，请换一张图片")
 }
 
-func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft PlatformDraft, attempt pushAttempt) (PlatformDraft, error) {
+func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft PlatformDraft, attempt, previous pushAttempt) (PlatformDraft, error) {
 	if scope.Recheck != nil {
 		if err := scope.Recheck(ctx); err != nil {
 			return s.finishPush(ctx, scope, draft.ID, attempt, "failed", err.Error(), "")
@@ -410,7 +452,10 @@ func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft Platf
 	} else {
 		target := wechatDraftFingerprints(attempt.Articles)
 		for i, article := range attempt.Articles {
-			if attempt.Baseline[i] == target[i] {
+			// A confirmed write may have been reformatted by WeChat. Compare
+			// local versions to avoid sending an unchanged article again.
+			confirmed := previous.State == "pushed" || attempt.Baseline[i] != previous.Baseline[i]
+			if attempt.Baseline[i] == target[i] || confirmed && wechatArticleFingerprint(previous.Articles[i]) == target[i] {
 				continue
 			}
 			_, err := officialCall(ctx, s, scope.AppID, false, func(token string) (struct{}, error) {
@@ -425,14 +470,13 @@ func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft Platf
 	if err != nil || len(remote.Articles) != len(attempt.Articles) {
 		return s.finishPush(ctx, scope, draft.ID, attempt, "unknown", "微信草稿回读待核对", "")
 	}
-	readback := wechatDraftFingerprints(remote.Articles)
-	if !slices.Equal(readback, wechatDraftFingerprints(attempt.Articles)) {
+	if !slices.EqualFunc(attempt.Articles, remote.Articles, matchesReadback) {
 		if warning := cardWarning(attempt.Articles, remote.Articles, 0); warning != "" {
 			return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", warning, "")
 		}
 		return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", "微信回读的草稿与本次推送内容不一致", "")
 	}
-	attempt.Baseline = readback
+	attempt.Baseline = wechatDraftFingerprints(remote.Articles)
 	return s.finishPush(ctx, scope, draft.ID, attempt, "pushed", "", "")
 }
 
@@ -489,7 +533,7 @@ func (s *Service) findPlatformPushMatches(ctx context.Context, scope Scope, atte
 		if err != nil {
 			return nil, err
 		}
-		if slices.Equal(wechatDraftFingerprints(draft.Articles), wechatDraftFingerprints(attempt.Articles)) {
+		if slices.EqualFunc(attempt.Articles, draft.Articles, matchesReadback) {
 			return []wxopen.OfficialItem{{MediaID: draft.MediaID, Content: wxopen.OfficialArticleGroup{Articles: draft.Articles}}}, nil
 		}
 		return nil, nil
