@@ -3,6 +3,7 @@ package userapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -203,5 +204,28 @@ func TestOperationsTokenWithoutWebPermission(t *testing.T) {
 		if w.Code != 404 {
 			t.Errorf("old provider endpoint still registered: %s", suffix)
 		}
+	}
+}
+
+type ipBlockedPlatform struct{ *oaTestStores }
+
+func (ipBlockedPlatform) OAAuthorizerToken(context.Context, string) (string, error) {
+	return "", fmt.Errorf("component token: %w", &wxopen.APIError{ErrCode: 61004, ErrMsg: "requestIP: 192.0.2.1 rid: sensitive"})
+}
+
+func TestOATokenIPDenied(t *testing.T) {
+	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1}, binding: "current"}
+	r := gin.New()
+	New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: ipBlockedPlatform{stores}}}).Register(r.Group("/api/v1"))
+	body := `{"tenant_id":"1","appid":"wx_a","binding":"current","capability":"operations"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/oa/authorizer-token", strings.NewReader(body))
+	if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var got response
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Code != 502 || got.SubCode != 50202 || strings.Contains(w.Body.String(), "192.0.2.1") || strings.Contains(w.Body.String(), "sensitive") {
+		t.Fatal("missing sanitized IP restriction code")
 	}
 }

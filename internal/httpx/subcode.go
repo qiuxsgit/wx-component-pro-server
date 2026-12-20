@@ -54,6 +54,7 @@ const (
 	SubSMSDailyQuotaExhausted = 42903 // 今日短信额度已用完
 	SubPasswordLocked         = 42904 // 密码错误次数过多，已锁定
 
+	SubOAIPDenied        = 50202 // 微信拒绝服务商出口 IP
 	SubOAInvalidIdentity = 50201 // 微信网页授权身份不完整或不一致
 )
 
@@ -70,5 +71,5 @@ var allSubCodes = []int{
 	SubNoApprovedVersion, SubReplayUnavailable, SubPhoneAlreadyRegistered, SubTenantIdentifierTaken,
 	SubAIAgentChanged, SubAIConfigInUse, SubAIConfigUpgraded, SubMCPTokenChanged,
 	SubTooManyRequests, SubSMSTooFrequent, SubSMSDailyQuotaExhausted, SubPasswordLocked,
-	SubOAInvalidIdentity,
+	SubOAInvalidIdentity, SubOAIPDenied,
 }

@@ -229,7 +229,7 @@ func (a *API) oaToken(c *gin.Context) {
 			return
 		}
 		if err := a.deps.OA.Invalidate(ctx, in.AppID); err != nil {
-			fail(c, err)
+			oaTokenError(c, err)
 			return
 		}
 		httpx.OK(c, gin.H{})
@@ -237,7 +237,7 @@ func (a *API) oaToken(c *gin.Context) {
 	}
 	token, err := a.deps.OA.Platform.OAAuthorizerToken(ctx, in.AppID)
 	if err != nil {
-		httpx.Fail(c, 502, "获取微信令牌失败", errors.New("OA authorizer token unavailable"))
+		oaTokenError(c, err)
 		return
 	}
 	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
@@ -245,6 +245,15 @@ func (a *API) oaToken(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, gin.H{"access_token": token})
+}
+
+func oaTokenError(c *gin.Context, err error) {
+	var upstream *wxopen.APIError
+	if errors.As(err, &upstream) && upstream.ErrCode == 61004 {
+		httpx.ErrorS(c, httpx.SubOAIPDenied, "微信拒绝了当前服务商出口 IP")
+		return
+	}
+	httpx.Fail(c, 502, "获取微信令牌失败", errors.New("OA authorizer token unavailable"))
 }
 
 func (a *API) oaOAuthExchange(c *gin.Context) {
