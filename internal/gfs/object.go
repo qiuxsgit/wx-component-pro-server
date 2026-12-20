@@ -104,3 +104,6 @@ func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte
 	}
 	return data, nil
 }
+
+// ObjectURL returns a short-lived signed lookup for the trusted storage client.
+func (c *Client) ObjectURL(id int64) string { return c.readURL("/read/url/", id, uploadExpire) }

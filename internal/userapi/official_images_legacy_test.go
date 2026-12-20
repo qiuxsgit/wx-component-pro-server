@@ -15,8 +15,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) registerOfficialImages(register contentRegister) {
-	jobs := a.deps.OfficialImages
+func (a *legacyAPI) registerOfficialImages(register contentRegister) {
+	jobs := a.OfficialImages
 	register("POST", "/image-jobs/quote", tenantperm.OfficialContentManage, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input oa.ImageJobInput
 		if err := bindContent(c, &input); err != nil {

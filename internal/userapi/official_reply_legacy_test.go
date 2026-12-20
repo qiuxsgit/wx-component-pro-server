@@ -11,8 +11,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) registerOfficialReply(g *gin.RouterGroup) {
-	repo := a.deps.OfficialReply
+func (a *legacyAPI) registerOfficialReply(g *gin.RouterGroup) {
+	repo := a.OfficialReply
 	if repo == nil {
 		return
 	}

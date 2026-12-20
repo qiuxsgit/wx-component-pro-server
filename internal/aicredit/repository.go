@@ -440,9 +440,7 @@ func (r *Repository) checkRequest(ctx context.Context, workspaceID, actorID int6
 func (r *Repository) Expire(ctx context.Context, workspaceID int64) error {
 	rows, err := r.db.QueryContext(ctx, `SELECT e.id FROM oa_credit_entry e
 		WHERE e.tenant_id=? AND e.state=? AND e.deadline_at<=?
-		AND NOT EXISTS (SELECT 1 FROM official_image_job j
-			JOIN official_image_job_attempt a ON a.active_job_id=j.id
-			WHERE j.tenant_id=e.tenant_id AND j.appid=e.appid AND j.credit_id=e.id)
+		AND COALESCE(JSON_EXTRACT(e.stages,'$[0].async_image'),0)=0
 		ORDER BY e.deadline_at LIMIT 20`, workspaceID, Running, time.Now().Unix())
 	if err != nil {
 		return err

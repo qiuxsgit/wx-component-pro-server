@@ -19,7 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 )
 
 // 分批删除的参数。
@@ -52,7 +52,7 @@ type Deps struct {
 	// TokenAudit 是令牌审计流水的清理入口。
 	TokenAudit     AuditPruner
 	Logger         *slog.Logger
-	ImageReconcile func(context.Context, int) (officialcontent.ImageReconcileStats, error)
+	ImageReconcile func(context.Context, int) (oaclient.ImageReconcileStats, error)
 }
 
 // API 持有 /ops 组的处理器。

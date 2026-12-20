@@ -87,6 +87,7 @@ type Entry struct {
 }
 
 type Stage struct {
+	AsyncImage      int                  `json:"async_image,omitempty"`
 	Operation       string               `json:"operation"`
 	StartedAt       time.Time            `json:"started_at"`
 	FinishedAt      *time.Time           `json:"finished_at,omitempty"`

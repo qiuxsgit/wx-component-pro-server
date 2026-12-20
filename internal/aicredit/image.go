@@ -179,6 +179,10 @@ func (s *Service) beginImageWith(ctx context.Context, in ImageBegin, write func(
 		ModelID: in.ModelID, ModelName: in.ModelName, Markup: markup,
 		Quote: oaedit.PriceQuote{VersionID: version.ID, EffectiveAt: version.EffectiveAt, Meter: version.Meter},
 	}
+	// The local async writer persists its attempt in this same transaction.
+	if write != nil {
+		in.Stage.AsyncImage = 1
+	}
 	return s.repo.beginWith(ctx, in.BeginInput, write)
 }
 
@@ -280,4 +284,19 @@ func (run *ImageUsageRun) Finish(ctx context.Context, result oaedit.GeneratedIma
 		receipt.quote, _ = imageUsageQuote(run.version, run.model.Spec, run.pricedAt, finished, result.ServiceTier, receipt.image)
 	}
 	return run.repo.finishUsageRecord(ctx, run.id, receipt)
+}
+
+// ClaimAsyncImage is called after the remote job has been persisted and before
+// submission. Until then an abandoned reservation can expire normally.
+func (s *Service) ClaimAsyncImage(ctx context.Context, workspaceID, entryID int64) error {
+	return s.repo.changeEntry(ctx, workspaceID, entryID, func(entry *Entry, _ *Balance) error {
+		if entry.State != Running || entry.DeadlineAt <= time.Now().Unix() || len(entry.Stages) != 1 || entry.Stages[0].ImageSpec == nil {
+			return ErrState
+		}
+		if entry.Stages[0].AsyncImage != 0 {
+			return ErrAlreadyStarted
+		}
+		entry.Stages[0].AsyncImage = 1
+		return nil
+	})
 }

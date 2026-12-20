@@ -16,6 +16,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	oa "gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -37,8 +39,8 @@ type contentPageItem struct {
 	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
 }
 
-func (a *API) registerOfficialContent(g *gin.RouterGroup) {
-	svc := a.deps.OfficialContent
+func (a *legacyAPI) registerOfficialContent(g *gin.RouterGroup) {
+	svc := a.OfficialContent
 	if svc == nil {
 		return
 	}
@@ -77,7 +79,6 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 			AI oa.Capability `json:"ai"`
 		}{caps, a.aiCapability(c.Request.Context())}, err
 	})
-	a.registerOfficialAI(g)
 	a.registerPlatformDrafts(register)
 	a.registerOfficialImages(register)
 	type listContent func(context.Context, string, int, int) (wxopen.OfficialPage, error)
@@ -327,4 +328,31 @@ func contentError(c *gin.Context, err error) {
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "暂时无法读取或保存公众号内容，请稍后重试", err)
 	}
+}
+
+// Keep pre-migration contract fixtures out of the service binary.
+type legacyAPI struct {
+	*API
+	OfficialContent *oa.Service
+	OfficialReply   *officialreply.Repository
+	OfficialMenu    *officialmenu.Service
+	OfficialImages  oa.ImageJobs
+}
+
+func (a *legacyAPI) register(g *gin.RouterGroup) {
+	a.Register(g)
+	protected := g.Group("", a.requireUser, a.renewCookie)
+	a.registerOfficialContent(protected)
+	a.registerOfficialMenu(protected)
+	a.registerOfficialReply(protected)
+}
+func (a *API) aiCapability(ctx context.Context) oa.Capability {
+	if a.deps.OfficialAIAvailable == nil {
+		return oa.Capability{Reason: "not_configured"}
+	}
+	available, err := a.deps.OfficialAIAvailable(ctx)
+	if err != nil || !available {
+		return oa.Capability{Reason: "not_configured"}
+	}
+	return oa.Capability{Available: true}
 }

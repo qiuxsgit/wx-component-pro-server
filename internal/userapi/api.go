@@ -20,9 +20,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sms"
@@ -65,9 +62,6 @@ type Deps struct {
 		Token(context.Context, string) (string, error)
 	}
 	TokenAudit       tokenaudit.Recorder
-	OfficialContent  *officialcontent.Service
-	OfficialReply    *officialreply.Repository
-	OfficialMenu     *officialmenu.Service
 	Registration     RegistrationService
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
@@ -90,7 +84,9 @@ type Deps struct {
 
 	OfficialAI          func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)
 	OfficialAIAvailable func(context.Context) (bool, error)
-	OfficialImages      officialcontent.ImageJobs
+	ImageModels         *oaedit.ModelRepository
+	ToAPIsCallback      func(context.Context, bool) (string, error)
+	ImageOpsEnabled     bool
 	OfficialAICredits   *aicredit.Service
 	WorkspaceCredits    WorkspaceCreditReader
 }
@@ -139,9 +135,6 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)
 	a.registerAuthorizers(protected)
-	a.registerOfficialContent(protected)
-	a.registerOfficialMenu(protected)
-	a.registerOfficialReply(protected)
 }
 
 var (

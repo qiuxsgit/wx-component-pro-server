@@ -14,8 +14,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) registerPlatformDrafts(register contentRegister) {
-	service := a.deps.OfficialContent
+func (a *legacyAPI) registerPlatformDrafts(register contentRegister) {
+	service := a.OfficialContent
 	const root = "/platform-drafts"
 	write := func(method, path, audit string, run contentAction) {
 		register(method, path, tenantperm.OfficialContentManage, audit, run)

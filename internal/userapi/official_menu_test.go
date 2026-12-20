@@ -40,8 +40,9 @@ func TestOfficialMenuScope(t *testing.T) {
 	p := &officialProfileProbe{}
 	p.profile.AppID = "wxtest"
 	svc := officialcontent.New(officialcontent.Deps{Profiles: p, Cache: f.cache})
-	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: m, Ownership: m, OfficialContent: svc, OfficialMenu: officialmenu.New(nil, nil, svc), Oplog: f.logs})
-	a.Register(f.router.Group("/api/v1"))
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: m, Ownership: m, Oplog: f.logs})
+	legacy := legacyAPI{API: a, OfficialContent: svc, OfficialMenu: officialmenu.New(nil, nil, svc)}
+	legacy.register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
 	const base = "/tenants/1/authorizers/wxtest/menu/"
 	check := func(path string, want int) {

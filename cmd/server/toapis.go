@@ -4,12 +4,15 @@ import (
 	"context"
 	"net/http"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/toapiswebhook"
 )
 
-func newToAPIsWebhook(models *oaedit.ModelRepository, jobs officialcontent.ImageJobs) http.Handler {
+func newToAPIsWebhook(models *oaedit.ModelRepository, jobs *oaclient.Client) http.Handler {
+	if jobs == nil {
+		return nil
+	}
 	return toapiswebhook.New(toapiswebhook.Deps{
 		Keys: func(ctx context.Context, taskID string) ([]toapiswebhook.SigningKey, error) {
 			provider, disabled, err := jobs.ToAPIsWebhookProvider(ctx, taskID)

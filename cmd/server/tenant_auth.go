@@ -18,8 +18,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -30,11 +28,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
-func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, imageJobs officialcontent.ImageJobs, audit tokenaudit.Recorder, box *secretbox.Box) (*userapi.API, error) {
-	cfg, err := config.LoadTenantAuth()
-	if err != nil {
-		return nil, err
-	}
+func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, models *oaedit.ModelRepository, imageOps bool, audit tokenaudit.Recorder, box *secretbox.Box) (*userapi.API, error) {
 	if cfg.OAKey != "" {
 		if _, redisBacked := mc.(*cache.Redis); !redisBacked {
 			return nil, errors.New("OA 服务间认证需要 Redis 原子防重放")
@@ -42,16 +36,13 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		OA:               userapi.OAIntegration{Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Exchange: registry.OAExchangeWebCode},
-		Projects:         &project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS},
+		OA:               userapi.OAIntegration{Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, GFS: settings.GFSConfig, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
+		Projects:         &project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig},
 		KeyBox:           box,
 		AccessKeys:       tenants,
 		KeyTokens:        registry.AuthorizerTokenProvider(),
 		TokenAudit:       audit,
 		TemplatePolicies: templatePolicies,
-		OfficialContent:  registry.OfficialContent(),
-		OfficialReply:    registry.OfficialReply(),
-		OfficialMenu:     officialmenu.New(db, ids, registry.OfficialContent()),
 		Ownership:        profiles,
 		Claims:           profiles,
 		AuthFlow:         registry,
@@ -77,8 +68,8 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 
 		OfficialAI:          agents.Resolve,
 		OfficialAIAvailable: agents.Available,
-		OfficialImages:      imageJobs,
-		OfficialAICredits:   creditService,
-		WorkspaceCredits:    credits,
+		ImageModels:         models, ImageOpsEnabled: imageOps, ToAPIsCallback: settings.ToAPIsCallback,
+		OfficialAICredits: creditService,
+		WorkspaceCredits:  credits,
 	}), nil
 }

@@ -28,11 +28,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
@@ -87,7 +85,7 @@ type Deps struct {
 	// TokenAudit 收「本服务向微信取号」的留痕。为 nil 时装 tokenaudit.Nop，
 	// 装配代码因此不必各处判空（admin-cli 与单测正是走这条路）。
 	TokenAudit tokenaudit.Recorder
-	GFS        func(context.Context) (*gfs.Client, error)
+	OA         *oaclient.Client
 }
 
 // Registry 持有当前组件与不依赖凭据的仓储。
@@ -97,12 +95,11 @@ type Registry struct {
 	loader credLoader
 	wx     *wxopen.Client
 
-	componentRepo   *component.Repository
-	callbackRepo    *callback.Repository
-	authorizerRepo  *authorizer.Repository
-	mpVersionRepo   *mpversion.Repository
-	officialReply   *officialreply.Repository
-	officialContent *officialcontent.Service
+	componentRepo  *component.Repository
+	callbackRepo   *callback.Repository
+	authorizerRepo *authorizer.Repository
+	mpVersionRepo  *mpversion.Repository
+	oa             *oaclient.Client
 
 	// 事件下推的两半都**不依赖服务商凭据**，所以在 New 里就建好，不进 build：
 	// 配置读写与转发都只需要 DB + 主密钥。build 只负责把转发器挂上管线的兜底槽位。
@@ -134,6 +131,7 @@ func New(d Deps) *Registry {
 		audit = tokenaudit.Nop{}
 	}
 	r := &Registry{
+		oa:             d.OA,
 		mc:             d.MC,
 		logger:         d.Logger,
 		loader:         sysConfigLoader{svc: d.SysConfig},
@@ -144,7 +142,6 @@ func New(d Deps) *Registry {
 		mpVersionRepo:  mpversion.NewRepository(d.DB, d.IDs),
 		tokenAuditRepo: tokenaudit.NewRepository(d.DB, d.IDs),
 		tokenAudit:     audit,
-		officialReply:  officialreply.NewRepository(d.DB, d.IDs),
 		dispatchSvc:    dispatchSvc,
 		forwarder: dispatch.NewForwarder(dispatch.ForwarderDeps{
 			Endpoints: dispatchSvc,
@@ -152,16 +149,8 @@ func New(d Deps) *Registry {
 			Logger:    d.Logger,
 		}),
 	}
-	r.officialContent = officialcontent.New(officialcontent.Deps{
-		Wx: r.wx, Tokens: authorizerTokenAdapter{reg: r}, Profiles: r.authorizerRepo, Cache: r.mc,
-		Jobs: officialcontent.NewRepository(d.DB, d.IDs), GFS: d.GFS,
-	})
 	return r
 }
-
-func (r *Registry) OfficialReply() *officialreply.Repository { return r.officialReply }
-
-func (r *Registry) OfficialContent() *officialcontent.Service { return r.officialContent }
 
 // DispatchService 返回事件下推配置服务。不依赖初始化状态 ——
 // 下推配置是本地配置，没有服务商凭据也读得写得（虽然那时不会有回调进来）。

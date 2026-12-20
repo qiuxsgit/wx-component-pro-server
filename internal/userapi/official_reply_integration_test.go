@@ -40,8 +40,9 @@ func TestOfficialReplyAPI(t *testing.T) {
 	f := newFixture(t)
 	f.router = gin.New()
 	m := replyAccess{&scopeData{role: tenantperm.RoleUser, owner: 940961}}
-	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: m, Ownership: m, OfficialReply: repo, Oplog: f.logs})
-	a.Register(f.router.Group("/api/v1"))
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: m, Ownership: m, Oplog: f.logs})
+	legacy := legacyAPI{API: a, OfficialReply: repo}
+	legacy.register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
 	const base = "/tenants/940961/authorizers/" + app + "/auto-reply"
 	check := func(method, suffix, body string, want int) string {

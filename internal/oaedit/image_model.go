@@ -133,3 +133,7 @@ func (r *ModelRepository) ImageModel(ctx context.Context) (SelectedImageModel, e
 	out.Key, err = r.box.Open(provider.key)
 	return out, err
 }
+
+func (r *ModelRepository) ImageFragments(ctx context.Context) (map[string]string, error) {
+	return ReadFragments(ctx, r.db, "image")
+}

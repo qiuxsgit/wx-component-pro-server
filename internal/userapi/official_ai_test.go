@@ -15,15 +15,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
-const aiTestPath = "/api/v1/tenants/1/authorizers/wxtest/content"
+const aiTestPath = "/api/v1/tenants/1/authorizers/wxtest"
 
 type aiTestModel func(context.Context, string, string, func(string) error) error
 
@@ -31,7 +29,7 @@ func (m aiTestModel) Stream(ctx context.Context, system, user string, emit func(
 	return m(ctx, system, user, func(text string) error { return emit(oaedit.ModelDelta{Content: text}) })
 }
 
-func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context) (oaedit.PromptSnapshot, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
+func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context) (oaedit.PromptSnapshot, error)) (*gin.Engine, *http.Cookie, *scopeData, *memoryLog) {
 	t.Helper()
 	return newAIResolverFixture(t, func(ctx context.Context, _ oaedit.AgentRole) (oaedit.AgentRuntime, error) {
 		prompts, err := source(ctx)
@@ -39,16 +37,18 @@ func newAIFixture(t *testing.T, model oaedit.Model, source func(context.Context)
 	})
 }
 
-func newAIResolverFixture(t *testing.T, resolve func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)) (*gin.Engine, *http.Cookie, *scopeData, *officialProfileProbe, *memoryLog) {
+func newAIResolverFixture(t *testing.T, resolve func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)) (*gin.Engine, *http.Cookie, *scopeData, *memoryLog) {
 	t.Helper()
 	f := newFixture(t)
 	f.router = gin.New()
 	scopes := &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true, granted: true}
-	profile := &officialProfileProbe{profile: authorizer.Profile{AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized, FuncIDs: []int{11}}}
-	New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: profile}), OfficialAI: resolve,
-		OfficialAIAvailable: func(context.Context) (bool, error) { return true, nil }, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
-	return f.router, f.loginSMS(t), scopes, profile, f.logs
+	api := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
+		Management: scopes, Ownership: scopes, OfficialAI: resolve,
+		OfficialAIAvailable: func(context.Context) (bool, error) { return true, nil }, Oplog: f.logs})
+	group := f.router.Group("/api/v1")
+	api.Register(group)
+	api.registerTextAI(group.Group("", api.requireUser))
+	return f.router, f.loginSMS(t), scopes, f.logs
 }
 
 func testAIPrompts(context.Context) (oaedit.PromptSnapshot, error) {
@@ -64,7 +64,7 @@ func TestOfficialAIPromptReload(t *testing.T) {
 		return emit("正文")
 	})
 	persona := "发布前"
-	router, cookie, _, _, logs := newAIFixture(t, model, func(context.Context) (oaedit.PromptSnapshot, error) {
+	router, cookie, _, logs := newAIFixture(t, model, func(context.Context) (oaedit.PromptSnapshot, error) {
 		snapshot, _ := testAIPrompts(t.Context())
 		snapshot.Persona = persona
 		return snapshot, nil
@@ -90,7 +90,7 @@ func TestOfficialAIRoles(t *testing.T) {
 	var selected oaedit.AgentRole
 	var disabled oaedit.AgentRole
 	var calls int
-	router, cookie, _, _, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
+	router, cookie, _, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
 		selected = role
 		if selected == disabled {
 			return oaedit.AgentRuntime{}, oaedit.ErrAgentInactive
@@ -136,7 +136,7 @@ func TestOfficialAIRoles(t *testing.T) {
 
 func TestComposeWithoutWechatDraftCapability(t *testing.T) {
 	var roles []oaedit.AgentRole
-	router, cookie, _, profile, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
+	router, cookie, _, _ := newAIResolverFixture(t, func(_ context.Context, role oaedit.AgentRole) (oaedit.AgentRuntime, error) {
 		roles = append(roles, role)
 		model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error {
 			if role == -2 {
@@ -150,8 +150,6 @@ func TestComposeWithoutWechatDraftCapability(t *testing.T) {
 		prompts, _ := testAIPrompts(t.Context())
 		return oaedit.AgentRuntime{Model: model, Prompts: prompts}, nil
 	})
-	profile.profile.AuthStatus = 0
-	profile.profile.FuncIDs = []int{7}
 	req := aiRequest(t.Context(), "", cookie)
 	req.Header.Set("Accept", "text/event-stream")
 	req.Body = io.NopCloser(strings.NewReader(`{"operation":"compose","instruction":"推广小程序"}`))
@@ -182,7 +180,7 @@ func TestOfficialAIDraftUnavailable(t *testing.T) {
 		calls++
 		return emit("正文")
 	})
-	router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+	router, cookie, _, _ := newAIFixture(t, model, testAIPrompts)
 	req := aiRequest(t.Context(), "", cookie)
 	req.Body = io.NopCloser(strings.NewReader(`{"operation":"draft","instruction":"写一段"}`))
 	w := httptest.NewRecorder()
@@ -198,7 +196,7 @@ func TestOfficialAIAccountScope(t *testing.T) {
 		calls.Add(1)
 		return emit("正文")
 	})
-	router, cookie, scopes, profile, _ := newAIFixture(t, model, testAIPrompts)
+	router, cookie, scopes, _ := newAIFixture(t, model, testAIPrompts)
 	assertDenied := func(removeHeader bool, code string) {
 		t.Helper()
 		req := aiRequest(t.Context(), "", cookie)
@@ -219,8 +217,6 @@ func TestOfficialAIAccountScope(t *testing.T) {
 	assertDenied(false, "403")
 	scopes.granted = true
 	assertDenied(true, "400")
-	profile.profile.FuncIDs = []int{7}
-	assertDenied(false, "403")
 }
 
 func TestOfficialAIStream(t *testing.T) {
@@ -236,7 +232,7 @@ func TestOfficialAIStream(t *testing.T) {
 			return emit("第二段")
 		}
 	})
-	router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+	router, cookie, _, _ := newAIFixture(t, model, testAIPrompts)
 	server := httptest.NewServer(router)
 	defer server.Close()
 	client := server.Client()
@@ -293,7 +289,7 @@ func TestOfficialAISendsTextBeforeParagraphEnds(t *testing.T) {
 					return emit("一句")
 				}
 			})
-			router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+			router, cookie, _, _ := newAIFixture(t, model, testAIPrompts)
 			server := httptest.NewServer(router)
 			defer server.Close()
 			client := server.Client()
@@ -354,7 +350,7 @@ data: [DONE]
 			}))
 			defer upstream.Close()
 			model := oaedit.NewClient(upstream.URL, "test-key", "test-model", upstream.Client())
-			router, cookie, _, _, _ := newAIFixture(t, model, testAIPrompts)
+			router, cookie, _, _ := newAIFixture(t, model, testAIPrompts)
 			for _, mode := range []string{"ndjson", "sse", "reasoning"} {
 				req := aiRequest(t.Context(), "", cookie)
 				req.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"operation":%q,"title":"标题","instruction":"检查正文","blocks":[{"id":0,"kind":"paragraph","text":"一段正文"}]}`, op.name)))

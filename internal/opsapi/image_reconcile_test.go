@@ -10,17 +10,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 )
 
 func TestImageReconcileAuthorizesBeforeProcessing(t *testing.T) {
 	called := 0
-	a := New(Deps{Token: "local-ops", Logger: slog.Default(), ImageReconcile: func(_ context.Context, limit int) (officialcontent.ImageReconcileStats, error) {
+	a := New(Deps{Token: "local-ops", Logger: slog.Default(), ImageReconcile: func(_ context.Context, limit int) (oaclient.ImageReconcileStats, error) {
 		called++
 		if limit != 10 {
 			t.Fatalf("limit=%d", limit)
 		}
-		return officialcontent.ImageReconcileStats{Processed: 1}, nil
+		return oaclient.ImageReconcileStats{Processed: 1}, nil
 	}})
 	r := gin.New()
 	a.Register(r.Group("/ops"))
@@ -39,7 +39,7 @@ func TestImageReconcileAuthorizesBeforeProcessing(t *testing.T) {
 		r.ServeHTTP(w, req)
 		var envelope struct {
 			Code int
-			Data officialcontent.ImageReconcileStats
+			Data oaclient.ImageReconcileStats
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || envelope.Code != tc.code || called != tc.calls {
 			t.Fatalf("response=%s called=%d err=%v", w.Body.String(), called, err)

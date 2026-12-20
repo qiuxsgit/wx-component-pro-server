@@ -162,3 +162,46 @@ func TestOAIdentityMismatchSubCode(t *testing.T) {
 		t.Fatalf("unexpected identity error: %d/%d, %v", res.Code, res.SubCode, err)
 	}
 }
+
+func TestOperationsTokenWithoutWebPermission(t *testing.T) {
+	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, FuncIDs: []int{11}}, binding: "current"}
+	router := gin.New()
+	invalidated := 0
+	api := New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores,
+		Invalidate: func(_ context.Context, app string) error {
+			if app != "wx_a" {
+				t.Error("wrong account")
+			}
+			invalidated++
+			return nil
+		}}})
+	api.Register(router.Group("/api/v1"))
+	for _, tc := range []struct {
+		binding string
+		refresh bool
+		want    int
+	}{{"old", true, 403}, {"", false, 403}, {"current", true, 200}, {"current", false, 200}} {
+		body, _ := json.Marshal(gin.H{"tenant_id": "1", "appid": "wx_a", "capability": "operations", "binding": tc.binding, "invalidate": tc.refresh})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/oa/authorizer-token", strings.NewReader(string(body)))
+		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, body); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var res response
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Code != tc.want {
+			t.Errorf("token status %d want %d", res.Code, tc.want)
+		}
+	}
+	if invalidated != 1 || stores.tokens != 1 {
+		t.Fatal("wrong token calls")
+	}
+	for _, suffix := range []string{"content/platform-drafts", "auto-reply", "menu/save", "content/ai", "ai"} {
+		req := httptest.NewRequest("POST", "/api/v1/tenants/1/authorizers/wx_a/"+suffix, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 404 {
+			t.Errorf("old provider endpoint still registered: %s", suffix)
+		}
+	}
+}

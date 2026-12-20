@@ -244,3 +244,9 @@ func (a mpUserAdapter) GetUserEncryptKey(
 
 // MPUserProvider 返回 /inner 用的代小程序用户信息提供者。
 func (r *Registry) MPUserProvider() innerapi.MPUserProvider { return mpUserAdapter{reg: r} }
+
+// InvalidateOAToken refreshes on the same replica that discards the rejected token.
+func (r *Registry) InvalidateOAToken(ctx context.Context, appID string) error {
+	_, err := r.ForceRefreshAuthorizerToken(ctx, appID)
+	return err
+}

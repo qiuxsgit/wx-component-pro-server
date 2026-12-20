@@ -68,7 +68,7 @@ func TestAssistantHTTP(t *testing.T) {
 		}
 		return emit(`{"type":"reply","text":"收到"}`)
 	})
-	r, c, _, _, _ := newAIFixture(t, model, func(ctx context.Context) (oaedit.PromptSnapshot, error) {
+	r, c, _, _ := newAIFixture(t, model, func(ctx context.Context) (oaedit.PromptSnapshot, error) {
 		p, _ := testAIPrompts(ctx)
 		p.Fragments["assistant_questions"] = fmt.Sprintf("测试规则%d", count+1)
 		p.Fragments["assistant_files"] = "资料"

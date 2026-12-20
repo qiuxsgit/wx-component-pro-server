@@ -27,8 +27,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -101,10 +101,21 @@ func run() error {
 	auditRecorder, stopAudit := newTokenAuditRecorder(cfg.Audit, auditRepo, logger)
 	settings := platformsetting.NewRepository(db, box)
 
+	auth, err := config.LoadTenantAuth()
+	if err != nil {
+		return err
+	}
+	var oa *oaclient.Client
+	if auth.OAKey != "" {
+		oa, err = oaclient.New(auth.OAServiceURL, auth.OAKey, auth.OASecret)
+		if err != nil {
+			return err
+		}
+	}
 	registry := bootstrap.New(bootstrap.Deps{
 		DB: db, MC: mc, IDs: ids, Logger: logger, SysConfig: sysCfgSvc,
 		Box: box, DispatchTimeout: cfg.Dispatch.Timeout,
-		TokenAudit: auditRecorder, GFS: settings.GFSConfig,
+		TokenAudit: auditRecorder, OA: oa,
 	})
 
 	setupSvc := setup.NewService(setup.Deps{
@@ -166,18 +177,7 @@ func run() error {
 	})
 
 	creditService := aicredit.NewService(credits, models)
-	imageJobs := officialcontent.ImageJobs{
-		Content: registry.OfficialContent(), Credits: creditService, Usage: creditService, Access: models.SaveModelAccess,
-		Model: func(ctx context.Context) (oaedit.SelectedImageModel, error) {
-			model, err := models.ImageModel(ctx)
-			if err == nil && model.Platform == "toapis" && cfg.Ops.Token == "" {
-				return model, aicredit.ErrUnavailable
-			}
-			return model, err
-		}, QueryToAPIs: models.QueryToAPIsImage,
-		ToAPIsCallback: settings.ToAPIsCallback,
-	}
-	userAPI, err := newUserAPI(db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, imageJobs, auditRecorder, box)
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, models, cfg.Ops.Token != "", auditRecorder, box)
 	if err != nil {
 		return err
 	}
@@ -189,9 +189,9 @@ func run() error {
 		Admin:         adminAPI,
 		User:          userAPI,
 		PublicSite:    settings,
-		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, imageJobs),
-		ToAPIsWebhook: newToAPIsWebhook(models, imageJobs),
-		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
+		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, oa),
+		ToAPIsWebhook: newToAPIsWebhook(models, oa),
+		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
 		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
 	})
 
@@ -267,15 +267,18 @@ func newTokenAuditRecorder(cfg config.AuditConfig, store tokenaudit.Store, logge
 // newOpsAPI 构造 /ops 组；未配 OPS_TOKEN 时返回 nil，router 据此**整组不注册**。
 //
 // 「没配密钥 → 路由压根不存在」比「没配就放行」安全，也比「没配就 500」诚实。
-func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images officialcontent.ImageJobs) *opsapi.API {
+func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images *oaclient.Client) *opsapi.API {
 	if cfg.Token == "" {
 		logger.Info("opsapi: 未配置 OPS_TOKEN，/ops 组不注册")
 		return nil
 	}
-	return opsapi.New(opsapi.Deps{
-		Token:          cfg.Token,
-		TokenAudit:     pruner,
-		Logger:         logger,
-		ImageReconcile: images.Reconcile,
-	})
+	deps := opsapi.Deps{
+		Token:      cfg.Token,
+		TokenAudit: pruner,
+		Logger:     logger,
+	}
+	if images != nil {
+		deps.ImageReconcile = images.Reconcile
+	}
+	return opsapi.New(deps)
 }

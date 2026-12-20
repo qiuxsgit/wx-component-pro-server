@@ -25,8 +25,7 @@ func oaOperationRoute(method, route string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(route, officialContentPath+"/") || strings.HasPrefix(route, account+"/menu/") ||
-		route == account+"/auto-reply" || route == account+"/auto-reply/match"
+	return false
 }
 
 type oaOperationKey struct{}
@@ -39,8 +38,8 @@ func (a *API) oaOperations(c *gin.Context) {
 		Headers map[string]string `json:"headers"`
 		Body    []byte            `json:"body"`
 	}
-	// 11 MiB 的 multipart 上传在签名 JSON 中以 base64 编码。
-	if !a.readOARequestLimit(c, &in, 20<<20) {
+	// 文件读写由 OA 直接处理，此处只保留工作空间读取和 AI 请求。
+	if !a.readOARequestLimit(c, &in, 3<<20) {
 		return
 	}
 	ctx := context.WithValue(c.Request.Context(), oaOperationKey{}, in.oaSessionRequest)

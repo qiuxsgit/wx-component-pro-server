@@ -33,8 +33,9 @@ func TestOfficialContentAccountScopeAndPermissions(t *testing.T) {
 	profile := &officialProfileProbe{profile: authorizer.Profile{AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized, FuncIDs: []int{11}}}
 	svc := officialcontent.New(officialcontent.Deps{Profiles: profile})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, OfficialContent: svc, Oplog: f.logs})
-	a.Register(f.router.Group("/api/v1"))
+		Management: scopes, Ownership: scopes, Oplog: f.logs})
+	legacy := legacyAPI{API: a, OfficialContent: svc}
+	legacy.register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
 	const base = "/tenants/1/authorizers/wxtest/content"
 	cases := []struct {

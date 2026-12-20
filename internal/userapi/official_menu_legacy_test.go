@@ -17,8 +17,8 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
-func (a *API) registerOfficialMenu(g *gin.RouterGroup) {
-	svc := a.deps.OfficialMenu
+func (a *legacyAPI) registerOfficialMenu(g *gin.RouterGroup) {
+	svc := a.OfficialMenu
 	if svc == nil {
 		return
 	}
@@ -43,7 +43,7 @@ func (a *API) registerOfficialMenu(g *gin.RouterGroup) {
 			if q.Actor == "" {
 				q.Actor = tenantActor(currentUser(c)).Name
 			}
-			profile, err := a.deps.OfficialContent.Profiles.GetProfile(c.Request.Context(), q.AppID)
+			profile, err := a.OfficialContent.Profiles.GetProfile(c.Request.Context(), q.AppID)
 			if err != nil {
 				menuError(c, err)
 				return
@@ -109,7 +109,7 @@ func (a *API) registerOfficialMenu(g *gin.RouterGroup) {
 	operation("resolve", tenantperm.OfficialMenuPublish, svc.Resolve)
 }
 
-func (a *API) checkMenuPermission(c *gin.Context) error {
+func (a *legacyAPI) checkMenuPermission(c *gin.Context) error {
 	role := currentMembership(c).Role
 	if role == tenantperm.RoleOwner {
 		return nil

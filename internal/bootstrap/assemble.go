@@ -11,7 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialreply"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
@@ -65,19 +65,17 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditSuccess, mpdev.NewAuditSuccessHandler(mpdevSvc, r.logger))
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditFail, mpdev.NewAuditFailHandler(mpdevSvc, r.logger))
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditDelay, mpdev.NewAuditDelayHandler(mpdevSvc, r.logger))
-	if r.officialContent != nil {
-		pipeline.RegisterEventAndForward(callback.EventPublishJobFinish, r.officialContent)
+	if r.oa != nil {
+		pipeline.RegisterEventAndForward(callback.EventPublishJobFinish, r.oa)
 	}
 
-	// 兜底槽位：授权方回调里没有注册处理器的报文（公众号私信、关注/取关、菜单点击……）
-	// 先匹配公众号自动回复，未命中转发给该授权方自己的下游。**必须在 build 返回之前挂上** —— 管线一旦被 /wx 拿到
-	// 就开始收事件，那时再补注册会漏掉窗口期内到达的推送。
-	//
-	// nil 判断不是防御性冗余：NewForTest 建的 Registry 没有 forwarder，
-	// 而把一个 nil *Forwarder 装进接口字段会得到「非 nil 接口持 nil 指针」，
-	// 管线的 fallback 分支会照常调它然后 panic。
+	// OA only handles the reply decision. The provider owns downstream delivery.
 	if r.forwarder != nil {
-		pipeline.SetAuthorizerFallback(officialreply.Handler{Load: r.officialReply.Live, Next: r.forwarder})
+		var fallback callback.ReplyingHandler = r.forwarder
+		if r.oa != nil {
+			fallback = oaclient.Delivery{OA: r.oa, Accounts: r.authorizerRepo, Next: r.forwarder}
+		}
+		pipeline.SetAuthorizerFallback(fallback)
 	}
 
 	return &Components{

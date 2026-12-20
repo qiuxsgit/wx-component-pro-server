@@ -13,24 +13,13 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
-func (a *API) aiCapability(ctx context.Context) officialcontent.Capability {
-	if a.deps.OfficialAIAvailable == nil {
-		return officialcontent.Capability{Reason: "not_configured"}
-	}
-	available, err := a.deps.OfficialAIAvailable(ctx)
-	if err != nil || !available {
-		return officialcontent.Capability{Reason: "not_configured"}
-	}
-	return officialcontent.Capability{Available: true}
-}
-
-func (a *API) registerOfficialAI(g *gin.RouterGroup) {
-	a.reg(g, http.MethodDelete, officialContentPath+"/ai/questions/:task", tenantperm.OfficialContentManage, "oa.ai.cancel", func(c *gin.Context) {
+func (a *API) registerTextAI(g *gin.RouterGroup) {
+	const aiPath = "/tenants/:tid/authorizers/:appid/ai"
+	a.reg(g, http.MethodDelete, aiPath+"/questions/:task", tenantperm.OfficialContentManage, "oa.ai.cancel", func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" {
 			httpx.ErrorL(c, 400, "请在工作台内操作")
 			return
@@ -38,27 +27,19 @@ func (a *API) registerOfficialAI(g *gin.RouterGroup) {
 		s := assistantSession{scope: fmt.Sprintf("%d:%d:%s", tenantID(c), currentUser(c).ID, c.Param("appid"))}
 		finish(c, a.deps.Cache.Del(c.Request.Context(), s.key(c.Param("task"))))
 	})
-	a.reg(g, http.MethodPost, officialContentPath+"/ai", tenantperm.OfficialContentManage, "oa.ai.edit", func(c *gin.Context) {
+	a.reg(g, http.MethodPost, aiPath, tenantperm.OfficialContentManage, "oa.ai.edit", func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" {
 			httpx.ErrorL(c, http.StatusBadRequest, "请在工作台内操作")
 			return
 		}
-		caps, err := a.deps.OfficialContent.Capabilities(c.Request.Context(), c.Param("appid"))
-		if err != nil {
-			contentError(c, err)
-			return
-		}
 		var request oaedit.Request
-		if err := bindContent(c, &request); err != nil {
-			contentError(c, err)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+		if c.ShouldBindJSON(&request) != nil {
+			httpx.ErrorL(c, 400, "内容格式无效或过长")
 			return
 		}
 		if request.Materials != nil || request.Turns != nil {
 			httpx.ErrorL(c, 400, "资料和问答记录由服务端加载")
-			return
-		}
-		if !caps.Draft.Available && !request.Platform && request.Operation != "compose" {
-			httpx.ErrorL(c, http.StatusForbidden, "公众号草稿权限不可用")
 			return
 		}
 		if request.Operation == "draft" {
