@@ -48,6 +48,22 @@ func testAtomicCache(t *testing.T, c cache.Cache) {
 		}
 	}
 
+	t.Run("RefreshIfEqual never revives a missing or replaced value", func(t *testing.T) {
+		key := prefix + "refresh"
+		if ok, err := c.RefreshIfEqual(ctx, key, "v1", ttl); err != nil || ok {
+			t.Fatalf("missing: %v %v", ok, err)
+		}
+		set(t, key, "v2", 100*time.Millisecond)
+		if ok, err := c.RefreshIfEqual(ctx, key, "v1", ttl); err != nil || ok {
+			t.Fatalf("changed: %v %v", ok, err)
+		}
+		if ok, err := c.RefreshIfEqual(ctx, key, "v2", ttl); err != nil || !ok {
+			t.Fatalf("current: %v %v", ok, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+		check(t, key, "v2", true)
+	})
+
 	t.Run("GetDel consumes once", func(t *testing.T) {
 		t.Parallel()
 		key := prefix + "once"

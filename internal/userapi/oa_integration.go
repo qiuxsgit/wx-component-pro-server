@@ -2,12 +2,14 @@ package userapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
@@ -24,6 +27,7 @@ import (
 // OAIntegration is an independently configured service caller, not a workspace key.
 type OAIntegration struct {
 	Key, Secret string
+	Origins     func(context.Context) (platformsetting.ConsoleOrigins, error)
 	Profiles    interface {
 		GetProfile(context.Context, string) (*authorizer.Profile, error)
 		OABinding(context.Context, int64, string) (string, error)
@@ -50,12 +54,29 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	if cfg.Key == "" || cfg.Secret == "" {
 		return
 	}
+	if cfg.Origins != nil {
+		g.POST("/internal/oa/origins", a.oaOrigins)
+		a.reg(protected, "POST", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "oa.handoff", a.issueOA)
+		g.POST("/internal/oa/handoff", a.redeemOA)
+	}
 	g.POST("/internal/oa/session", a.oaSession)
 	g.POST("/internal/oa/account", a.oaAccount)
 	g.POST("/internal/oa/authorizer-token", a.oaToken)
 	if cfg.Exchange != nil {
 		g.POST("/internal/oa/oauth-exchange", a.oaOAuthExchange)
 	}
+}
+
+func (a *API) oaOrigins(c *gin.Context) {
+	if !a.readOARequest(c, &struct{}{}) {
+		return
+	}
+	origins, err := a.deps.OA.Origins(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, origins)
 }
 
 func (a *API) oaEntry(c *gin.Context) {
@@ -67,7 +88,18 @@ func (a *API) oaEntry(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"enabled": true})
+	out := gin.H{"enabled": true}
+	if a.deps.OA.Origins != nil {
+		origins, err := a.deps.OA.Origins(c.Request.Context())
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		if origins.OA != "" {
+			out["oa_origin"] = origins.OA
+		}
+	}
+	httpx.OK(c, out)
 }
 
 func (a *API) readOARequest(c *gin.Context, target any) bool {
@@ -225,7 +257,34 @@ func (a *API) oaSession(c *gin.Context) {
 	if !a.readOARequest(c, &in) {
 		return
 	}
-	row, err := a.resolveUser(c.Request.Context(), in.Session)
+	var origins platformsetting.ConsoleOrigins
+	if a.deps.OA.Origins != nil {
+		var err error
+		origins, err = a.deps.OA.Origins(c.Request.Context())
+		if err != nil {
+			fail(c, err)
+			return
+		}
+	}
+	session := in.Session
+	if origins.OA != "" {
+		if !oaHex.MatchString(in.Session) {
+			fail(c, usersession.ErrNoSession)
+			return
+		}
+		value, exists, err := a.deps.Cache.Get(c.Request.Context(), oaRefKey(origins, in.Session))
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		parent, generation, ok := strings.Cut(value, ":")
+		if !exists || !ok || subtle.ConstantTimeCompare([]byte(generation), []byte(in.Session[32:])) != 1 {
+			fail(c, usersession.ErrNoSession)
+			return
+		}
+		session = parent
+	}
+	row, err := a.resolveUser(c.Request.Context(), session)
 	if err != nil {
 		fail(c, err)
 		return
@@ -244,6 +303,17 @@ func (a *API) oaSession(c *gin.Context) {
 	if err != nil {
 		fail(c, err)
 		return
+	}
+	if origins.OA != "" {
+		refreshed, err := a.deps.Cache.RefreshIfEqual(ctx, oaRefKey(origins, in.Session), session+":"+in.Session[32:], usersession.TTL)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		if !refreshed {
+			fail(c, usersession.ErrNoSession)
+			return
+		}
 	}
 	role := currentMembership(c).Role
 	canManage := role == tenantperm.RoleOwner

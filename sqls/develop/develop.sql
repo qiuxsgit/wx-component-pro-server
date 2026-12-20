@@ -1016,3 +1016,20 @@ CREATE TABLE IF NOT EXISTS oa_ai_model_access (
 INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
 SELECT -9, NULL, 'toapis_callback_url', '', 'ToAPIs 完整 HTTPS 回调地址，留空使用平台 HTTPS 地址加 /callback/toapis', NOW(6), NOW(6)
 WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE singleton IS NULL AND config_key='toapis_callback_url');
+
+-- 工作台入口沿用已有官网配置。重复执行保留管理员的值和备注。
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -10, NULL, 'console_origin', COALESCE(console_url, ''), '微信工作台地址，与官网入口共用', NOW(6), NOW(6)
+FROM platform_setting WHERE id=-1 AND NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='console_origin');
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -11, NULL, 'oa_console_origin', '', '独立公众号工作台地址，留空使用同源 /oa/', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='oa_console_origin');
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -12, NULL, 'user_auth_redirect_hosts', '', '微信授权回跳主机，留空跟随微信工作台', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='user_auth_redirect_hosts');
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -13, NULL, 'project_mcp_origin', '', '个人 MCP 来源，留空跟随微信工作台', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='project_mcp_origin');

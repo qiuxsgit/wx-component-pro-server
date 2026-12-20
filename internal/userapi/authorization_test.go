@@ -80,7 +80,7 @@ func TestTenantAuthorizeClaim(t *testing.T) {
 	scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
 	biz := &claimBusiness{}
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes,
-		Claims: biz, AuthFlow: biz, RedirectHosts: []string{"portal.example"}, Oplog: f.logs})
+		Claims: biz, AuthFlow: biz, RedirectHosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }, Oplog: f.logs})
 	f.router.Use(func(c *gin.Context) {
 		if strings.HasSuffix(c.Request.URL.Path, "/authorizers/claim") {
 			ctx, cancel := context.WithCancel(c.Request.Context())

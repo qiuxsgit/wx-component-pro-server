@@ -34,7 +34,7 @@ func TestScanWithoutMobileSession(t *testing.T) {
 			f.router = gin.New()
 			scopes := &scopeData{role: tenantperm.RoleOwner, status: tenant.StatusActive, owner: 1}
 			biz := &claimBusiness{}
-			New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Claims: biz, AuthFlow: biz, RedirectHosts: []string{"portal.example"}, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+			New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Claims: biz, AuthFlow: biz, RedirectHosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
 			sid := f.loginSMS(t)
 			const path = "/tenants/1/authorizers/scan-attempts"
 			res, _ := f.request(t, "POST", path, `{"auth_type":2}`, sid)

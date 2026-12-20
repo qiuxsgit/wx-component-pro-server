@@ -42,7 +42,7 @@ type Deps struct {
 	Tokens SourceTokens
 	Flow   Authorization
 	Claims Claims
-	Hosts  []string
+	Hosts  func(context.Context) ([]string, error)
 	Logger *slog.Logger
 }
 
@@ -60,10 +60,14 @@ func (s *Service) ListSources(ctx context.Context, tenantID int64) ([]Source, er
 }
 
 func (s *Service) Start(ctx context.Context, actor Actor, appid, returnOrigin string, ack int64) (StartResult, error) {
+	hosts, err := s.deps.Hosts(ctx)
+	if err != nil {
+		return StartResult{}, err
+	}
 	redirect, err := url.Parse(returnOrigin)
 	if err != nil || redirect.Scheme != "https" || redirect.User != nil || redirect.Hostname() == "" ||
 		redirect.Path != "" || redirect.RawQuery != "" || redirect.ForceQuery || redirect.Fragment != "" ||
-		!slices.ContainsFunc(s.deps.Hosts, func(host string) bool { return strings.EqualFold(host, redirect.Hostname()) }) {
+		!slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, redirect.Hostname()) }) {
 		return StartResult{}, ErrOrigin
 	}
 	componentID := s.deps.Flow.ComponentAppID()

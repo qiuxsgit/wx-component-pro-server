@@ -10,22 +10,17 @@ import (
 )
 
 type TenantAuthConfig struct {
-	RedirectHosts   []string
 	PublicOrigins   []string
 	CaptchaProvider string
-	OAKey           string
-	OASecret        string
+
+	OAKey    string
+	OASecret string
 }
 
 // LoadTenantAuth reads tenant API configuration after Load has loaded the environment.
 func LoadTenantAuth() (TenantAuthConfig, error) {
 	c := TenantAuthConfig{
 		CaptchaProvider: env("CAPTCHA_PROVIDER", "image"),
-	}
-	for host := range strings.SplitSeq(os.Getenv("USER_AUTH_REDIRECT_HOSTS"), ",") {
-		if host = strings.TrimSpace(host); host != "" {
-			c.RedirectHosts = append(c.RedirectHosts, host)
-		}
 	}
 	for value := range strings.SplitSeq(os.Getenv("USER_AUTH_PUBLIC_ORIGINS"), ",") {
 		origin := strings.TrimSpace(value)

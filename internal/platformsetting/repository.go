@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 )
@@ -119,27 +118,13 @@ func (r *Repository) ToAPIsCallback(ctx context.Context, configured bool) (strin
 
 func (r *Repository) ConsoleURL(ctx context.Context) (string, error) {
 	var value string
-	err := r.db.QueryRowContext(ctx, `SELECT console_url FROM platform_setting WHERE id = ?`, singletonID).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrMissingRow
-	}
-	if err != nil {
-		return "", fmt.Errorf("platformsetting.Repository.ConsoleURL: %w", err)
-	}
-	return value, nil
+	err := r.db.QueryRowContext(ctx, `SELECT config_value FROM system_config WHERE config_key=?`, KeyConsoleOrigin).Scan(&value)
+	return value, err
 }
 
 func (r *Repository) UpdateConsoleURL(ctx context.Context, value string) (string, error) {
-	origin, err := NormalizeConsoleURL(value)
-	if err != nil {
+	if err := r.UpdateSite(ctx, SiteUpdate{ConsoleURL: &value}); err != nil {
 		return "", err
 	}
-	if _, err := r.ConsoleURL(ctx); err != nil {
-		return "", err
-	}
-	const q = `UPDATE platform_setting SET console_url = ?, updated_at = ? WHERE id = ?`
-	if _, err := r.db.ExecContext(ctx, q, origin, time.Now(), singletonID); err != nil {
-		return "", fmt.Errorf("platformsetting.Repository.UpdateConsoleURL: %w", err)
-	}
-	return origin, nil
+	return r.ConsoleURL(ctx)
 }

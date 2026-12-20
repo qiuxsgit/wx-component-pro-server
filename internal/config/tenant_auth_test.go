@@ -21,14 +21,6 @@ func TestTenantAuthConfig(t *testing.T) {
 	}
 }
 
-func TestTenantRedirectHosts(t *testing.T) {
-	t.Setenv("USER_AUTH_REDIRECT_HOSTS", " one.example, ,two.example ")
-	cfg, err := config.LoadTenantAuth()
-	if err != nil || !slices.Equal(cfg.RedirectHosts, []string{"one.example", "two.example"}) {
-		t.Fatalf("hosts=%v err=%v", cfg.RedirectHosts, err)
-	}
-}
-
 func TestTenantPublicOrigins(t *testing.T) {
 	t.Setenv("USER_AUTH_PUBLIC_ORIGINS", " https://www.example.com, ,http://localhost:8082 ")
 	cfg, err := config.LoadTenantAuth()

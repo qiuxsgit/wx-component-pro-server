@@ -152,7 +152,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 		}
 	})
 	customer := &http.Cookie{Name: usersession.CookieName, Value: sid}
-	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Ownership: profiles, Claims: profiles, AuthFlow: reg, RedirectHosts: []string{"portal.example"}, Sessions: us, Cache: mc, Oplog: logs, TemplatePolicies: policies, Authorizers: admin.TenantAuthorizers()}).Register(r.Group("/api/v1"))
+	userapi.New(userapi.Deps{Accounts: accounts, Tenants: tenants, Management: tenants, Ownership: profiles, Claims: profiles, AuthFlow: reg, RedirectHosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }, Sessions: us, Cache: mc, Oplog: logs, TemplatePolicies: policies, Authorizers: admin.TenantAuthorizers()}).Register(r.Group("/api/v1"))
 	call := func(cookie *http.Cookie, method, path, body string, want int) json.RawMessage {
 		t.Helper()
 		w := doWithCookie(r, method, path, body, cookie)

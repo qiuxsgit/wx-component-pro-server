@@ -13,13 +13,14 @@ import (
 )
 
 type PublicSite struct {
-	PublicURL       string  `json:"public_url,omitempty"`
-	WechatName      string  `json:"wechat_name"`
-	WechatGuide     string  `json:"wechat_guide"`
-	WechatQRCodeURL *string `json:"wechat_qrcode_url"`
-	ConsoleURL      string  `json:"console_url"`
-	PlatformName    string  `json:"platform_name"`
-	IconURL         *string `json:"icon_url"`
+	ProjectMCPOrigin string  `json:"project_mcp_origin,omitempty"`
+	PublicURL        string  `json:"public_url,omitempty"`
+	WechatName       string  `json:"wechat_name"`
+	WechatGuide      string  `json:"wechat_guide"`
+	WechatQRCodeURL  *string `json:"wechat_qrcode_url"`
+	ConsoleURL       string  `json:"console_url"`
+	PlatformName     string  `json:"platform_name"`
+	IconURL          *string `json:"icon_url"`
 }
 
 type SiteSettings struct {
@@ -74,12 +75,12 @@ func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
 }
 
 func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
-	const q = `SELECT p.console_url, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
+	const q = `SELECT c.config_value, m.config_value, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
 		p.wechat_name, p.wechat_guide, p.wechat_qrcode_file_id, p.wechat_qrcode_origin
-		FROM platform_setting AS p LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
+		FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
 	var result SiteSettings
 	var origin, qrOrigin string
-	err := r.db.QueryRowContext(ctx, q, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.PlatformName, &result.IconFileID, &origin,
+	err := r.db.QueryRowContext(ctx, q, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PlatformName, &result.IconFileID, &origin,
 		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID, &qrOrigin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SiteSettings{}, ErrMissingRow
@@ -139,7 +140,15 @@ func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
 		return fmt.Errorf("begin public site settings update: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no effect after commit
-	if change.ConsoleURL != nil || change.IconFileID != nil || change.WechatName != nil || change.WechatGuide != nil || change.WechatQRCodeFileID != nil {
+	if change.ConsoleURL != nil {
+		if err := validateConsoleChange(ctx, tx, KeyConsoleOrigin, *change.ConsoleURL); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE system_config SET config_value=?,updated_at=NOW(6) WHERE config_key=?`, *change.ConsoleURL, KeyConsoleOrigin); err != nil {
+			return err
+		}
+	}
+	if change.IconFileID != nil || change.WechatName != nil || change.WechatGuide != nil || change.WechatQRCodeFileID != nil {
 		var id int64
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM platform_setting WHERE id=? FOR UPDATE`, singletonID).Scan(&id); err != nil {
 			return fmt.Errorf("lock public site settings: %w", err)
@@ -151,12 +160,12 @@ func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
 		if change.IconFileID != nil {
 			origin = &change.IconOrigin
 		}
-		const q = `UPDATE platform_setting SET console_url=COALESCE(?, console_url),
+		const q = `UPDATE platform_setting SET
 			public_site_icon_file_id=COALESCE(?, public_site_icon_file_id), public_site_icon_origin=COALESCE(?, public_site_icon_origin),
 			wechat_name=COALESCE(?, wechat_name), wechat_guide=COALESCE(?, wechat_guide),
 			wechat_qrcode_file_id=COALESCE(?, wechat_qrcode_file_id), wechat_qrcode_origin=COALESCE(?, wechat_qrcode_origin),
 			updated_at=NOW(6) WHERE id=?`
-		if _, err := tx.ExecContext(ctx, q, change.ConsoleURL, change.IconFileID, origin,
+		if _, err := tx.ExecContext(ctx, q, change.IconFileID, origin,
 			change.WechatName, change.WechatGuide, change.WechatQRCodeFileID, qrOrigin, id); err != nil {
 			return fmt.Errorf("write public site settings: %w", err)
 		}

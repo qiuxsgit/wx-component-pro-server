@@ -46,6 +46,17 @@ func (l *Local) CompareAndSwap(_ context.Context, key, old, next string) (bool, 
 	return true, nil
 }
 
+func (l *Local) RefreshIfEqual(_ context.Context, key, value string, ttl time.Duration) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.data[key]
+	if !ok || e.expired(time.Now()) || e.value != value {
+		return false, nil
+	}
+	l.data[key] = newEntry(value, ttl)
+	return true, nil
+}
+
 func (l *Local) IncrWithTTL(_ context.Context, key string, ttl time.Duration) (int64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

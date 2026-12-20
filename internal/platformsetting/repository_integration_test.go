@@ -74,3 +74,55 @@ func TestToAPIsCallbackSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkstationSettings(t *testing.T) {
+	db := testdb.Open(t)
+	r := platformsetting.NewRepository(db, nil)
+	ctx := t.Context()
+	for _, key := range []string{"console_origin", "oa_console_origin", "user_auth_redirect_hosts", "project_mcp_origin"} {
+		var original, remark string
+		if err := db.QueryRow("SELECT config_value,remark FROM system_config WHERE config_key=?", key).Scan(&original, &remark); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			testdb.Exec(t, db, "UPDATE system_config SET config_value=?,remark=? WHERE config_key=?", original, remark, key)
+		})
+	}
+	save := func(key, value string) {
+		t.Helper()
+		if _, err := r.UpdateSetting(ctx, key, &value, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("oa_console_origin", "")
+	save("console_origin", "https://console.example.com")
+	save("oa_console_origin", "https://oa.example.com")
+	save("project_mcp_origin", "")
+	save("user_auth_redirect_hosts", "")
+	if s, err := r.PublicSite(ctx); err != nil || s.ConsoleURL != "https://console.example.com" {
+		t.Fatal("site did not update", err)
+	}
+	if _, err := r.UpdateConsoleURL(ctx, "https://bad.other.com"); !errors.Is(err, platformsetting.ErrInvalid) {
+		t.Fatal("unrelated site accepted", err)
+	}
+	if _, err := r.UpdateConsoleURL(ctx, "https://new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := r.ConsoleOrigins(ctx); err != nil || s.Console != "https://new.example.com" || s.OA != "https://oa.example.com" {
+		t.Fatal("origins did not follow website", err)
+	}
+	if o, err := r.ProjectMCPOrigin(ctx); err != nil || o != "https://new.example.com" {
+		t.Fatal("MCP default", err)
+	}
+	if hosts, err := r.RedirectHosts(ctx); err != nil || len(hosts) != 1 || hosts[0] != "new.example.com" {
+		t.Fatal("hosts default", err)
+	}
+	save("user_auth_redirect_hosts", "a.example.com,b.example.com")
+	save("project_mcp_origin", "https://mcp.example.com")
+	if o, err := r.ProjectMCPOrigin(ctx); err != nil || o != "https://mcp.example.com" {
+		t.Fatal("MCP override", err)
+	}
+	if hosts, err := r.RedirectHosts(ctx); err != nil || len(hosts) != 2 || hosts[0] != "a.example.com" {
+		t.Fatal("hosts override", err)
+	}
+}

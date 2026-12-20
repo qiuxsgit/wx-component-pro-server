@@ -88,6 +88,16 @@ func (r *Repository) UpdateSetting(ctx context.Context, key string, value *strin
 		return Setting{}, fmt.Errorf("开始系统设置事务: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // Commit 后事务已关闭。
+	if (key == KeyConsoleOrigin || key == KeyOAConsoleOrigin) && value != nil {
+		normalized, err := normalizeSettingValue(key, *value)
+		if err != nil {
+			return Setting{}, err
+		}
+		if err := validateConsoleChange(ctx, tx, key, normalized); err != nil {
+			return Setting{}, err
+		}
+		value = &normalized
+	}
 	var id int64
 	var stored string
 	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(config_value, '') FROM system_config
@@ -189,6 +199,14 @@ func normalizeSettingValue(key, value string) (string, error) {
 		return strconv.Itoa(n), nil
 	case KeyPlatformName:
 		return NormalizePlatformName(value)
+	case KeyConsoleOrigin, KeyOAConsoleOrigin, KeyProjectMCPOrigin:
+		origin, err := NormalizeConsoleURL(value)
+		if err != nil || key == KeyOAConsoleOrigin && origin != "" && consoleSite(origin) == "" {
+			return "", fmt.Errorf("%w: 请填写有效的 HTTPS 站点地址", ErrInvalid)
+		}
+		return origin, nil
+	case KeyRedirectHosts:
+		return normalizeHosts(value)
 	case KeyGFSURL:
 		value = strings.TrimRight(strings.TrimSpace(value), "/")
 		if value == "" {

@@ -44,3 +44,26 @@ func TestNormalizeToAPIsCallbackURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDomainSettings(t *testing.T) {
+	for _, key := range []string{"console_origin", "oa_console_origin", "project_mcp_origin"} {
+		got, err := normalizeSettingValue(key, " https://APP.Example.com/ ")
+		if err != nil || got != "https://app.example.com" {
+			t.Errorf("%s: got %q, %v", key, got, err)
+		}
+		for _, bad := range []string{"https://user@example.com", "https://example.com/path", "https://*.example.com", "http://example.com"} {
+			if _, err := normalizeSettingValue(key, bad); !errors.Is(err, ErrInvalid) {
+				t.Errorf("%s accepted %q", key, bad)
+			}
+		}
+	}
+	got, err := normalizeSettingValue("user_auth_redirect_hosts", " A.example.com, b.example.com,a.example.com ")
+	if err != nil || got != "a.example.com,b.example.com" {
+		t.Errorf("hosts %q, %v", got, err)
+	}
+	for _, bad := range []string{"https://example.com", "*.example.com", "a.example.com:443", "example.com/abc", "-x.example.com"} {
+		if _, err := normalizeSettingValue("user_auth_redirect_hosts", bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted host %q", bad)
+		}
+	}
+}

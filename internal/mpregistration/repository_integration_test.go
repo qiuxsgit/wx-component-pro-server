@@ -72,7 +72,7 @@ func registrationFixture(t *testing.T, w *testWeChat) (*Service, *Repository) {
 		testdb.Exec(t, db, "DELETE FROM mp_registration_attempt WHERE tenant_id=9101")
 		testdb.Exec(t, db, "DELETE FROM authorizer WHERE id BETWEEN -9004 AND -9001")
 	})
-	svc := New(Deps{Store: repo, WeChat: w, Tokens: w, Flow: w, Claims: w, Hosts: []string{"portal.example"}})
+	svc := New(Deps{Store: repo, WeChat: w, Tokens: w, Flow: w, Claims: w, Hosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }})
 	return svc, repo
 }
 
@@ -274,7 +274,7 @@ func TestRegistrationBindingRechecksScope(t *testing.T) {
 				return wxopen.FastRegistration{AppID: app, AuthorizationCode: "fake"}, nil
 			}
 			svc := New(Deps{Store: repo, WeChat: w, Tokens: w, Flow: w,
-				Claims: authorizer.NewRepository(repo.db, repo.ids), Hosts: []string{"portal.example"}})
+				Claims: authorizer.NewRepository(repo.db, repo.ids), Hosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }})
 			started := start(t, svc, owner, 0)
 			result, err := svc.Confirm(t.Context(), owner, started.Attempt.ID, stateFromLink(t, started.URL), "binding-test", "", allowRegistration)
 			if err != nil {

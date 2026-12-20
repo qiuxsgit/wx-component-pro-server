@@ -42,7 +42,7 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		OA:               userapi.OAIntegration{Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Exchange: registry.OAExchangeWebCode},
+		OA:               userapi.OAIntegration{Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Exchange: registry.OAExchangeWebCode},
 		Projects:         &project.Store{DB: db, IDs: ids, GFS: registry.OfficialContent().GFS},
 		KeyBox:           box,
 		AccessKeys:       tenants,
@@ -58,9 +58,9 @@ func newUserAPI(db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *plat
 		Registration: mpregistration.New(mpregistration.Deps{
 			Store: mpregistration.NewRepository(db, ids), WeChat: registry,
 			Tokens: registry.AuthorizerTokenProvider(), Flow: registry, Claims: profiles,
-			Hosts: cfg.RedirectHosts, Logger: logger,
+			Hosts: settings.RedirectHosts, Logger: logger,
 		}),
-		RedirectHosts: cfg.RedirectHosts,
+		RedirectHosts: settings.RedirectHosts,
 		PublicOrigins: cfg.PublicOrigins,
 		Profiles:      profiles,
 		Authorizers:   handlers,

@@ -57,7 +57,12 @@ func (a *API) authURL(c *gin.Context) {
 		}
 	}
 	ctx := c.Request.Context()
-	redirect, err := authflow.StateRedirect(ctx, a.deps.Cache, q.Get("redirect_uri"), authorizationActor(c), a.deps.RedirectHosts)
+	hosts, err := a.deps.RedirectHosts(ctx)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	redirect, err := authflow.StateRedirect(ctx, a.deps.Cache, q.Get("redirect_uri"), authorizationActor(c), hosts)
 	if err != nil {
 		fail(c, err)
 		return

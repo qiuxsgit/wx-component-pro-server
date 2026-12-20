@@ -53,11 +53,16 @@ func (a *API) startScan(c *gin.Context) {
 		httpx.ErrorL(c, 400, "auth_type 须为 1/2/3")
 		return
 	}
-	if len(a.deps.RedirectHosts) == 0 {
+	ctx := c.Request.Context()
+	hosts, err := a.deps.RedirectHosts(ctx)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if len(hosts) == 0 {
 		httpx.ErrorL(c, 503, "授权回调域名尚未配置")
 		return
 	}
-	ctx := c.Request.Context()
 	now := time.Now()
 	code, seconds, err := a.deps.AuthFlow.PreAuthCodeExpiry(ctx)
 	if err != nil || seconds <= 0 {
@@ -70,7 +75,7 @@ func (a *API) startScan(c *gin.Context) {
 		return
 	}
 	id, state := rand.Text(), rand.Text()
-	redirect := url.URL{Scheme: "https", Host: a.deps.RedirectHosts[0], Path: "/api/v1" + callbackPath, RawQuery: "state=" + state}
+	redirect := url.URL{Scheme: "https", Host: hosts[0], Path: "/api/v1" + callbackPath, RawQuery: "state=" + state}
 	link, err := authflow.BuildAuthURL(authflow.KindMobile, a.deps.AuthFlow.ComponentAppID(), code, redirect.String(), body.AuthType)
 	if err != nil {
 		fail(c, err)

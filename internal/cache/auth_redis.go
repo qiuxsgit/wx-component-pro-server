@@ -54,6 +54,20 @@ func (r *Redis) CompareAndSwap(ctx context.Context, key, old, next string) (bool
 	return n == 1, nil
 }
 
+var refreshIfEqualScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == "0" then redis.call("PERSIST", KEYS[1]) else redis.call("PEXPIRE", KEYS[1], ARGV[2]) end
+return 1
+`)
+
+func (r *Redis) RefreshIfEqual(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	n, err := refreshIfEqualScript.Run(ctx, r.c, []string{key}, value, ttlMilliseconds(ttl)).Int64()
+	if err != nil {
+		return false, fmt.Errorf("cache.Redis.RefreshIfEqual: %w", err)
+	}
+	return n == 1, nil
+}
+
 var incrWithTTLScript = redis.NewScript(`
 redis.call("INCR", KEYS[1])
 if ARGV[1] == "0" then

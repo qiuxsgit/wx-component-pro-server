@@ -67,8 +67,8 @@ func TestPersonalMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { testdb.Exec(t, db, "UPDATE platform_setting SET console_url=? WHERE id=-1", previousOrigin) })
-	h := New(s, oplog.NewRepository(db, ids), settings.ConsoleURL)
+	t.Cleanup(func() { _, _ = settings.UpdateConsoleURL(context.Background(), previousOrigin) })
+	h := New(s, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin)
 	if _, err := settings.UpdateConsoleURL(ctx, "https://workspace.example"); err != nil {
 		t.Fatal(err)
 	}

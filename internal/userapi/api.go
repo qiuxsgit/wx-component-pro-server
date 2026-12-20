@@ -72,7 +72,7 @@ type Deps struct {
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
 	AuthFlow         AuthorizationFlow
-	RedirectHosts    []string
+	RedirectHosts    func(context.Context) ([]string, error)
 	PublicOrigins    []string
 	Authorizers      adminapi.TenantAuthorizers
 	Profiles         TenantProfileStore

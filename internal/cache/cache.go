@@ -36,6 +36,8 @@ type Cache interface {
 	GetDel(ctx context.Context, key string) (string, bool, error)
 	// CompareAndSwap 仅更新存在且等于 old 的键，保留原 TTL。next 为空时删除键。
 	CompareAndSwap(ctx context.Context, key, old, next string) (bool, error)
+	// RefreshIfEqual 仅在键仍存在且值未变时原子续期；过期键不会重建。
+	RefreshIfEqual(ctx context.Context, key, value string, ttl time.Duration) (bool, error)
 	// IncrWithTTL 原子自增并刷新 TTL。
 	IncrWithTTL(ctx context.Context, key string, ttl time.Duration) (int64, error)
 	// TakeQuota 全部检查通过后才自增。返回首个用尽额度的下标，成功时返回 -1。
