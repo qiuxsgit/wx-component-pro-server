@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +47,8 @@ func (a *API) issueOA(c *gin.Context) {
 	}
 	var in struct{ Page, State, Challenge string }
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
-	if c.ContentType() != "application/json" || c.ShouldBindJSON(&in) != nil || !oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || (in.Page != "overview" && in.Page != "docs" && in.Page != "access-keys") {
+	pages := []string{"overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor"}
+	if c.ContentType() != "application/json" || c.ShouldBindJSON(&in) != nil || !oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || !slices.Contains(pages, in.Page) {
 		httpx.ErrorL(c, 400, "公众号工作台登录请求无效")
 		return
 	}

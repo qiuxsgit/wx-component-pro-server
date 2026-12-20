@@ -97,6 +97,7 @@ type Deps struct {
 
 type API struct {
 	routes     []routeSpec
+	oaRoutes   *gin.Engine
 	deps       Deps
 	resetSlots chan struct{}
 }
@@ -131,9 +132,9 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.reg(g.Group("", a.requireUser), "PUT", "/auth/phone", PermMember, oplog.ActionAccountPhone, a.changePhone)
 	a.registerScan(g, protected)
 	a.registerMiniProgramRegistration(protected)
+	a.registerOA(g, protected)
 	a.registerTenantRoutes(protected)
 	a.registerAccessKeys(g, protected)
-	a.registerOA(g, protected)
 	a.registerProjects(protected)
 	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)

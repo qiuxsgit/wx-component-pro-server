@@ -50,8 +50,9 @@ func TestOAHandoff(t *testing.T) {
 		}
 		return res
 	}
+	page := "docs"
 	issue := func(from string) response {
-		return call(path, from, map[string]string{"state": state, "page": "docs", "challenge": fmt.Sprintf("%x", sha256.Sum256([]byte(verifier)))})
+		return call(path, from, map[string]string{"state": state, "page": page, "challenge": fmt.Sprintf("%x", sha256.Sum256([]byte(verifier)))})
 	}
 	if r := issue("https://untrusted.example.com"); r.Code != 403 {
 		t.Fatalf("origin: %d", r.Code)
@@ -71,7 +72,23 @@ func TestOAHandoff(t *testing.T) {
 		return v.Code
 	}
 	redeem := func(c, v string) response {
-		return call("/internal/oa/handoff", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "page": "docs", "state": state, "code": c, "verifier": v})
+		return call("/internal/oa/handoff", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "page": page, "state": state, "code": c, "verifier": v})
+	}
+	for _, target := range []string{"content", "menu", "auto-reply", "editor"} {
+		page = target
+		if r := redeem(code(), verifier); r.Code != 200 {
+			t.Fatalf("%s: %d", page, r.Code)
+		}
+	}
+	page = "editor/other"
+	if r := issue(console); r.Code != 400 {
+		t.Fatalf("invalid page: %d", r.Code)
+	}
+	page = "editor"
+	anotherPage := code()
+	page = "docs"
+	if r := redeem(anotherPage, verifier); r.Code != 403 {
+		t.Fatalf("changed page: %d", r.Code)
 	}
 	if r := redeem(code(), state); r.Code != 403 {
 		t.Fatalf("wrong browser: %d", r.Code)
@@ -115,6 +132,12 @@ func TestOAHandoff(t *testing.T) {
 	if session(ref.Session) != 200 || session(cookie.Value) != 401 {
 		t.Fatal("OA must only accept the reference")
 	}
+	operation := func(v string) int {
+		return call("/internal/oa/operations", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "session": v, "binding": stores.binding, "method": "GET", "path": "/tenants/1"}).Code
+	}
+	if operation(ref.Session) != 200 || operation(cookie.Value) != 401 {
+		t.Fatal("operation must use the OA reference")
+	}
 	old := ref.Session
 	if err := f.cache.Del(t.Context(), oaRefKey(origins, old)); err != nil {
 		t.Fatal(err)
@@ -129,7 +152,7 @@ func TestOAHandoff(t *testing.T) {
 	if err := sessions.Destroy(t.Context(), cookie.Value); err != nil {
 		t.Fatal(err)
 	}
-	if session(ref.Session) != 401 {
+	if session(ref.Session) != 401 || operation(ref.Session) != 401 {
 		t.Fatal("logout did not invalidate reference")
 	}
 }

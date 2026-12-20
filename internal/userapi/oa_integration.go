@@ -54,12 +54,18 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	if cfg.Key == "" || cfg.Secret == "" {
 		return
 	}
+	// 先建内部路由表，后续 reg 将允许的工作台路由同时挂入此表。
+	a.oaRoutes = gin.New()
+	a.oaRoutes.RedirectTrailingSlash = false
+	a.oaRoutes.Use(a.requireOAOperator)
+	a.oaRoutes.NoRoute(func(c *gin.Context) { fail(c, tenant.ErrForbidden) })
 	if cfg.Origins != nil {
 		g.POST("/internal/oa/origins", a.oaOrigins)
 		a.reg(protected, "POST", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "oa.handoff", a.issueOA)
 		g.POST("/internal/oa/handoff", a.redeemOA)
 	}
 	g.POST("/internal/oa/session", a.oaSession)
+	g.POST("/internal/oa/operations", a.oaOperations)
 	g.POST("/internal/oa/account", a.oaAccount)
 	g.POST("/internal/oa/authorizer-token", a.oaToken)
 	if cfg.Exchange != nil {
@@ -103,12 +109,16 @@ func (a *API) oaEntry(c *gin.Context) {
 }
 
 func (a *API) readOARequest(c *gin.Context, target any) bool {
+	return a.readOARequestLimit(c, target, 4096)
+}
+
+func (a *API) readOARequestLimit(c *gin.Context, target any, limit int64) bool {
 	sig, err := accesskey.Parse(c.Request.Header, time.Now())
 	if err != nil || sig.Key != a.deps.OA.Key {
 		httpx.ErrorL(c, 401, "服务签名无效")
 		return false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if err != nil || c.Request.URL.ForceQuery || c.Request.URL.RawQuery != "" {
 		httpx.ErrorL(c, 400, "请求格式无效")
 		return false
@@ -249,72 +259,76 @@ func (a *API) oaOAuthExchange(c *gin.Context) {
 	httpx.OK(c, id)
 }
 
-func (a *API) oaSession(c *gin.Context) {
-	var in struct {
-		oaScope
-		Session string `json:"session"`
-	}
-	if !a.readOARequest(c, &in) {
-		return
-	}
+type oaSessionRequest struct {
+	oaScope
+	Session string `json:"session"`
+}
+
+func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, error) {
+	ctx := c.Request.Context()
 	var origins platformsetting.ConsoleOrigins
 	if a.deps.OA.Origins != nil {
 		var err error
-		origins, err = a.deps.OA.Origins(c.Request.Context())
+		origins, err = a.deps.OA.Origins(ctx)
 		if err != nil {
-			fail(c, err)
-			return
+			return "", err
 		}
 	}
 	session := in.Session
 	if origins.OA != "" {
 		if !oaHex.MatchString(in.Session) {
-			fail(c, usersession.ErrNoSession)
-			return
+			return "", usersession.ErrNoSession
 		}
-		value, exists, err := a.deps.Cache.Get(c.Request.Context(), oaRefKey(origins, in.Session))
+		value, exists, err := a.deps.Cache.Get(ctx, oaRefKey(origins, in.Session))
 		if err != nil {
-			fail(c, err)
-			return
+			return "", err
 		}
 		parent, generation, ok := strings.Cut(value, ":")
 		if !exists || !ok || subtle.ConstantTimeCompare([]byte(generation), []byte(in.Session[32:])) != 1 {
-			fail(c, usersession.ErrNoSession)
-			return
+			return "", usersession.ErrNoSession
 		}
 		session = parent
 	}
-	row, err := a.resolveUser(c.Request.Context(), session)
+	row, err := a.resolveUser(ctx, session)
 	if err != nil {
-		fail(c, err)
-		return
+		return "", err
 	}
 	id, ok := positiveID(in.TenantID)
 	if !ok || !keyIdentifier.MatchString(in.AppID) {
-		fail(c, tenant.ErrForbidden)
-		return
+		return "", tenant.ErrForbidden
 	}
-	ctx := c.Request.Context()
+
 	if err := a.authorizeTenantApp(c, id, row.ID, PermMember, in.AppID); err != nil {
-		fail(c, err)
-		return
+		return "", err
 	}
-	binding, err := a.oaBinding(ctx, id, in.AppID, "")
+	binding, err := a.oaBinding(ctx, id, in.AppID, in.Binding)
 	if err != nil {
-		fail(c, err)
-		return
+		return "", err
 	}
 	if origins.OA != "" {
 		refreshed, err := a.deps.Cache.RefreshIfEqual(ctx, oaRefKey(origins, in.Session), session+":"+in.Session[32:], usersession.TTL)
 		if err != nil {
-			fail(c, err)
-			return
+			return "", err
 		}
 		if !refreshed {
-			fail(c, usersession.ErrNoSession)
-			return
+			return "", usersession.ErrNoSession
 		}
 	}
+	c.Set(userKey, row)
+	return binding, nil
+}
+
+func (a *API) oaSession(c *gin.Context) {
+	var in oaSessionRequest
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	binding, err := a.resolveOAOperator(c, in)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	ctx, row, id := c.Request.Context(), currentUser(c), tenantID(c)
 	role := currentMembership(c).Role
 	canManage := role == tenantperm.RoleOwner
 	if role == tenantperm.RoleAdmin {

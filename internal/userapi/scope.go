@@ -88,7 +88,11 @@ func (a *API) reg(g *gin.RouterGroup, method, path string, perm tenantperm.Key, 
 	if slices.Contains(parts, ":tid") {
 		handlers = append(handlers, a.scope(perm, slices.Contains(parts, ":appid")))
 	}
-	g.Handle(method, path, append(handlers, h)...)
+	handlers = append(handlers, h)
+	g.Handle(method, path, handlers...)
+	if a.oaRoutes != nil && oaOperationRoute(method, path) {
+		a.oaRoutes.Handle(method, path, handlers...)
+	}
 }
 
 func tenantActor(u *account.Account) oplog.Actor {
