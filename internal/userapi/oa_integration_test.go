@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
@@ -76,6 +77,54 @@ func TestOAIntegrationScope(t *testing.T) {
 	}
 }
 
+func TestOASite(t *testing.T) {
+	r := gin.New()
+	icon := "https://example.com/logo.png"
+	New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret,
+		PublicSite: func(context.Context) (platformsetting.PublicSite, error) {
+			return platformsetting.PublicSite{PlatformName: "示例", IconURL: &icon}, nil
+		},
+	}}).Register(r.Group("/api/v1"))
+	for _, signed := range []bool{false, true} {
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/site", strings.NewReader("{}"))
+		if signed {
+			if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var res response
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || !signed && res.Code != 401 ||
+			signed && (res.Code != 200 || !strings.Contains(string(res.Data), icon)) {
+			t.Fatalf("unexpected site response %s", w.Body.String())
+		}
+	}
+}
+
+func TestOAWorkspaceDisplay(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.loginSMS(t)
+	f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":"小周"}`, cookie)
+	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, HeadImg: "https://example.com/head"}, binding: "current"}
+	r := gin.New()
+	New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache),
+		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores},
+	}).Register(r.Group("/api/v1"))
+	body := `{"tenant_id":"1","appid":"wx_a","session":"` + cookie.Value + `"}`
+	req := httptest.NewRequest("POST", "/api/v1/internal/oa/session", strings.NewReader(body))
+	if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	for _, field := range []string{`"nickname":"小周"`, `"phone_masked":"138****0000"`, `"workspace_name":"测试空间"`, `"head_img":"https://example.com/head"`} {
+		if !strings.Contains(w.Body.String(), field) || strings.Contains(w.Body.String(), phone) {
+			t.Errorf("unexpected OA display data for %s", field)
+		}
+	}
+}
+
 func TestOAOperatorScope(t *testing.T) {
 	f := newFixture(t)
 	cookie := f.loginSMS(t)
@@ -104,7 +153,7 @@ type oaTestStores struct {
 }
 
 func (s *oaTestStores) Get(_ context.Context, id int64) (*tenant.Tenant, error) {
-	return &tenant.Tenant{ID: id, Status: tenant.StatusActive}, nil
+	return &tenant.Tenant{ID: id, Name: "测试空间", Status: tenant.StatusActive}, nil
 }
 func (s *oaTestStores) GetMember(context.Context, int64, int64) (*tenant.Member, error) {
 	return &tenant.Member{Role: tenantperm.RoleOwner}, nil
@@ -117,7 +166,7 @@ func (s *oaTestStores) GetProfile(context.Context, string) (*authorizer.Profile,
 	return &s.row, nil
 }
 func (s *oaTestStores) ListOAProfiles(context.Context, int64, *int64) ([]authorizer.TenantSummary, error) {
-	return []authorizer.TenantSummary{}, nil
+	return []authorizer.TenantSummary{{Summary: authorizer.Summary{AppID: s.row.AppID, AccountType: s.row.AccountType, AuthStatus: s.row.AuthStatus, HeadImg: s.row.HeadImg}}}, nil
 }
 func (s *oaTestStores) Ready(context.Context) error { return nil }
 func (s *oaTestStores) ComponentAppID() string      { return "wx_component" }

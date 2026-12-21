@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
@@ -30,6 +31,7 @@ type OAIntegration struct {
 	Key, Secret string
 	GFS         func(context.Context) (*gfs.Client, error)
 	Invalidate  func(context.Context, string) error
+	PublicSite  func(context.Context) (platformsetting.PublicSite, error)
 	Origins     func(context.Context) (platformsetting.ConsoleOrigins, error)
 	Profiles    interface {
 		GetProfile(context.Context, string) (*authorizer.Profile, error)
@@ -63,6 +65,9 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	a.oaRoutes.Use(a.requireOAOperator)
 	a.registerTextAI(a.oaRoutes.Group(""))
 	a.oaRoutes.NoRoute(func(c *gin.Context) { fail(c, tenant.ErrForbidden) })
+	if cfg.PublicSite != nil {
+		g.POST("/internal/oa/site", a.oaSite)
+	}
 	if cfg.Origins != nil {
 		g.POST("/internal/oa/origins", a.oaOrigins)
 		a.reg(protected, "POST", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "oa.handoff", a.issueOA)
@@ -78,6 +83,18 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	if cfg.Exchange != nil {
 		g.POST("/internal/oa/oauth-exchange", a.oaOAuthExchange)
 	}
+}
+
+func (a *API) oaSite(c *gin.Context) {
+	if !a.readOARequest(c, &struct{}{}) {
+		return
+	}
+	site, err := a.deps.OA.PublicSite(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, site)
 }
 
 func (a *API) oaOrigins(c *gin.Context) {
@@ -360,7 +377,8 @@ func (a *API) oaSession(c *gin.Context) {
 		return
 	}
 	ctx, row, id := c.Request.Context(), currentUser(c), tenantID(c)
-	role := currentMembership(c).Role
+	membership := currentMembership(c)
+	role := membership.Role
 	canManage := role == tenantperm.RoleOwner
 	if role == tenantperm.RoleAdmin {
 		canManage, err = a.deps.Management.HasPermission(ctx, id, role, tenantperm.OfficialAccessKeyManage)
@@ -385,7 +403,7 @@ func (a *API) oaSession(c *gin.Context) {
 			if p.ServiceType == 2 {
 				kind = "服务号"
 			}
-			accounts = append(accounts, gin.H{"appid": p.AppID, "name": p.NickName, "type": kind})
+			accounts = append(accounts, gin.H{"appid": p.AppID, "name": p.NickName, "type": kind, "head_img": p.HeadImg})
 		}
 	}
 	profile, err := a.deps.OA.Profiles.GetProfile(ctx, in.AppID)
@@ -406,5 +424,10 @@ func (a *API) oaSession(c *gin.Context) {
 	if a.deps.OfficialAIAvailable != nil {
 		available, _ = a.deps.OfficialAIAvailable(ctx)
 	}
-	httpx.OK(c, gin.H{"actor": actor, "permissions": perms, "func_ids": profile.FuncIDs, "ai_available": available, "operator_id": strconv.FormatInt(row.ID, 10), "session_max_age": int(usersession.TTL.Seconds()), "binding": binding, "can_manage_keys": canManage, "accounts": accounts})
+	httpx.OK(c, gin.H{
+		"actor": actor, "permissions": perms, "func_ids": profile.FuncIDs, "ai_available": available,
+		"operator_id": strconv.FormatInt(row.ID, 10), "session_max_age": int(usersession.TTL.Seconds()),
+		"nickname": row.Nickname, "phone_masked": account.MaskPhone(row.Phone), "workspace_name": membership.Tenant.Name,
+		"binding": binding, "can_manage_keys": canManage, "accounts": accounts,
+	})
 }
