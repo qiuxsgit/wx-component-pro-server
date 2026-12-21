@@ -75,12 +75,12 @@ func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
 }
 
 func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
-	const q = `SELECT c.config_value, m.config_value, COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
+	const q = `SELECT c.config_value, m.config_value, SUBSTRING_INDEX(u.config_value, ',', 1), COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
 		p.wechat_name, p.wechat_guide, p.wechat_qrcode_file_id, p.wechat_qrcode_origin
-		FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
+		FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? JOIN system_config u ON u.config_key=? LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
 	var result SiteSettings
 	var origin, qrOrigin string
-	err := r.db.QueryRowContext(ctx, q, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PlatformName, &result.IconFileID, &origin,
+	err := r.db.QueryRowContext(ctx, q, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPublicOrigins, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PublicURL, &result.PlatformName, &result.IconFileID, &origin,
 		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID, &qrOrigin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SiteSettings{}, ErrMissingRow

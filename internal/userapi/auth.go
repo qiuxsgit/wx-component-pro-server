@@ -444,18 +444,16 @@ func (a *API) updateNickname(c *gin.Context) {
 	httpx.OK(c, gin.H{"nickname": nickname})
 }
 
-// PublicOrigin 使用配置的首个官网来源作为工作台的文档入口。
-func (a *API) PublicOrigin() string {
-	if len(a.deps.PublicOrigins) == 0 {
-		return ""
-	}
-	return a.deps.PublicOrigins[0]
-}
-
 func (a *API) requirePublicOrigin(c *gin.Context) {
 	c.Writer.Header().Add("Vary", "Origin")
 	origin := c.GetHeader("Origin")
-	if origin == "" || !slices.Contains(a.deps.PublicOrigins, origin) {
+	origins, err := a.deps.PublicOrigins(c.Request.Context())
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "读取官网来源失败", err)
+		c.Abort()
+		return
+	}
+	if origin == "" || !slices.Contains(origins, origin) {
 		httpx.ErrorL(c, http.StatusForbidden, "不允许此来源查询登录状态")
 		c.Abort()
 		return

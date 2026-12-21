@@ -79,7 +79,7 @@ func TestWorkstationSettings(t *testing.T) {
 	db := testdb.Open(t)
 	r := platformsetting.NewRepository(db, nil)
 	ctx := t.Context()
-	for _, key := range []string{"console_origin", "oa_console_origin", "user_auth_redirect_hosts", "project_mcp_origin"} {
+	for _, key := range []string{"console_origin", "oa_console_origin", "user_auth_redirect_hosts", "project_mcp_origin", "user_auth_public_origins", "oa_auth_origin"} {
 		var original, remark string
 		if err := db.QueryRow("SELECT config_value,remark FROM system_config WHERE config_key=?", key).Scan(&original, &remark); err != nil {
 			t.Fatal(err)
@@ -94,12 +94,21 @@ func TestWorkstationSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	save("oa_auth_origin", "")
 	save("oa_console_origin", "")
 	save("console_origin", "https://console.example.com")
 	save("oa_console_origin", "https://oa.example.com")
+	save("oa_auth_origin", "https://auth.example.com")
+	save("user_auth_public_origins", "https://www.example.com,https://example.com")
+	if _, err := r.UpdateConsoleURL(ctx, "https://auth.example.com"); !errors.Is(err, platformsetting.ErrInvalid) {
+		t.Fatal("authorization host conflict accepted", err)
+	}
+	if origins, err := r.PublicOrigins(ctx); err != nil || len(origins) != 2 || origins[1] != "https://example.com" {
+		t.Fatal("public origins", origins, err)
+	}
 	save("project_mcp_origin", "")
 	save("user_auth_redirect_hosts", "")
-	if s, err := r.PublicSite(ctx); err != nil || s.ConsoleURL != "https://console.example.com" {
+	if s, err := r.PublicSite(ctx); err != nil || s.ConsoleURL != "https://console.example.com" || s.PublicURL != "https://www.example.com" {
 		t.Fatal("site did not update", err)
 	}
 	if _, err := r.UpdateConsoleURL(ctx, "https://bad.other.com"); !errors.Is(err, platformsetting.ErrInvalid) {
@@ -108,7 +117,7 @@ func TestWorkstationSettings(t *testing.T) {
 	if _, err := r.UpdateConsoleURL(ctx, "https://new.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := r.ConsoleOrigins(ctx); err != nil || s.Console != "https://new.example.com" || s.OA != "https://oa.example.com" {
+	if s, err := r.ConsoleOrigins(ctx); err != nil || s.Console != "https://new.example.com" || s.OA != "https://oa.example.com" || s.Auth != "https://auth.example.com" {
 		t.Fatal("origins did not follow website", err)
 	}
 	if o, err := r.ProjectMCPOrigin(ctx); err != nil || o != "https://new.example.com" {

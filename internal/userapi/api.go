@@ -67,7 +67,7 @@ type Deps struct {
 	Claims           ClaimStore
 	AuthFlow         AuthorizationFlow
 	RedirectHosts    func(context.Context) ([]string, error)
-	PublicOrigins    []string
+	PublicOrigins    func(context.Context) ([]string, error)
 	Authorizers      adminapi.TenantAuthorizers
 	Profiles         TenantProfileStore
 	Management       ManagementStore

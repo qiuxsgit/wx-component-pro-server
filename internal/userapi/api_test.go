@@ -47,7 +47,7 @@ func newFixture(t *testing.T, publicOrigins ...string) fixture {
 	if err := f.router.SetTrustedProxies(nil); err != nil {
 		t.Fatal(err)
 	}
-	New(Deps{PublicOrigins: publicOrigins, Oplog: f.logs, Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
+	New(Deps{PublicOrigins: func(context.Context) ([]string, error) { return publicOrigins, nil }, Oplog: f.logs, Accounts: f.accounts, Tenants: f.tenants, Settings: fakeSettings{f.settings}, Cache: f.cache,
 		Captcha: fakeCaptcha{}, SMS: f.codes, Sessions: usersession.NewStore(f.sessionCache)}).Register(f.router.Group("/api/v1"))
 	return f
 }
@@ -174,6 +174,26 @@ func TestSMSLoginCreatesAccountOnlyAfterValidCode(t *testing.T) {
 	if got.SubCode != httpx.SubBadCredentials || len(cookies) != 0 {
 		t.Fatalf("password login before setting a password = %+v, cookies=%d", got, len(cookies))
 	}
+}
+
+func TestSiteSessionOriginsChangeWithoutRestart(t *testing.T) {
+	origins := []string{"https://first.example.com"}
+	f := newFixture(t, origins...)
+	check := func(host, want string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/auth/site-session", nil)
+		req.Header.Set("Origin", host)
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != want {
+			t.Fatalf("allowed origin %q, want %q", got, want)
+		}
+	}
+	old := origins[0]
+	check(old, old)
+	origins[0] = "https://next.example.com"
+	check(old, "")
+	check(origins[0], origins[0])
 }
 
 func TestPublicSiteSession(t *testing.T) {

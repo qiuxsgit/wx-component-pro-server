@@ -52,7 +52,7 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 			Hosts: settings.RedirectHosts, Logger: logger,
 		}),
 		RedirectHosts: settings.RedirectHosts,
-		PublicOrigins: cfg.PublicOrigins,
+		PublicOrigins: settings.PublicOrigins,
 		Profiles:      profiles,
 		Authorizers:   handlers,
 		Accounts:      account.NewRepository(db, ids),

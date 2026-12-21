@@ -119,9 +119,6 @@ func New(d Deps) *gin.Engine {
 				httpx.Fail(c, http.StatusInternalServerError, "读取官网设置失败", err)
 				return
 			}
-			if d.User != nil {
-				value.PublicURL = d.User.PublicOrigin()
-			}
 			httpx.OK(c, value)
 		})
 	}

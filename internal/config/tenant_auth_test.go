@@ -1,7 +1,6 @@
 package config_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -18,20 +17,6 @@ func TestTenantAuthConfig(t *testing.T) {
 	t.Setenv("CAPTCHA_PROVIDER", "unsupported")
 	if _, err := config.LoadTenantAuth(); err == nil || !strings.Contains(err.Error(), "CAPTCHA_PROVIDER") {
 		t.Fatalf("unsupported provider err=%v", err)
-	}
-}
-
-func TestTenantPublicOrigins(t *testing.T) {
-	t.Setenv("USER_AUTH_PUBLIC_ORIGINS", " https://www.example.com, ,http://localhost:8082 ")
-	cfg, err := config.LoadTenantAuth()
-	if err != nil || !slices.Equal(cfg.PublicOrigins, []string{"https://www.example.com", "http://localhost:8082"}) {
-		t.Fatalf("origins=%v err=%v", cfg.PublicOrigins, err)
-	}
-	for _, value := range []string{"*", "//example.com", "https://www.example.com/", "https://user@www.example.com", "https://www.example.com?x=1"} {
-		t.Setenv("USER_AUTH_PUBLIC_ORIGINS", value)
-		if _, err := config.LoadTenantAuth(); err == nil || !strings.Contains(err.Error(), "USER_AUTH_PUBLIC_ORIGINS") {
-			t.Errorf("origin %q: err=%v", value, err)
-		}
 	}
 }
 

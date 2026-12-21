@@ -45,10 +45,9 @@ func TestPublicSiteSettings(t *testing.T) {
 	}
 }
 
-func TestPublicSiteUsesFirstConfiguredOrigin(t *testing.T) {
+func TestPublicSiteReturnsConfiguredOrigin(t *testing.T) {
 	d := testDeps()
-	d.PublicSite = siteConfig{}
-	d.User = userapi.New(userapi.Deps{PublicOrigins: []string{"first", "second"}})
+	d.PublicSite = siteConfig{PublicURL: "https://www.example.com"}
 	w := httptest.NewRecorder()
 	router.New(d).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/public/v1/site", nil))
 	var response struct {
@@ -57,7 +56,7 @@ func TestPublicSiteUsesFirstConfiguredOrigin(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Data["public_url"] != "first" {
+	if response.Data["public_url"] != "https://www.example.com" {
 		t.Fatalf("unexpected public site: %s", w.Body)
 	}
 }

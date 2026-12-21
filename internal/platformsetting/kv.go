@@ -88,7 +88,7 @@ func (r *Repository) UpdateSetting(ctx context.Context, key string, value *strin
 		return Setting{}, fmt.Errorf("开始系统设置事务: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // Commit 后事务已关闭。
-	if (key == KeyConsoleOrigin || key == KeyOAConsoleOrigin) && value != nil {
+	if (key == KeyConsoleOrigin || key == KeyOAConsoleOrigin || key == KeyOAAuthOrigin) && value != nil {
 		normalized, err := normalizeSettingValue(key, *value)
 		if err != nil {
 			return Setting{}, err
@@ -199,6 +199,14 @@ func normalizeSettingValue(key, value string) (string, error) {
 		return strconv.Itoa(n), nil
 	case KeyPlatformName:
 		return NormalizePlatformName(value)
+	case KeyPublicOrigins:
+		return normalizePublicOrigins(value)
+	case KeyOAAuthOrigin:
+		origin, err := normalizeSiteOrigin(value, true)
+		if err != nil {
+			return "", fmt.Errorf("%w: 请填写公众号网页授权的 HTTPS 根地址", ErrInvalid)
+		}
+		return origin, nil
 	case KeyConsoleOrigin, KeyOAConsoleOrigin, KeyProjectMCPOrigin:
 		origin, err := NormalizeConsoleURL(value)
 		if err != nil || key == KeyOAConsoleOrigin && origin != "" && consoleSite(origin) == "" {

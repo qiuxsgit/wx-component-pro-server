@@ -2,16 +2,12 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"regexp"
-	"strings"
 )
 
 type TenantAuthConfig struct {
-	PublicOrigins   []string
 	CaptchaProvider string
 
 	OAKey        string
@@ -23,17 +19,6 @@ type TenantAuthConfig struct {
 func LoadTenantAuth() (TenantAuthConfig, error) {
 	c := TenantAuthConfig{
 		CaptchaProvider: env("CAPTCHA_PROVIDER", "image"),
-	}
-	for value := range strings.SplitSeq(os.Getenv("USER_AUTH_PUBLIC_ORIGINS"), ",") {
-		origin := strings.TrimSpace(value)
-		if origin == "" {
-			continue
-		}
-		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || origin != u.Scheme+"://"+u.Host {
-			return TenantAuthConfig{}, fmt.Errorf("USER_AUTH_PUBLIC_ORIGINS 须填写完整 HTTP(S) 来源：%q", origin)
-		}
-		c.PublicOrigins = append(c.PublicOrigins, strings.ToLower(origin))
 	}
 	if c.CaptchaProvider != "image" {
 		return TenantAuthConfig{}, errors.New("CAPTCHA_PROVIDER 当前仅支持 image")

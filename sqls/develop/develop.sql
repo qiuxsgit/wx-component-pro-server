@@ -1033,3 +1033,12 @@ WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='user_auth_redire
 INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
 SELECT -13, NULL, 'project_mcp_origin', '', '个人 MCP 来源，留空跟随微信工作台', NOW(6), NOW(6)
 WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='project_mcp_origin');
+
+-- 官网来源和公众号网页授权地址按环境在系统设置中填写，重复执行保留已配置值。
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -14, NULL, 'user_auth_public_origins', '', '官网登录态查询的来源列表，首项作为官网入口', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='user_auth_public_origins');
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -15, NULL, 'oa_auth_origin', '', '公众号网页授权与 H5 回跳的 HTTPS 根地址', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='oa_auth_origin');
