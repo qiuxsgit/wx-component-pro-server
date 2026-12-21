@@ -8,14 +8,16 @@
 
 ## 简介与边界
 
-本服务只做微信服务商通道：
+本服务支撑一个微信第三方平台和多个客户工作空间，为平台管理端、微信工作台和官网提供接口。
 
 - 接收 `component_verify_ticket`，签发并提前续期服务商令牌与授权方令牌。
 - 授权链路：预授权码、授权页链接、授权回调，以及授权、更新授权、取消授权三类事件。
-- 回调接收：验签、解密、幂等、落流水。授权方的业务消息转发给下游，下游的被动回复加密后回给微信。
+- 回调接收与分发。服务商负责验签、解密、幂等和流水，公众号服务匹配自动回复，服务商负责下游转发和回复加密。
 - 代小程序开发：代码模板库、上传体验版、提审、发布、回退、服务器域名、隐私协议。
+- 工作空间管理。提供客户登录、成员权限、微信账号归属、访问密钥、项目资料库和点数管理。
+- 公众号协作。向[公众号服务](https://gitee.com/qiuxsgit/wx-component-pro-oa-server)提供会话核验、授权令牌和网页授权换码。图文、菜单、自动回复及运营数据由公众号服务管理。
 
-用户体系、邀请关系、返利、会话签发都归下游业务服务。`code2session` 只返回 `openid`、`unionid`、`session_key`，不建用户、不发 token。
+授权方的终端用户、业务邀请、返利和业务会话由下游管理。`code2session` 只返回 `openid`、`unionid` 和 `session_key`。
 
 逐项能力清单见 [`FEATURES.md`](FEATURES.md)，能力全集与实施阶段见工作区的 [`docs/capability-inventory.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/capability-inventory.md)。
 
@@ -38,7 +40,12 @@ wx-component-pro-server/
 │   ├── server/main.go        入口：装配 config / DB / cache / router，优雅关闭
 │   └── admin-cli/main.go     运维 CLI，所有一次性脚本都作为它的子命令
 ├── internal/
-│   ├── <domain>/             业务域，handler.go → service.go → repository.go → model.go
+│   ├── bootstrap/            运行时装配和服务商能力
+│   ├── userapi/              /api/v1 工作台、访问密钥和公众号服务接口
+│   ├── oaclient/             向公众号服务发送事件与消息
+│   ├── project/              项目和资料库
+│   ├── mcp/                  平台 MCP
+│   ├── projectmcp/           工作台项目 MCP
 │   ├── innerapi/             /inner 内网接口
 │   ├── adminapi/             /api/admin/v1 管理端接口
 │   ├── opsapi/               /ops 运维接口
@@ -60,7 +67,15 @@ wx-component-pro-server/
 └── .env.example              配置模板
 ```
 
-其余业务域：`component`（票据与服务商令牌）、`authorizer`、`authflow`（授权链路）、`token`（令牌缓存与刷新）、`mpdev` 与 `mpversion`（代小程序开发）、`reconcile`（对账）、`setup` 与 `systemconfig`（首次初始化与服务商配置）、`adminuser` 与 `adminsession`（管理员账号与会话）、`tokenaudit`（令牌申请审计）、`bootstrap`（运行时装配）。
+主要业务包位于 [internal/](internal/)。
+
+| 业务 | 目录 |
+| --- | --- |
+| 客户账号、会话与成员权限 | `account/`、`usersession/`、`tenant/`、`tenantperm/` |
+| 平台管理员、初始化与配置 | `adminuser/`、`adminsession/`、`setup/`、`systemconfig/`、`platformsetting/` |
+| 票据、授权方、授权流程、令牌和对账 | `component/`、`authorizer/`、`authflow/`、`token/`、`tokenaudit/`、`reconcile/` |
+| 小程序注册、开发和发布 | `mpregistration/`、`mpdev/`、`mpversion/` |
+| AI 编辑、点数和用量 | `oaedit/`、`aicredit/` |
 
 依赖方向固定为 handler → service → repository，不跳层、不反向 import。DB、cache、config、logger 都通过构造器注入，没有全局状态。
 
@@ -74,6 +89,12 @@ wx-component-pro-server/
 | `POST /wx/isv/callback`、`POST /wx/isv/app/:appid/callback` | 微信 | 无信封，三条出口见下表 | 无。报文用 `msg_signature` 验签 |
 | `/inner/*` | 下游业务服务 | `{"code":0,"msg":"","data":...}`，`code` 非 0 即失败，错误码 1001–1005 | **无**，只靠网络隔离，不能对公网暴露。未初始化时统一返回 `1005` |
 | `/api/admin/v1/*` | 管理端 | HTTP 恒 200。成功 `{"code":200,"data":...}`，失败 `{"code":4xx/5xx,"message":...,"requestId":...}` | `setup/*` 与 `auth/login` 不要求会话；其余要求管理员会话 Cookie，未初始化时返回 `403` |
+| `/api/public/v1/site` | 官网与工作台 | 标准信封 | 公开品牌和站点配置 |
+| `/api/v1/tenants/*` | 微信工作台 | 普通 JSON 接口使用标准信封 | 工作台会话、工作空间和成员权限 |
+| `/api/v1/integration/authorizer-access-token` | 下游服务 | 标准信封 | 工作空间访问密钥签名 |
+| `/api/v1/internal/oa/*` | 公众号服务 | 服务间接口 | 内网签名调用，禁止公网访问 |
+| `/mcp`、`/api/v1/mcp` | 平台与项目 MCP 客户端 | Streamable HTTP / JSON-RPC | 分别校验平台和个人 Bearer 令牌 |
+| `POST /callback/toapis` | ToAPIs 图片任务回执 | Webhook 响应 | HMAC 签名 |
 | `/ops/*` | 定时任务 | 同管理端 | `X-Ops-Token` 请求头。`OPS_TOKEN` 未配置时整组不注册 |
 
 `/inner` 的 `code:0` 信封是对下游的固定契约，与管理端的 `code:200` 刻意不同，不要统一。接口清单、参数与错误码含义见工作区的 [`docs/integration.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/integration.md)，管理端接口全表见 [`docs/code-map/server.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/code-map/server.md)。
@@ -126,9 +147,10 @@ wx-component-pro-server/
 
    `LOG_FILE` 留空时日志写 stdout。`.env` 已被 git 忽略，不要提交。
 
-4. 启动：
+4. 建表后初始化平台设置，再启动服务。
 
    ```bash
+   go run ./cmd/admin-cli migrate-platform-settings
    go run ./cmd/server
    ```
 
@@ -144,7 +166,7 @@ wx-component-pro-server/
 
 升级旧实例时，从执行增量 SQL 前到新服务端和管理端切换完成，暂停修改 AI 配置。先执行发布增量 SQL。有数据库模型绑定的实例会自动迁移。仅用 `OFFICIAL_AI_ENDPOINT`、`OFFICIAL_AI_MODEL` 和 `OFFICIAL_AI_API_KEY` 配置旧实例的，在 SQL 成功后、切换流量前使用同一部署配置运行 `admin-cli import-official-ai`。命令可重跑，已停用或删除的 Agent 不会被重建。内网网关仍需保留 `OFFICIAL_AI_ENDPOINT` 以复用部署信任配置。旧根地址和 `/v1` 作为 API 基础地址拼接模型目录与对话路径。旧完整调用路径继续用于对话，模型目录按提供商的基础地址读取。
 
-全部配置来自环境变量。服务端与 `admin-cli` 启动时会自己找 `.env`：先看 `ENV_FILE`，再看可执行文件上一级目录，最后看当前目录。已经存在的环境变量优先。
+进程启动配置来自环境变量，平台业务配置由管理端维护。服务端与 `admin-cli` 启动时会自己找 `.env`：先看 `ENV_FILE`，再看可执行文件上一级目录，最后看当前目录。已经存在的环境变量优先。
 
 | 变量 | 说明 |
 |------|------|
@@ -154,6 +176,7 @@ wx-component-pro-server/
 | `PORT` | 监听端口，默认 `8080` |
 | `LOG_FILE` | 留空写 stdout；生产填绝对路径，应用内轮转 |
 | `SETUP_TOKEN_FILE` | 初始 token 落盘路径，生产填绝对路径，初始化完成后自动删除 |
+| `OA_SERVICE_URL`、`OA_INBOUND_ACCESS_KEY`、`OA_INBOUND_ACCESS_SECRET` | 公众号服务地址和成对配置的服务间凭据，见[公众号部署](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/develop/docs/oa-deployment.md) |
 | `OPS_TOKEN` | `/ops` 的密钥。留空则 `/ops` 整组不注册 |
 | `DISPATCH_TIMEOUT_MS` | 事件下推的整体超时，默认 `3500`，取值 1–5000 |
 | `GOMEMLIMIT` | Go 运行时读取，生产每台按内存现算，写在 `$APP_DIR/.env.host` |
@@ -180,6 +203,8 @@ bin/admin-cli sync-authorizers                 # 部署目录下
 `sync-authorizers [--dry-run]` 拉取微信侧全部已授权的 appid，与本地库对账，只读不写库。`--dry-run` 为将来预留，目前不改变行为。输出的三类结论及处理方法见 [`docs/deployment.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/deployment.md) 第 8.1 节。
 
 `execute-sql --file PATH [--count]` 逐条执行发布 SQL，只需要数据库配置。`--count` 只解析并输出语句数。
+
+`migrate-platform-settings` 初始化或迁移平台额度和运营配置。升级旧版 AI 环境变量配置时使用 `import-official-ai`。
 
 其它运维操作不在 `admin-cli` 里：
 

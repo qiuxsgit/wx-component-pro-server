@@ -8,14 +8,16 @@ This repository is a submodule of [wx-component-pro](https://gitee.com/qiuxsgit/
 
 ## Scope
 
-This service only handles the third-party platform channel:
+The server supports one provider and multiple customer workspaces. It serves the admin console, WeChat Workbench and public website.
 
 - Receives `component_verify_ticket`; issues and renews the component token and authorizer tokens ahead of expiry.
 - Authorization flow: pre-auth code, authorization page URL, authorization callback, and the authorized / updateauthorized / unauthorized events.
-- Callback intake: signature check, decryption, idempotency, event log. Authorizer business messages are forwarded to downstream services, and their passive replies are encrypted and returned to WeChat.
+- The provider verifies, decrypts, deduplicates and records callbacks. The Official Account service matches automatic replies. The provider forwards events and encrypts replies for WeChat.
 - Mini Program development on behalf of authorizers: code template library, uploading trial versions, submitting for review, releasing, rolling back, server domains, privacy settings.
+- Workspace management includes customer sign-in, permissions, account ownership, access keys, project resources and credits.
+- The [Official Account service](https://gitee.com/qiuxsgit/wx-component-pro-oa-server) manages articles, menus, automatic replies and operational data. The provider validates sessions, supplies tokens and exchanges WeChat OAuth codes.
 
-User accounts, referrals, rebates and session issuing belong to downstream business services. `code2session` only returns `openid`, `unionid` and `session_key`. It does not create users or issue tokens.
+Downstream applications manage end users, referrals, rebates and business sessions. `code2session` returns only `openid`, `unionid` and `session_key`.
 
 The per-feature list is in [`FEATURES.md`](FEATURES.md). The full capability inventory and phases are in the workspace's [`docs/capability-inventory.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/capability-inventory.md).
 
@@ -38,7 +40,12 @@ wx-component-pro-server/
 │   ├── server/main.go        entry point: wires config / DB / cache / router, graceful shutdown
 │   └── admin-cli/main.go     ops CLI; every one-off script is a subcommand here
 ├── internal/
-│   ├── <domain>/             business domains: handler.go → service.go → repository.go → model.go
+│   ├── bootstrap/            runtime wiring and provider services
+│   ├── userapi/              /api/v1 workspaces, access keys and Official Account integration
+│   ├── oaclient/             event delivery to the Official Account service
+│   ├── project/              projects and resources
+│   ├── mcp/                  platform MCP
+│   ├── projectmcp/           workspace project MCP
 │   ├── innerapi/             /inner intranet API
 │   ├── adminapi/             /api/admin/v1 admin console API
 │   ├── opsapi/               /ops ops API
@@ -60,7 +67,15 @@ wx-component-pro-server/
 └── .env.example              configuration template
 ```
 
-Other domains: `component` (ticket and component token), `authorizer`, `authflow` (authorization flow), `token` (token cache and refresh), `mpdev` and `mpversion` (Mini Program development), `reconcile`, `setup` and `systemconfig` (first-run setup and platform config), `adminuser` and `adminsession` (admin account and sessions), `tokenaudit` (token request audit), `bootstrap` (runtime wiring).
+Key packages under [internal/](internal/) include the following.
+
+| Domain | Directories |
+| --- | --- |
+| Customer accounts, sessions and permissions | `account/`, `usersession/`, `tenant/`, `tenantperm/` |
+| Administrators, setup and configuration | `adminuser/`, `adminsession/`, `setup/`, `systemconfig/`, `platformsetting/` |
+| Tickets, authorizers, authorization, tokens and reconciliation | `component/`, `authorizer/`, `authflow/`, `token/`, `tokenaudit/`, `reconcile/` |
+| Mini Program registration, development and releases | `mpregistration/`, `mpdev/`, `mpversion/` |
+| AI editing, credits and usage | `oaedit/`, `aicredit/` |
 
 Dependencies always flow handler → service → repository. No layer skipping, no reverse imports. DB, cache, config and logger are injected through constructors; there is no global state.
 
@@ -74,6 +89,12 @@ Routes are registered in `internal/router/router.go`. Each group has its own res
 | `POST /wx/isv/callback`, `POST /wx/isv/app/:appid/callback` | WeChat | no envelope; three outcomes, see below | none; messages are verified with `msg_signature` |
 | `/inner/*` | downstream services | `{"code":0,"msg":"","data":...}`; any non-zero `code` is a failure; error codes 1001–1005 | **none**. Protected only by network isolation and must not be reachable from the internet. Returns `1005` before setup |
 | `/api/admin/v1/*` | admin console | HTTP is always 200. Success `{"code":200,"data":...}`, failure `{"code":4xx/5xx,"message":...,"requestId":...}` | `setup/*` and `auth/login` need no session; everything else needs the admin session cookie and returns `403` before setup |
+| `/api/public/v1/site` | Website and Workbench | Standard envelope | Public branding and site configuration |
+| `/api/v1/tenants/*` | WeChat Workbench | Standard envelope for regular JSON endpoints | Workspace session, membership and permissions |
+| `/api/v1/integration/authorizer-access-token` | Downstream services | Standard envelope | Workspace access key signature |
+| `/api/v1/internal/oa/*` | Official Account service | Service API | Signed requests over the private network only |
+| `/mcp`, `/api/v1/mcp` | Platform and project MCP clients | Streamable HTTP / JSON-RPC | Platform and personal bearer tokens respectively |
+| `POST /callback/toapis` | ToAPIs image jobs | Webhook response | HMAC signature |
 | `/ops/*` | scheduled jobs | same as admin | `X-Ops-Token` header. The whole group is not registered when `OPS_TOKEN` is empty |
 
 The `code:0` envelope of `/inner` is a fixed contract with downstream services. It differs from the admin `code:200` envelope on purpose; do not unify them. Endpoints, parameters and error codes are documented in the workspace's [`docs/integration.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/integration.md). The full admin endpoint table is in [`docs/code-map/server.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/code-map/server.md).
@@ -126,9 +147,10 @@ You need Go 1.25.7, Docker and `openssl`. Run the commands below from the root o
 
    With `LOG_FILE` empty, logs go to stdout. `.env` is ignored by git; never commit it.
 
-4. Start the server:
+4. Initialize platform settings after creating the tables, then start the server.
 
    ```bash
+   go run ./cmd/admin-cli migrate-platform-settings
    go run ./cmd/server
    ```
 
@@ -140,7 +162,7 @@ When done, `docker rm -f -v wxcp-dev-mysql wxcp-dev-redis` removes both containe
 
 ## Configuration
 
-All configuration comes from environment variables. The server and `admin-cli` look for `.env` themselves: first `ENV_FILE`, then the parent of the executable's directory, then the current directory. Variables already set in the environment win.
+Environment variables configure the process. Administrators maintain platform settings in the admin console. The server and `admin-cli` look for `.env` themselves: first `ENV_FILE`, then the parent of the executable's directory, then the current directory. Variables already set in the environment win.
 
 | Variable | Notes |
 |----------|-------|
@@ -150,6 +172,7 @@ All configuration comes from environment variables. The server and `admin-cli` l
 | `PORT` | Listen port, default `8080` |
 | `LOG_FILE` | Empty means stdout; in production use an absolute path, rotated in-app |
 | `SETUP_TOKEN_FILE` | Where the initial setup token is written; absolute path in production; deleted after setup |
+| `OA_SERVICE_URL`, `OA_INBOUND_ACCESS_KEY`, `OA_INBOUND_ACCESS_SECRET` | Official Account service address and paired service credentials. See [deployment](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/develop/docs/oa-deployment.md). |
 | `OPS_TOKEN` | Key for `/ops`. When empty, the `/ops` group is not registered |
 | `DISPATCH_TIMEOUT_MS` | Overall timeout for event dispatch, default `3500`, range 1–5000 |
 | `GOMEMLIMIT` | Read by the Go runtime. Compute per production host from its memory and put it in `$APP_DIR/.env.host` |
@@ -174,6 +197,8 @@ bin/admin-cli sync-authorizers                 # in the deploy directory
 ```
 
 `sync-authorizers [--dry-run]` fetches every authorized appid from WeChat and compares the list with the local database. It is read-only. `--dry-run` is reserved for the future and changes nothing today. The three kinds of findings and what to do about them are in section 8.1 of [`docs/deployment.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/deployment.md).
+
+`migrate-platform-settings` initializes or migrates platform quotas and operational settings. Use `import-official-ai` to import legacy AI environment settings.
 
 `execute-sql --file PATH [--count]` runs release SQL statement by statement using the database settings. `--count` parses the file and prints the statement count without connecting.
 
