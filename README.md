@@ -255,4 +255,4 @@ go test ./...
 
 ## 许可证
 
-[GPL-3.0](LICENSE)
+[AGPL-3.0-only](LICENSE)
