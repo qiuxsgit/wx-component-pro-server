@@ -147,9 +147,11 @@ func TestPromptSnapshotReload(t *testing.T) {
 	}
 }
 
+const agentSeedSQL = "sqls/release/v0.0.30.sql"
+
 // The test fixture comes from the SQL seed. Runtime code never loads files.
 func defaultPrompts() PromptSnapshot {
-	data, err := os.ReadFile("../../sqls/develop/develop.sql")
+	data, err := os.ReadFile("../../" + agentSeedSQL)
 	if err != nil {
 		panic(err)
 	}

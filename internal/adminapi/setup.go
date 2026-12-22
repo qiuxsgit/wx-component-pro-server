@@ -10,6 +10,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 )
 
@@ -82,12 +83,13 @@ func (a *API) setupComplete(c *gin.Context) {
 	}
 
 	var req struct {
-		Username       string `json:"username"`
-		Password       string `json:"password"`
-		ComponentAppID string `json:"component_appid"`
-		AppSecret      string `json:"app_secret"`
-		Token          string `json:"token"`
-		EncodingAESKey string `json:"encoding_aes_key"`
+		Username             string `json:"username"`
+		Password             string `json:"password"`
+		ComponentAppID       string `json:"component_appid"`
+		AppSecret            string `json:"app_secret"`
+		Token                string `json:"token"`
+		EncodingAESKey       string `json:"encoding_aes_key"`
+		WeChatCallbackOrigin string `json:"wechat_callback_origin"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
@@ -104,9 +106,15 @@ func (a *API) setupComplete(c *gin.Context) {
 		}
 	}
 
+	origin, err := platformsetting.NormalizeWeChatCallbackOrigin(req.WeChatCallbackOrigin)
+	if err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	err = a.d.Setup.Complete(ctx, setup.CompleteInput{
-		Username: req.Username,
-		Password: req.Password,
+		WeChatCallbackOrigin: origin,
+		Username:             req.Username,
+		Password:             req.Password,
 		Cred: config.ComponentConfig{
 			AppID:          req.ComponentAppID,
 			AppSecret:      req.AppSecret,

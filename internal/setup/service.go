@@ -31,7 +31,7 @@ var (
 
 // Store persists the initial configuration and owner in a single transaction.
 type Store interface {
-	Initialize(ctx context.Context, username, hash string, row *systemconfig.Row) error
+	Initialize(ctx context.Context, username, hash string, row *systemconfig.Row, callbackOrigin string) error
 }
 
 // Deps 是 Service 的依赖。
@@ -53,9 +53,10 @@ func NewService(d Deps) *Service { return &Service{d: d} }
 
 // CompleteInput 是完成初始化所需的全部输入。
 type CompleteInput struct {
-	Username string
-	Password string
-	Cred     config.ComponentConfig
+	Username             string
+	Password             string
+	Cred                 config.ComponentConfig
+	WeChatCallbackOrigin string
 }
 
 // Initialized 判断系统是否已完成初始化。
@@ -157,7 +158,7 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput) error {
 	if err != nil {
 		return err
 	}
-	if err := s.d.Store.Initialize(ctx, in.Username, hash, row); err != nil {
+	if err := s.d.Store.Initialize(ctx, in.Username, hash, row, in.WeChatCallbackOrigin); err != nil {
 		if errors.Is(err, systemconfig.ErrAlreadyInitialized) {
 			return ErrAlreadyInitialized
 		}

@@ -139,8 +139,9 @@ func (f *fakeCredLoader) Load(_ context.Context) (config.ComponentConfig, error)
 
 // fakeSysConfigStore 实现 systemconfig.Store。
 type fakeSysConfigStore struct {
-	mu  sync.Mutex
-	row *systemconfig.Row
+	mu             sync.Mutex
+	row            *systemconfig.Row
+	callbackOrigin string
 
 	createErr error
 	saveErr   error
@@ -201,8 +202,12 @@ func (f *fakeSysConfigStore) Save(_ context.Context, r *systemconfig.Row) error 
 	return nil
 }
 
-func (f *fakeSysConfigStore) Initialize(ctx context.Context, _, _ string, row *systemconfig.Row) error {
-	return f.Create(ctx, row)
+func (f *fakeSysConfigStore) Initialize(ctx context.Context, _, _ string, row *systemconfig.Row, callbackOrigin string) error {
+	if err := f.Create(ctx, row); err != nil {
+		return err
+	}
+	f.callbackOrigin = callbackOrigin
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +310,17 @@ func (ts *testService) service() *setup.Service {
 		Logger:    ts.logger,
 		TokenFile: ts.tokenFile,
 	})
+}
+
+func TestCompletePersistsCallbackOrigin(t *testing.T) {
+	ts := newTestService(t)
+	const origin = "https://wx.example.com"
+	err := ts.service().Complete(context.Background(), setup.CompleteInput{
+		Username: "admin", Password: testPassword, Cred: validCred(), WeChatCallbackOrigin: origin,
+	})
+	if err != nil || ts.sysStore.callbackOrigin != origin {
+		t.Fatalf("callback origin = %q, err = %v", ts.sysStore.callbackOrigin, err)
+	}
 }
 
 // TestCompleteSaveFailureLeavesRegistryUninitialized 是本次修复的回归护栏。

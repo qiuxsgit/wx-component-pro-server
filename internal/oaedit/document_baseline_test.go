@@ -63,7 +63,7 @@ func fragmentFile(key string) string {
 func TestDocumentBaseline(t *testing.T) {
 	root := acceptanceWorkspaceRoot(t)
 	docsDir := filepath.Join(root, "docs", "ai-agents")
-	sqlPath := filepath.Join(root, "wx-component-pro-server", "sqls", "develop", "develop.sql")
+	sqlPath := filepath.Join(root, "wx-component-pro-server", agentSeedSQL)
 	if _, err := os.Stat(docsDir); err != nil {
 		t.Fatalf("workspace Agent documents unavailable: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestDocumentBaseline(t *testing.T) {
 func TestDocumentBaselineProfileUpgrade(t *testing.T) {
 	root := acceptanceWorkspaceRoot(t)
 	db, name := openDisposableBaselineDB(t)
-	statements, err := agentBaselineMigrationStatements(t, filepath.Join(root, "wx-component-pro-server", "sqls", "develop", "develop.sql"))
+	statements, err := agentBaselineMigrationStatements(t, filepath.Join(root, "wx-component-pro-server", agentSeedSQL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestDocumentBaselineProfileUpgrade(t *testing.T) {
 func TestDocumentBaselineSQLReplayPreservesRuntimeChanges(t *testing.T) {
 	root := acceptanceWorkspaceRoot(t)
 	db, databaseName := openDisposableBaselineDB(t)
-	statements, err := agentBaselineMigrationStatements(t, filepath.Join(root, "wx-component-pro-server", "sqls", "develop", "develop.sql"))
+	statements, err := agentBaselineMigrationStatements(t, filepath.Join(root, "wx-component-pro-server", agentSeedSQL))
 	if err != nil {
 		t.Fatal(err)
 	}

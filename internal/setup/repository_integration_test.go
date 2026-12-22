@@ -48,13 +48,22 @@ func TestInitializeCreatesOnlyOneOwner(t *testing.T) {
 			name = "same username"
 		}
 		t.Run(name, func(t *testing.T) {
-			_, users, _, repo := initFixture(t)
+			db, users, _, repo := initFixture(t)
 			ctx := context.Background()
 			names := []string{"setup-test-first", "setup-test-second"}
 			if same {
 				names[1] = names[0]
 			}
 			rows := []*systemconfig.Row{initRow(t), initRow(t)}
+			origins := []string{"https://one.example.com", "https://two.example.com"}
+			var previous string
+			const readOrigin = "SELECT config_value FROM system_config WHERE config_key='wechat_callback_origin'"
+			if err := db.QueryRow(readOrigin).Scan(&previous); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				testdb.Exec(t, db, "UPDATE system_config SET config_value=? WHERE config_key='wechat_callback_origin'", previous)
+			})
 			hashes := []string{"first-hash", "second-hash"}
 			errs := make([]error, 2)
 			start := make(chan struct{})
@@ -62,7 +71,7 @@ func TestInitializeCreatesOnlyOneOwner(t *testing.T) {
 			for i := range names {
 				go func() {
 					<-start
-					errs[i] = repo.Initialize(ctx, names[i], hashes[i], rows[i])
+					errs[i] = repo.Initialize(ctx, names[i], hashes[i], rows[i], origins[i])
 					done <- i
 				}()
 			}
@@ -75,6 +84,10 @@ func TestInitializeCreatesOnlyOneOwner(t *testing.T) {
 			}
 			if errs[winner] != nil || !errors.Is(errs[1-winner], systemconfig.ErrAlreadyInitialized) {
 				t.Fatalf("concurrent initialization returned %v", errs)
+			}
+			var saved string
+			if err := db.QueryRow(readOrigin).Scan(&saved); err != nil || saved != origins[winner] {
+				t.Fatalf("winning callback origin = %q, err = %v", saved, err)
 			}
 			list, err := users.List(ctx)
 			if err != nil || len(list) != 1 || list[0].Role != adminuser.RoleOwner || list[0].Username != names[winner] || list[0].PasswordHash != hashes[winner] {
@@ -94,13 +107,13 @@ func TestInitializeRollsBackConfigOnAccountFailure(t *testing.T) {
 	db, _, cfg, repo := initFixture(t)
 	ctx := context.Background()
 	failing := setup.NewRepository(db, adminuser.NewRepository(db, idgen.New(failingCounter{}, 1, 1)), cfg)
-	if err := failing.Initialize(ctx, "setup-test-owner", "hash", initRow(t)); err == nil {
+	if err := failing.Initialize(ctx, "setup-test-owner", "hash", initRow(t), ""); err == nil {
 		t.Fatal("initialization succeeded with a failing ID generator")
 	}
 	if _, err := cfg.Get(ctx); !errors.Is(err, systemconfig.ErrNotInitialized) {
 		t.Fatalf("rolled-back config error = %v", err)
 	}
-	if err := repo.Initialize(ctx, "setup-test-owner", "hash", initRow(t)); err != nil {
+	if err := repo.Initialize(ctx, "setup-test-owner", "hash", initRow(t), ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -116,7 +129,7 @@ func TestInitializeDisablesOtherLegacyAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Initialize(ctx, owner.Username, "new", initRow(t)); err != nil {
+	if err := repo.Initialize(ctx, owner.Username, "new", initRow(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	current, err := users.GetByID(ctx, owner.ID)
@@ -141,13 +154,13 @@ func TestRecoverConfigKeepsAdminAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	testdb.Exec(t, db, "UPDATE admin_user SET role='owner' WHERE id=?", owner.ID)
-	if err := repo.Initialize(ctx, other.Username, "new", initRow(t)); !errors.Is(err, adminuser.ErrOwnerRequired) {
+	if err := repo.Initialize(ctx, other.Username, "new", initRow(t), ""); !errors.Is(err, adminuser.ErrOwnerRequired) {
 		t.Fatalf("recovery using sub-admin error = %v", err)
 	}
 	if _, err := cfg.Get(ctx); !errors.Is(err, systemconfig.ErrNotInitialized) {
 		t.Fatalf("failed recovery left config: %v", err)
 	}
-	if err := repo.Initialize(ctx, "SETUP-TEST-OWNER", "new", initRow(t)); err != nil {
+	if err := repo.Initialize(ctx, "SETUP-TEST-OWNER", "new", initRow(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	current, err := users.GetByID(ctx, owner.ID)
@@ -168,11 +181,11 @@ func TestInitializeAndRecoverWithSystemSettings(t *testing.T) {
 	if _, err := cfg.Get(ctx); !errors.Is(err, systemconfig.ErrNotInitialized) {
 		t.Fatalf("setting makes service appear initialized: %v", err)
 	}
-	if err := repo.Initialize(ctx, "setup-test-owner", "first-hash", initRow(t)); err != nil {
+	if err := repo.Initialize(ctx, "setup-test-owner", "first-hash", initRow(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	testdb.Exec(t, db, "DELETE FROM system_config WHERE singleton='X'")
-	if err := repo.Initialize(ctx, "setup-test-owner", "new-hash", initRow(t)); err != nil {
+	if err := repo.Initialize(ctx, "setup-test-owner", "new-hash", initRow(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	var value string

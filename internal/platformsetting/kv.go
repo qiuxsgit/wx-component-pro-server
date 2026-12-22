@@ -14,15 +14,16 @@ import (
 )
 
 const (
-	KeyTenantQuotaDefault  = "tenant_quota_default"
-	KeySMSDailyLimit       = "sms_daily_limit"
-	KeyPlatformName        = "platform_name"
-	KeyGFSURL              = "gfs_url"
-	KeyGFSAppID            = "gfs_app_id"
-	KeyGFSAppSecret        = "gfs_app_secret"
-	KeyGFSPublicReadSecret = "gfs_public_read_secret"
-	KeyPlatformBaseURL     = "platform_base_url"
-	KeyToAPIsCallbackURL   = "toapis_callback_url"
+	KeyTenantQuotaDefault   = "tenant_quota_default"
+	KeySMSDailyLimit        = "sms_daily_limit"
+	KeyPlatformName         = "platform_name"
+	KeyGFSURL               = "gfs_url"
+	KeyGFSAppID             = "gfs_app_id"
+	KeyGFSAppSecret         = "gfs_app_secret"
+	KeyGFSPublicReadSecret  = "gfs_public_read_secret"
+	KeyPlatformBaseURL      = "platform_base_url"
+	KeyToAPIsCallbackURL    = "toapis_callback_url"
+	KeyWeChatCallbackOrigin = "wechat_callback_origin"
 )
 
 var ErrSettingNotFound = errors.New("系统设置项不存在")
@@ -189,6 +190,14 @@ func NormalizePlatformName(value string) (string, error) {
 	return value, nil
 }
 
+func NormalizeWeChatCallbackOrigin(value string) (string, error) {
+	origin, err := normalizeSiteOrigin(value, true)
+	if err != nil {
+		return "", fmt.Errorf("%w: 请填写微信回调的 HTTPS 根地址，不含路径、查询参数或片段", ErrInvalid)
+	}
+	return origin, nil
+}
+
 func normalizeSettingValue(key, value string) (string, error) {
 	switch key {
 	case KeyTenantQuotaDefault, KeySMSDailyLimit:
@@ -201,6 +210,8 @@ func normalizeSettingValue(key, value string) (string, error) {
 		return NormalizePlatformName(value)
 	case KeyPublicOrigins:
 		return normalizePublicOrigins(value)
+	case KeyWeChatCallbackOrigin:
+		return NormalizeWeChatCallbackOrigin(value)
 	case KeyOAAuthOrigin:
 		origin, err := normalizeSiteOrigin(value, true)
 		if err != nil {

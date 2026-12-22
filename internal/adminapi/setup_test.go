@@ -172,6 +172,20 @@ func TestSetupUnlockThenCompleteSucceeds(t *testing.T) {
 	}
 }
 
+func TestSetupRejectsCallbackPath(t *testing.T) {
+	r := newTestRouter(t, testEnv{setupToken: "goodtoken"})
+	unlock := do(r, http.MethodPost, "/api/admin/v1/setup/unlock", `{"token":"goodtoken"}`)
+	cookie := findCookie(t, unlock, adminsession.CookieSetup)
+	body := `{"username":"admin","password":"correct-horse-battery",
+		"component_appid":"wx1234567890abcdef","app_secret":"s","token":"t",
+		"encoding_aes_key":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		"wechat_callback_origin":"https://wx.example.com/wx/isv/callback"}`
+	e := decode(t, doWithCookie(r, http.MethodPost, "/api/admin/v1/setup/complete", body, cookie))
+	if e.Code != http.StatusBadRequest || !strings.Contains(e.Message, "微信回调") {
+		t.Fatalf("invalid callback origin: %+v", e)
+	}
+}
+
 func TestSetupRecoveryRequiresOwner(t *testing.T) {
 	r := newTestRouter(t, testEnv{setupToken: "goodtoken", setupCompleteErr: fmt.Errorf("restore: %w", adminuser.ErrOwnerRequired)})
 	unlock := do(r, http.MethodPost, "/api/admin/v1/setup/unlock", `{"token":"goodtoken"}`)
