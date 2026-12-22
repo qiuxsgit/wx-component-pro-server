@@ -5,8 +5,4 @@
 -- 约定：禁止使用外键约束，参照完整性与级联删除一律由应用层保证（仅建索引）。
 -- 说明：本文件只放**上次归档之后**新增的 DDL，对存量库整份跑即可。
 --       攒够一轮后用 /sql-archive 冻结成 release/v<version>.sql，本文件重置为本占位。
--- 上次归档：v0.0.30（已固化为 release/v0.0.30.sql）。
-
-INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
-SELECT -16, NULL, 'wechat_callback_origin', '', '微信开放平台授权事件和消息回调的 HTTPS 根地址', NOW(6), NOW(6)
-WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='wechat_callback_origin');
+-- 上次归档：v0.0.40（已固化为 release/v0.0.40.sql）。
