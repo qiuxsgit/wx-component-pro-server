@@ -99,3 +99,67 @@ func TestNonReplyEventsAlwaysReachDownstream(t *testing.T) {
 		t.Fatal(f.calls)
 	}
 }
+
+func TestFanDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		event        string
+		attempt      callback.Attempt
+		reply, calls string
+	}{
+		{"subscribe", callback.AttemptInitial, "welcome", "/fans/reply"},
+		{"unsubscribe", callback.AttemptInitial, "forward", "/fans"},
+		{"subscribe", callback.AttemptReplay, "forward", ""},
+		{"unsubscribe", callback.AttemptReplay, "forward", ""},
+	} {
+		t.Run(tc.event+string(tc.attempt), func(t *testing.T) {
+			secret := strings.Repeat("a", 32)
+			var calls strings.Builder
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				sig, err := accesskey.Parse(r.Header, time.Now())
+				var in struct {
+					TenantID int64
+					Binding  string
+					Message  callback.Message
+				}
+				if err != nil || !sig.Verify(r, data, secret) || json.Unmarshal(data, &in) != nil || in.TenantID != 1 || in.Binding != "123" || in.Message.Event != tc.event || in.Message.FromUserName != "from" {
+					t.Error("bad event")
+				}
+				calls.WriteString(strings.TrimPrefix(r.URL.Path, "/internal/oa"))
+				_ = json.NewEncoder(w).Encode(struct{ Reply []byte }{[]byte("welcome")})
+			}))
+			defer server.Close()
+			client, err := New(server.URL, "ak_test", secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := Delivery{client, profile{}, &forward{}}
+			tid := int64(1)
+			data, err := d.HandleWithReply(t.Context(), &callback.Message{AuthorizerAppid: "wx_a", MsgType: "event", Event: tc.event, FromUserName: "from", ToUserName: "gh"}, callback.Delivery{TenantID: &tid, Attempt: tc.attempt})
+			if err != nil || string(data) != tc.reply || calls.String() != tc.calls {
+				t.Errorf("%q %v calls %q", data, err, calls.String())
+			}
+		})
+	}
+}
+
+func TestMassResultDelivery(t *testing.T) {
+	secret := strings.Repeat("b", 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sig, err := accesskey.Parse(r.Header, time.Now())
+		var in callback.Message
+		if err != nil || !sig.Verify(r, body, secret) || r.URL.Path != "/internal/oa/publish" || json.Unmarshal(body, &in) != nil || in.AuthorizerAppid != "wx_a" || in.Event != "MASSSENDJOBFINISH" || string(in.Raw) != "<xml/>" {
+			t.Error("missing signed mass result")
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "ak_test", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Handle(t.Context(), &callback.Message{AuthorizerAppid: "wx_a", Event: "MASSSENDJOBFINISH", Raw: []byte("<xml/>")}); err != nil {
+		t.Fatal(err)
+	}
+}

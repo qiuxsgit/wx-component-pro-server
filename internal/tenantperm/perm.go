@@ -77,6 +77,11 @@ const (
 	TokenRefresh            Key = "token.refresh"
 	OfficialContentManage   Key = "oa.content.manage"
 	OfficialPublish         Key = "oa.publish"
+	OfficialMassSend        Key = "oa.mass.send"
+	OfficialPublishDelete   Key = "oa.publish.delete"
+	OfficialFansView        Key = "oa.fans.view"
+	OfficialFansManage      Key = "oa.fans.manage"
+	OfficialAnalyticsView   Key = "oa.analytics.view"
 	OfficialMenuManage      Key = "oa.menu.manage"
 	OfficialMenuPublish     Key = "oa.menu.publish"
 	OfficialReplyManage     Key = "oa.reply.manage"
@@ -132,6 +137,11 @@ var catalog = []Permission{
 	{OfficialMenuPublish, "发布和下线公众号菜单", RoleUser, true, false},
 	{OfficialReplyManage, "管理公众号自动回复", RoleUser, true, false},
 	{OfficialPublish, "发布公众号图文", RoleUser, true, false},
+	{OfficialMassSend, "图文群发", RoleUser, false, false},
+	{OfficialPublishDelete, "图文删除", RoleUser, false, false},
+	{OfficialFansView, "粉丝查看", RoleUser, false, false},
+	{OfficialFansManage, "粉丝管理", RoleUser, false, false},
+	{OfficialAnalyticsView, "数据分析", RoleUser, false, false},
 }
 
 var byKey = func() map[Key]int {

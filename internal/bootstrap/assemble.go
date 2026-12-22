@@ -67,9 +67,10 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	pipeline.RegisterEventAndForward(callback.EventWeappAuditDelay, mpdev.NewAuditDelayHandler(mpdevSvc, r.logger))
 	if r.oa != nil {
 		pipeline.RegisterEventAndForward(callback.EventPublishJobFinish, r.oa)
+		pipeline.RegisterEventAndForward(callback.EventMassSendJobFinish, r.oa)
 	}
 
-	// OA only handles the reply decision. The provider owns downstream delivery.
+	// OA handles follower events and reply matching. The provider owns downstream delivery.
 	if r.forwarder != nil {
 		var fallback callback.ReplyingHandler = r.forwarder
 		if r.oa != nil {

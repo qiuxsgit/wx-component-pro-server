@@ -803,3 +803,19 @@ func TestMenuClicksInSameSecond(t *testing.T) {
 		t.Fatalf("historical key changed: %+v %v", fb.lastDelivery, err)
 	}
 }
+
+func TestFanCallbackLogs(t *testing.T) {
+	var logs strings.Builder
+	_, c := newPipeline(t, &recordingRepo{})
+	repo := &recordingRepo{}
+	p := callback.NewPipeline(callback.PipelineDeps{Crypto: c, Repo: repo, MC: cache.NewLocal(), Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	in := buildIncoming(t, c, testAppID, "<xml><MsgType>event</MsgType><Event>unsubscribe</Event><FromUserName>sample-openid</FromUserName><ToUserName>gh</ToUserName><CreateTime>1111</CreateTime></xml>")
+	in.Source = callback.SourceAuthorizer
+	in.AuthorizerAppID = "wx_test"
+	for range 2 {
+		_, _ = p.Process(t.Context(), in)
+	}
+	if len(repo.events) != 1 || strings.Contains(logs.String(), "sample-openid") {
+		t.Fatal("duplicate delivery or personal data in callback logs")
+	}
+}

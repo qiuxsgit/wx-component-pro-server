@@ -34,7 +34,7 @@ func New(base, key, secret string) (*Client, error) {
 
 func (c *Client) call(ctx context.Context, method string, input, out any) error {
 	budget := 5 * time.Second
-	if method == "reply" {
+	if method == "reply" || method == "fans" {
 		budget = 1500 * time.Millisecond
 	}
 	if method == "reconcile" {
@@ -67,9 +67,9 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 
 func (c *Client) Handle(ctx context.Context, m *callback.Message) error {
 	return c.call(ctx, "publish", struct {
-		AuthorizerAppid string
-		Raw             []byte
-	}{m.AuthorizerAppid, m.Raw}, &struct{}{})
+		AuthorizerAppid, Event string
+		Raw                    []byte
+	}{m.AuthorizerAppid, m.Event, m.Raw}, &struct{}{})
 }
 
 type Accounts interface {
@@ -97,7 +97,9 @@ func canReply(m *callback.Message) bool {
 }
 
 func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info callback.Delivery) ([]byte, error) {
-	if !canReply(m) || info.TenantID == nil || info.Attempt == callback.AttemptReplay || m.FromUserName == "" || m.ToUserName == "" {
+	fanEvent := m.MsgType == "event" && (strings.EqualFold(m.Event, "subscribe") || strings.EqualFold(m.Event, "unsubscribe"))
+	replyable := canReply(m)
+	if d.OA == nil || (!replyable && !fanEvent) || info.TenantID == nil || info.Attempt == callback.AttemptReplay || m.FromUserName == "" || m.ToUserName == "" {
 		return d.Next.HandleWithReply(ctx, m, info)
 	}
 	tid := *info.TenantID
@@ -115,19 +117,30 @@ func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info
 	if p.UserName != "" && p.UserName != m.ToUserName {
 		return d.Next.HandleWithReply(ctx, m, info)
 	}
-	var result struct{ Reply []byte }
-	err = d.OA.call(ctx, "reply", struct {
+	in := struct {
 		TenantID int64
 		Binding  string
 		Message  *callback.Message
-	}{tid, binding, m}, &result)
-	if err != nil {
-		return nil, err
+	}{tid, binding, m}
+	var fanErr error
+	if fanEvent {
+		fanErr = d.OA.call(ctx, "fans", in, &struct{}{})
 	}
-	if len(result.Reply) == 0 {
-		return d.Next.HandleWithReply(ctx, m, info)
+	if replyable {
+		var result struct{ Reply []byte }
+		if err := d.OA.call(ctx, "reply", in, &result); err != nil {
+			return nil, err
+		}
+		if len(result.Reply) > 0 {
+			return result.Reply, fanErr
+		}
 	}
-	return result.Reply, nil
+	// 即使同步失败仍按约定下推。优先返回同步失败，以免下游未配置时被标记为跳过。
+	reply, err := d.Next.HandleWithReply(ctx, m, info)
+	if fanErr != nil {
+		return nil, fanErr
+	}
+	return reply, err
 }
 
 type ImageReconcileStats struct {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -255,10 +256,10 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		// 生效之前就把整条投递丢弃——对微信仍回 success 不重推，事件永久丢失。
 		// 因此不 return：按 fresh（不跳过）处理，把判重完全交给下面的 DB 唯一键。
 		p.logger.Warn("callback: 幂等判定写 Redis 失败，降级到 DB 唯一键兜底",
-			"err", err, "idempotency_key", key)
+			"err", err, "idempotency_key", logKey(key))
 	case !fresh:
 		// 这道键现在多一个职责：**挡住并发重推**（微信约 5s 一次，上一次可能还在飞）。
-		p.logger.Info("callback: 重复投递已跳过", "idempotency_key", key)
+		p.logger.Info("callback: 重复投递已跳过", "idempotency_key", logKey(key))
 		return Result{}, nil
 	}
 
@@ -306,16 +307,16 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	}
 	switch mode {
 	case ModeSkip:
-		p.logger.Info("callback: 幂等兜底命中，跳过", "idempotency_key", key)
+		p.logger.Info("callback: 幂等兜底命中，跳过", "idempotency_key", logKey(key))
 		return Result{}, nil
 	case ModeReclaimed:
 		// 明确记下来，否则日志里看不出为什么同一条消息出现两次。
 		p.logger.Info("callback: 微信重推触发重试，复用原流水行",
-			"event_id", event.ID, "idempotency_key", key, "info_type", m.InfoType)
+			"event_id", event.ID, "idempotency_key", logKey(key), "info_type", m.InfoType)
 	case ModeFresh:
 		// 落库成功即「收到一条新投递」，配合已有的验签失败/幂等命中日志，
 		// 三者凑齐才能在日志层面完整看出「收到数/验签失败数/幂等命中数」。
-		p.logger.Debug("callback: 事件已落库", "info_type", m.InfoType, "idempotency_key", key)
+		p.logger.Debug("callback: 事件已落库", "info_type", m.InfoType, "idempotency_key", logKey(key))
 	}
 
 	d := Delivery{
@@ -465,6 +466,15 @@ func (p *Pipeline) markFailure(ctx context.Context, d Delivery, route string, er
 	return Result{Retriable: true}, fmt.Errorf("callback: 处理 %s: %w", route, err)
 }
 
+// 事件幂等键含 OpenID，保留历史去重和下推契约，日志只记事件类型。
+func logKey(key string) string {
+	if strings.HasPrefix(key, "wevt:") || strings.HasPrefix(key, "evt:") {
+		parts := strings.SplitN(key, ":", 3)
+		return parts[0] + ":" + parts[1]
+	}
+	return key
+}
+
 // releaseIdempotency 放掉 Redis 幂等键，让微信的重推能真的走进管线。
 //
 // 只记 Warn，调用方仍返 Retriable。代价是这轮重推会全部卡在 SetNX
@@ -475,7 +485,7 @@ func (p *Pipeline) releaseIdempotency(ctx context.Context, key string) {
 	defer cancel()
 	if err := p.mc.Del(delCtx, idempotencyKeyPrefix+key); err != nil {
 		p.logger.Warn("callback: 删幂等键失败，本轮重推将被 SetNX 拦住，需走管理端回放",
-			"err", err, "idempotency_key", key)
+			"err", err, "idempotency_key", logKey(key))
 	}
 }
 

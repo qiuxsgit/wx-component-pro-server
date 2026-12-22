@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -106,7 +107,7 @@ func TestOAWorkspaceDisplay(t *testing.T) {
 	f := newFixture(t)
 	cookie := f.loginSMS(t)
 	f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":"小周"}`, cookie)
-	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, HeadImg: "https://example.com/head"}, binding: "current"}
+	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, ServiceType: 2, RawInfo: []byte(`{"verify_type_info":{"id":0}}`), HeadImg: "https://example.com/head"}, binding: "current"}
 	r := gin.New()
 	New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache),
 		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores},
@@ -118,7 +119,7 @@ func TestOAWorkspaceDisplay(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	for _, field := range []string{`"nickname":"小周"`, `"phone_masked":"138****0000"`, `"workspace_name":"测试空间"`, `"head_img":"https://example.com/head"`} {
+	for _, field := range []string{`"service_account":true`, `"verified":true`, `"nickname":"小周"`, `"phone_masked":"138****0000"`, `"workspace_name":"测试空间"`, `"head_img":"https://example.com/head"`} {
 		if !strings.Contains(w.Body.String(), field) || strings.Contains(w.Body.String(), phone) {
 			t.Errorf("unexpected OA display data for %s", field)
 		}
@@ -276,5 +277,104 @@ func TestOATokenIPDenied(t *testing.T) {
 	var got response
 	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Code != 502 || got.SubCode != 50202 || strings.Contains(w.Body.String(), "192.0.2.1") || strings.Contains(w.Body.String(), "sensitive") {
 		t.Fatal("missing sanitized IP restriction code")
+	}
+}
+
+type oaTaskStore struct {
+	*oaTestStores
+	assigned, removed bool
+	keys              []tenantperm.Key
+}
+
+func (s *oaTaskStore) GetMember(context.Context, int64, int64) (*tenant.Member, error) {
+	if s.removed {
+		return nil, tenant.ErrNotFound
+	}
+	return &tenant.Member{Role: tenantperm.RoleUser}, nil
+}
+func (s *oaTaskStore) HasMemberAuthorizer(context.Context, int64, int64, string) (bool, error) {
+	return s.assigned, nil
+}
+func (s *oaTaskStore) RolePermissions(context.Context, int64, tenantperm.Role) ([]tenantperm.Key, error) {
+	return s.keys, nil
+}
+
+func TestOATaskAccess(t *testing.T) {
+	accounts := &fakeAccounts{row: &account.Account{ID: 7, Status: account.StatusActive, Nickname: "任务创建人"}}
+	st := &oaTaskStore{oaTestStores: &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, ServiceType: 2, FuncIDs: []int{7}, AuthStatus: 1, RawInfo: []byte(`{"verify_type_info":{"id":0}}`)}, binding: "current"}, assigned: true, keys: []tenantperm.Key{"oa.mass.send"}}
+	router := gin.New()
+	New(Deps{Accounts: accounts, Management: st, Ownership: st, Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: st, Platform: st}}).Register(router.Group("/api/v1"))
+	call := func(endpoint, tid, binding string, want int) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"tenant_id":"%s","user_id":"7","appid":"wx_a","binding":"%s","capability":"operations"}`, tid, binding)
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/"+endpoint, strings.NewReader(body))
+		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var resp response
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Code != want || w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("want %d, got %s", want, w.Body.String())
+		}
+		return string(resp.Data)
+	}
+	result := call("task-access", "1", "current", 200)
+	for _, value := range []string{`"actor":"任务创建人"`, `"operator_id":"7"`, `"permissions":["oa.mass.send"]`, `"func_ids":[7]`, `"binding":"current"`, `"service_account":true`, `"verified":true`} {
+		if !strings.Contains(result, value) {
+			t.Errorf("missing %s from %s", value, result)
+		}
+	}
+	if strings.Contains(result, "session") {
+		t.Error("returned session data")
+	}
+	info := call("account", "1", "current", 200)
+	if !strings.Contains(info, `"verified":true`) || !strings.Contains(info, `"func_ids":[7]`) || strings.Contains(info, "permissions") {
+		t.Error(info)
+	}
+	st.keys = nil
+	st.row.RawInfo = nil
+	st.row.ServiceType = 0
+	result = call("task-access", "1", "current", 200)
+	if !strings.Contains(result, `"permissions":[]`) || !strings.Contains(result, `"verified":false`) || !strings.Contains(result, `"service_account":false`) {
+		t.Error(result)
+	}
+	call("task-access", "2", "current", 404)
+	call("task-access", "1", "former", 403)
+	call("task-access", "1", "", 403)
+	st.row.AuthStatus = 0
+	call("task-access", "1", "current", 403)
+	st.row.AuthStatus = 1
+	st.assigned = false
+	call("task-access", "1", "current", 404)
+	st.assigned = true
+	st.removed = true
+	call("task-access", "1", "current", 404)
+	st.removed = false
+	accounts.row.Status = account.StatusDisabled
+	call("task-access", "1", "current", 403)
+}
+func TestOASyncAccountsSigned(t *testing.T) {
+	r := gin.New()
+	New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, SyncAccounts: func(_ context.Context, after string) ([]authorizer.SyncAccount, error) {
+		if after != "wx0" {
+			t.Fatal(after)
+		}
+		return []authorizer.SyncAccount{{TenantID: 42, AppID: "wx1", Binding: "bound"}}, nil
+	}}}).Register(r.Group("/api/v1"))
+	for _, signed := range []bool{false, true} {
+		body := []byte(`{"after":"wx0"}`)
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/sync-accounts", strings.NewReader(string(body)))
+		if signed {
+			if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var res response
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || !signed && res.Code != 401 || signed && (res.Code != 200 || !strings.Contains(string(res.Data), `"binding":"bound"`)) {
+			t.Fatal(w.Body)
+		}
 	}
 }

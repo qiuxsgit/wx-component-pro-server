@@ -74,7 +74,7 @@ func TestOAHandoff(t *testing.T) {
 	redeem := func(c, v string) response {
 		return call("/internal/oa/handoff", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "page": page, "state": state, "code": c, "verifier": v})
 	}
-	for _, target := range []string{"content", "menu", "auto-reply", "editor"} {
+	for _, target := range []string{"content", "menu", "auto-reply", "editor", "fans", "analytics"} {
 		page = target
 		if r := redeem(code(), verifier); r.Code != 200 {
 			t.Fatalf("%s: %d", page, r.Code)

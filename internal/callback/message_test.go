@@ -94,3 +94,18 @@ func TestPublishCallbacksDistinguishSameSecondJobs(t *testing.T) {
 		t.Fatal("same-second publications collide")
 	}
 }
+
+func TestMassResultIdempotency(t *testing.T) {
+	key := func(app, tag, id, status string) string {
+		m, err := parseMessage([]byte("<xml><MsgType>event</MsgType><Event>MASSSENDJOBFINISH</Event><" + tag + ">" + id + "</" + tag + "><Status>" + status + "</Status></xml>"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.AuthorizerAppid = app
+		return m.idempotencyKey()
+	}
+	a := key("wx_a", "MsgID", "123", "send success")
+	if a != key("wx_a", "MsgId", "123", "send success") || a == key("wx_a", "MsgID", "124", "send success") || a == key("wx_b", "MsgID", "123", "send success") || a == key("wx_a", "MsgID", "123", "send fail") {
+		t.Fatal(a)
+	}
+}

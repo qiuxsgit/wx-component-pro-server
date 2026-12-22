@@ -40,6 +40,8 @@ type Message struct {
 	// 走的是后者，InfoType 是空的。路由必须两者都看，见 routingKey()。
 	Event string `xml:"Event"`
 
+	MassMsgID     string `xml:"MsgID" json:",omitempty"`
+	MassStatus    string `xml:"Status" json:",omitempty"`
 	PublishJobID  string `xml:"PublishEventInfo>publish_id"`
 	PublishStatus string `xml:"PublishEventInfo>publish_status"`
 
@@ -61,6 +63,7 @@ type Message struct {
 const eventKeyPrefix = "event:"
 
 const EventPublishJobFinish = "PUBLISHJOBFINISH"
+const EventMassSendJobFinish = "MASSSENDJOBFINISH"
 
 // routingKey 返回该报文用于查处理器的键。
 //
@@ -117,6 +120,12 @@ const idempotencyKeyMaxLen = 128
 func (m *Message) idempotencyKey() string {
 	var key string
 	switch {
+	case m.InfoType == "" && m.Event == EventMassSendJobFinish && (m.MassMsgID != "" || m.MsgID != ""):
+		id := m.MassMsgID
+		if id == "" {
+			id = m.MsgID
+		}
+		key = "mass:" + m.AuthorizerAppid + ":" + m.ToUserName + ":" + id + ":" + m.MassStatus
 	case m.MsgID != "":
 		key = "msg:" + m.MsgID
 	case m.InfoType == InfoTypeComponentVerifyTicket:

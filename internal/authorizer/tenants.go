@@ -129,3 +129,33 @@ func (r *Repository) ListPlatformSummaries(ctx context.Context, tenantID *int64,
 	}
 	return out, rows.Err()
 }
+
+type SyncAccount struct {
+	TenantID int64  `json:"tenant_id,string"`
+	AppID    string `json:"appid"`
+	Binding  string `json:"binding"`
+}
+
+// SyncAccounts returns active bindings for the OA scheduler; it grants no member permissions.
+func (r *Repository) SyncAccounts(ctx context.Context, after string) ([]SyncAccount, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT a.tenant_id,a.appid,a.tenant_bound_at FROM authorizer a
+ JOIN tenant t ON t.id=a.tenant_id AND t.status=1
+ WHERE a.appid>? AND a.account_type=1 AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
+ AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)
+ ORDER BY a.appid LIMIT 100`, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // Rows.Err reports iteration errors.
+	accounts := []SyncAccount{}
+	for rows.Next() {
+		var a SyncAccount
+		var bound time.Time
+		if err := rows.Scan(&a.TenantID, &a.AppID, &bound); err != nil {
+			return nil, err
+		}
+		a.Binding = strconv.FormatInt(bound.UnixMicro(), 10)
+		accounts = append(accounts, a)
+	}
+	return accounts, rows.Err()
+}

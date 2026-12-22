@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 23 {
-		t.Errorf("清单有 %d 项，want 23", len(seen))
+	if len(seen) != 28 {
+		t.Errorf("清单有 %d 项，want 28", len(seen))
 	}
 }
 
@@ -142,5 +142,14 @@ func TestAccessKeyPermission(t *testing.T) {
 	p, ok := tenantperm.Lookup("access_key.manage")
 	if !ok || p.Ceiling != tenantperm.RoleAdmin || p.DefaultAdmin || p.DefaultUser {
 		t.Fatal("access keys must require explicit owner delegation to admins")
+	}
+}
+
+func TestOAOptInPermissions(t *testing.T) {
+	for _, key := range []tenantperm.Key{"oa.mass.send", "oa.publish.delete", "oa.fans.view", "oa.fans.manage", "oa.analytics.view"} {
+		p, ok := tenantperm.Lookup(key)
+		if !ok || p.DefaultAdmin || p.DefaultUser || !tenantperm.Grantable(key, tenantperm.RoleAdmin) || !tenantperm.Grantable(key, tenantperm.RoleUser) {
+			t.Errorf("expected opt-in for both roles: %s", key)
+		}
 	}
 }

@@ -28,12 +28,13 @@ import (
 
 // OAIntegration is an independently configured service caller, not a workspace key.
 type OAIntegration struct {
-	Key, Secret string
-	GFS         func(context.Context) (*gfs.Client, error)
-	Invalidate  func(context.Context, string) error
-	PublicSite  func(context.Context) (platformsetting.PublicSite, error)
-	Origins     func(context.Context) (platformsetting.ConsoleOrigins, error)
-	Profiles    interface {
+	SyncAccounts func(context.Context, string) ([]authorizer.SyncAccount, error)
+	Key, Secret  string
+	GFS          func(context.Context) (*gfs.Client, error)
+	Invalidate   func(context.Context, string) error
+	PublicSite   func(context.Context) (platformsetting.PublicSite, error)
+	Origins      func(context.Context) (platformsetting.ConsoleOrigins, error)
+	Profiles     interface {
 		GetProfile(context.Context, string) (*authorizer.Profile, error)
 		OABinding(context.Context, int64, string) (string, error)
 		ListOAProfiles(context.Context, int64, *int64) ([]authorizer.TenantSummary, error)
@@ -74,6 +75,23 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 		g.POST("/internal/oa/handoff", a.redeemOA)
 	}
 	g.POST("/internal/oa/session", a.oaSession)
+	g.POST("/internal/oa/task-access", a.oaTaskAccess)
+	if cfg.SyncAccounts != nil {
+		g.POST("/internal/oa/sync-accounts", func(c *gin.Context) {
+			var in struct {
+				After string `json:"after"`
+			}
+			if !a.readOARequest(c, &in) {
+				return
+			}
+			accounts, err := cfg.SyncAccounts(c.Request.Context(), in.After)
+			if err != nil {
+				fail(c, err)
+				return
+			}
+			httpx.OK(c, accounts)
+		})
+	}
 	a.registerOAImages(g)
 	g.POST("/internal/oa/storage", a.oaStorage)
 	g.POST("/internal/oa/audit", a.oaAudit)
@@ -167,19 +185,14 @@ func (a *API) readOARequestLimit(c *gin.Context, target any, limit int64) bool {
 	return true
 }
 
-func (a *API) oaProfile(ctx context.Context, appID string, needWeb bool) error {
-	p, err := a.deps.OA.Profiles.GetProfile(ctx, appID)
-	if errors.Is(err, authorizer.ErrNotFound) {
-		return tenant.ErrForbidden
+// 未返回 verify_type_info 时，Go 零值与微信认证的编码相同，须查看微信原文。
+func oaVerified(p *authorizer.Profile) bool {
+	var raw struct {
+		Verify struct {
+			ID *int `json:"id"`
+		} `json:"verify_type_info"`
 	}
-	if err != nil {
-		return err
-	}
-	const webServicePermission = 4
-	if p.AppID != appID || p.AccountType != 1 || p.AuthStatus != authorizer.AuthStatusAuthorized || needWeb && !slices.Contains(p.FuncIDs, webServicePermission) {
-		return tenant.ErrForbidden
-	}
-	return nil
+	return json.Unmarshal(p.RawInfo, &raw) == nil && raw.Verify.ID != nil && *raw.Verify.ID == 0
 }
 
 func (a *API) oaBinding(ctx context.Context, tid int64, appID, expected string) (string, error) {
@@ -190,19 +203,28 @@ func (a *API) oaBinding(ctx context.Context, tid int64, appID, expected string) 
 	return binding, err
 }
 
-func (a *API) checkOAAccount(ctx context.Context, in oaScope) (string, error) {
+func (a *API) checkOAAccount(ctx context.Context, in oaScope) (string, *authorizer.Profile, error) {
 	tid, ok := positiveID(in.TenantID)
 	if !ok || !keyIdentifier.MatchString(in.AppID) || (in.Capability != "oauth" && in.Capability != "jssdk" && in.Capability != "operations") {
-		return "", tenant.ErrForbidden
+		return "", nil, tenant.ErrForbidden
 	}
 	binding, err := a.oaBinding(ctx, tid, in.AppID, in.Binding)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := a.oaProfile(ctx, in.AppID, in.Capability != "operations"); err != nil {
-		return "", err
+	p, err := a.deps.OA.Profiles.GetProfile(ctx, in.AppID)
+	if errors.Is(err, authorizer.ErrNotFound) {
+		return "", nil, tenant.ErrForbidden
 	}
-	return a.oaBinding(ctx, tid, in.AppID, binding)
+	if err != nil {
+		return "", nil, err
+	}
+	const webServicePermission = 4
+	if p.AppID != in.AppID || p.AccountType != 1 || p.AuthStatus != authorizer.AuthStatusAuthorized || in.Capability != "operations" && !slices.Contains(p.FuncIDs, webServicePermission) {
+		return "", nil, tenant.ErrForbidden
+	}
+	binding, err = a.oaBinding(ctx, tid, in.AppID, binding)
+	return binding, p, err
 }
 
 func (a *API) oaAccount(c *gin.Context) {
@@ -211,7 +233,7 @@ func (a *API) oaAccount(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	binding, err := a.checkOAAccount(ctx, in)
+	binding, profile, err := a.checkOAAccount(ctx, in)
 	if err != nil {
 		fail(c, err)
 		return
@@ -220,7 +242,13 @@ func (a *API) oaAccount(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"component_appid": a.deps.OA.Platform.ComponentAppID(), "binding": binding})
+	result := gin.H{"component_appid": a.deps.OA.Platform.ComponentAppID(), "binding": binding}
+	if in.Capability == "operations" {
+		result["func_ids"] = profile.FuncIDs
+		result["service_account"] = profile.ServiceType == 2
+		result["verified"] = oaVerified(profile)
+	}
+	httpx.OK(c, result)
 }
 
 func (a *API) oaToken(c *gin.Context) {
@@ -236,7 +264,7 @@ func (a *API) oaToken(c *gin.Context) {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
-	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+	if _, _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
 		fail(c, err)
 		return
 	}
@@ -257,7 +285,7 @@ func (a *API) oaToken(c *gin.Context) {
 		oaTokenError(c, err)
 		return
 	}
-	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+	if _, _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
 		fail(c, err)
 		return
 	}
@@ -287,7 +315,7 @@ func (a *API) oaOAuthExchange(c *gin.Context) {
 	}
 	in.Capability = "oauth"
 	ctx := c.Request.Context()
-	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+	if _, _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
 		fail(c, err)
 		return
 	}
@@ -300,7 +328,7 @@ func (a *API) oaOAuthExchange(c *gin.Context) {
 		httpx.Fail(c, 502, "暂时无法完成微信授权", errors.New("OA WeChat identity unavailable"))
 		return
 	}
-	if _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
+	if _, _, err := a.checkOAAccount(ctx, in.oaScope); err != nil {
 		fail(c, err)
 		return
 	}
@@ -366,6 +394,64 @@ func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, er
 	return binding, nil
 }
 
+// oaTaskAccess 只核验任务创建人的当前身份。OA 在执行每项操作前核对返回的权限。
+func (a *API) oaTaskAccess(c *gin.Context) {
+	var in struct {
+		oaScope
+		UserID string `json:"user_id"`
+	}
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	tid, validTenant := positiveID(in.TenantID)
+	uid, validUser := positiveID(in.UserID)
+	if !validTenant || !validUser || in.Binding == "" || !keyIdentifier.MatchString(in.AppID) {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	row, err := a.deps.Accounts.GetByID(c.Request.Context(), uid)
+	if errors.Is(err, account.ErrNotFound) || err == nil && row.Status != account.StatusActive {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if err := a.authorizeTenantApp(c, tid, uid, PermMember, in.AppID); err != nil {
+		fail(c, err)
+		return
+	}
+	c.Set(userKey, row)
+	result, err := a.oaOperatorData(c, in.oaScope)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	httpx.OK(c, result)
+}
+
+func (a *API) oaOperatorData(c *gin.Context, in oaScope) (gin.H, error) {
+	row := currentUser(c)
+	perms, err := a.permissions(c, currentMembership(c).Role)
+	if err != nil {
+		return nil, err
+	}
+	in.Capability = "operations"
+	binding, profile, err := a.checkOAAccount(c.Request.Context(), in)
+	if err != nil {
+		return nil, err
+	}
+	actor := row.Nickname
+	if actor == "" {
+		actor = tenantActor(row).Name
+	}
+	return gin.H{
+		"actor": actor, "permissions": perms, "func_ids": profile.FuncIDs, "binding": binding,
+		"operator_id": strconv.FormatInt(row.ID, 10), "service_account": profile.ServiceType == 2, "verified": oaVerified(profile),
+	}, nil
+}
+
 func (a *API) oaSession(c *gin.Context) {
 	var in oaSessionRequest
 	if !a.readOARequest(c, &in) {
@@ -406,28 +492,21 @@ func (a *API) oaSession(c *gin.Context) {
 			accounts = append(accounts, gin.H{"appid": p.AppID, "name": p.NickName, "type": kind, "head_img": p.HeadImg})
 		}
 	}
-	profile, err := a.deps.OA.Profiles.GetProfile(ctx, in.AppID)
+	in.Binding = binding
+	result, err := a.oaOperatorData(c, in.oaScope)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	perms, err := a.permissions(c, role)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	actor := row.Nickname
-	if actor == "" {
-		actor = tenantActor(row).Name
-	}
-	var available bool
 	if a.deps.OfficialAIAvailable != nil {
-		available, _ = a.deps.OfficialAIAvailable(ctx)
+		available, _ := a.deps.OfficialAIAvailable(ctx)
+		result["ai_available"] = available
 	}
-	httpx.OK(c, gin.H{
-		"actor": actor, "permissions": perms, "func_ids": profile.FuncIDs, "ai_available": available,
-		"operator_id": strconv.FormatInt(row.ID, 10), "session_max_age": int(usersession.TTL.Seconds()),
-		"nickname": row.Nickname, "phone_masked": account.MaskPhone(row.Phone), "workspace_name": membership.Tenant.Name,
-		"binding": binding, "can_manage_keys": canManage, "accounts": accounts,
-	})
+	result["session_max_age"] = int(usersession.TTL.Seconds())
+	result["nickname"] = row.Nickname
+	result["phone_masked"] = account.MaskPhone(row.Phone)
+	result["workspace_name"] = membership.Tenant.Name
+	result["can_manage_keys"] = canManage
+	result["accounts"] = accounts
+	httpx.OK(c, result)
 }

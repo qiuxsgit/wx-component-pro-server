@@ -36,7 +36,7 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
-		OA:               userapi.OAIntegration{PublicSite: settings.PublicSite, Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, GFS: settings.GFSConfig, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
+		OA:               userapi.OAIntegration{SyncAccounts: profiles.SyncAccounts, PublicSite: settings.PublicSite, Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, GFS: settings.GFSConfig, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
 		Projects:         &project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig},
 		KeyBox:           box,
 		AccessKeys:       tenants,
