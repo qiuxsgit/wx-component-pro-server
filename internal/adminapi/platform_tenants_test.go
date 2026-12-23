@@ -13,6 +13,9 @@ func TestTenantOperationsRequireAdmin(t *testing.T) {
 		{"POST", "/accounts/1/phone"},
 		{"GET", "/platform/system-settings"}, {"PATCH", "/platform/system-settings/gfs_app_secret"},
 		{"POST", "/platform/public-site/upload-token"},
+		{"GET", "/platform/public-site/cases"}, {"POST", "/platform/public-site/cases"},
+		{"PUT", "/platform/public-site/cases/1"}, {"PUT", "/platform/public-site/cases/1/published"},
+		{"PUT", "/platform/public-site/cases/order"},
 	} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
 			w := do(r, tc.method, "/api/admin/v1"+tc.path, "{}")
@@ -28,4 +31,15 @@ func TestRevealAccountPhoneRejectsInvalidID(t *testing.T) {
 	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
 	w := doAuthed(r, http.MethodPost, "/api/admin/v1/accounts/-1/phone", "")
 	assertSub(t, decode(t, w), 40000)
+}
+
+func TestCaseRequestRejectsInvalidIDAndMissingFields(t *testing.T) {
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "", "{}"}, {"PUT", "/-1", "{}"}, {"PUT", "/1/published", "{}"}, {"PUT", "/1/published", `{"published":"true"}`},
+		{"PUT", "/order", `{"ids":[1]}`}, {"PUT", "/order", `{"ids":["0"]}`}, {"PUT", "/order", `{}`},
+	} {
+		w := doAuthed(r, tc.method, "/api/admin/v1/platform/public-site/cases"+tc.path, tc.body)
+		assertSub(t, decode(t, w), 40000)
+	}
 }

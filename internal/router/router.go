@@ -35,6 +35,7 @@ type RuntimeRegistry interface {
 
 type PublicSiteReader interface {
 	PublicSite(context.Context) (platformsetting.PublicSite, error)
+	PublicCases(context.Context) ([]platformsetting.PublicCase, error)
 }
 
 // Deps 是路由装配所需的全部依赖，由 main 构造后注入。
@@ -119,7 +120,24 @@ func New(d Deps) *gin.Engine {
 				httpx.Fail(c, http.StatusInternalServerError, "读取官网设置失败", err)
 				return
 			}
-			httpx.OK(c, value)
+			if c.Query("include") != "cases" {
+				httpx.OK(c, value)
+				return
+			}
+			cases := []platformsetting.PublicCase{}
+			if value.HasCases {
+				items, err := d.PublicSite.PublicCases(c.Request.Context())
+				if err != nil {
+					d.Logger.WarnContext(c.Request.Context(), "读取官网案例失败", "err", err)
+				} else if len(items) > 0 {
+					cases = items
+				}
+			}
+			value.HasCases = len(cases) > 0
+			httpx.OK(c, struct {
+				platformsetting.PublicSite
+				Cases []platformsetting.PublicCase `json:"cases"`
+			}{value, cases})
 		})
 	}
 

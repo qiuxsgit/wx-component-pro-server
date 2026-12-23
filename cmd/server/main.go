@@ -99,7 +99,7 @@ func run() error {
 	// 关闭时必须 drain + flush，那件事只有拿着 srv 的这里做得了（见下方 shutdown 段）。
 	auditRepo := tokenaudit.NewRepository(db, ids)
 	auditRecorder, stopAudit := newTokenAuditRecorder(cfg.Audit, auditRepo, logger)
-	settings := platformsetting.NewRepository(db, box)
+	settings := platformsetting.NewRepositoryWithIDs(db, box, ids)
 
 	auth, err := config.LoadTenantAuth()
 	if err != nil {

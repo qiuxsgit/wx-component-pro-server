@@ -7,17 +7,25 @@ import (
 	"fmt"
 	"strconv"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 )
 
 type Repository struct {
 	db       *sql.DB
+	ids      *idgen.Generator
 	box      *secretbox.Box
 	resolver netIPResolver
 }
 
 func NewRepository(db *sql.DB, box *secretbox.Box) *Repository {
 	return NewRepositoryWithResolver(db, box, defaultPlatformOriginResolver)
+}
+
+func NewRepositoryWithIDs(db *sql.DB, box *secretbox.Box, ids *idgen.Generator) *Repository {
+	r := NewRepository(db, box)
+	r.ids = ids
+	return r
 }
 
 func NewRepositoryWithResolver(db *sql.DB, box *secretbox.Box, resolver netIPResolver) *Repository {

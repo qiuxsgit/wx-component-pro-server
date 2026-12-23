@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -23,16 +24,15 @@ import (
 const (
 	uploadExpire      = 60
 	readExpire        = 86400
-	iconDir           = "wxcp-site-icons/"
-	wechatDir         = "wxcp-site-wechat/"
 	maxSiteImageBytes = 512 * 1024
 )
 
 var (
-	ErrNotConfigured = errors.New("请先完成系统设置中的 GFS 配置")
-	ErrInvalidIcon   = errors.New("请选择通过本次上传提交的 PNG 图标，大小不超过 512 KB")
-	ErrInvalidQRCode = errors.New("请选择通过本次上传提交的 PNG 或 JPEG 二维码，大小不超过 512 KB")
-	ErrUnavailable   = errors.New("GFS 暂时无法读取图片，请稍后重试")
+	ErrNotConfigured    = errors.New("请先完成系统设置中的 GFS 配置")
+	ErrInvalidIcon      = errors.New("请选择通过本次上传提交的 PNG 图标，大小不超过 512 KB")
+	ErrInvalidQRCode    = errors.New("请选择通过本次上传提交的 PNG 或 JPEG 二维码，大小不超过 512 KB")
+	ErrInvalidSiteImage = errors.New("请检查图片用途和格式，大小不能超过 512 KB")
+	ErrUnavailable      = errors.New("GFS 暂时无法读取图片，请稍后重试")
 )
 
 type Config struct {
@@ -77,16 +77,35 @@ type UploadResponse struct {
 	PolicyData PolicyData `json:"policyData"`
 }
 
-func (c *Client) IconUploadPolicy(ticket string) UploadResponse {
-	return c.UploadPolicy(iconDir + ticket + "/{{uuid}}.png")
+// 签发上传策略和绑定文件共用相同的目录和格式限制。
+func siteImageDir(purpose, ext string) string {
+	if ext != ".png" && ext != ".jpg" && (purpose != "case_screenshot" || ext != ".webp") {
+		return ""
+	}
+	switch purpose {
+	case "icon":
+		if ext == ".png" {
+			return "wxcp-site-icons"
+		}
+	case "wechat_qrcode":
+		return "wxcp-site-wechat"
+	case "police_icon":
+		return "wxcp-site-police"
+	case "case_screenshot":
+		return "wxcp-site-case-screenshots"
+	case "case_qrcode":
+		return "wxcp-site-case-qrcode"
+	}
+	return ""
 }
 
-func (c *Client) WechatUploadPolicy(ticket, format string) UploadResponse {
-	ext := ".png"
-	if format == "jpeg" {
-		ext = ".jpg"
+func (c *Client) SiteUploadPolicy(purpose, ticket, format string) (UploadResponse, error) {
+	ext := map[string]string{"png": ".png", "jpeg": ".jpg", "webp": ".webp"}[format]
+	dir := siteImageDir(purpose, ext)
+	if dir == "" {
+		return UploadResponse{}, ErrInvalidSiteImage
 	}
-	return c.UploadPolicy(wechatDir + ticket + "/{{uuid}}" + ext)
+	return c.UploadPolicy(dir + "/" + ticket + "/{{uuid}}" + ext), nil
 }
 
 // UploadPolicy signs a server-selected GFS object path template for browser upload.
@@ -115,22 +134,23 @@ func (c *Client) readURL(path string, fileID int64, expire int) string {
 	return fmt.Sprintf("%s%s%s?timestamp=%d&expire=%d&signature=%s", c.config.URL, path, policy, ts, expire, signature)
 }
 
-// ValidateIcon checks the GFS-generated object path and the actual image metadata.
-// SDK metadata identifies the file but does not carry its object key. The SDK read
-// address exposes the OSS path, which must match the directory from this upload ticket.
-func (c *Client) ValidateIcon(ctx context.Context, fileID int64, ticket string) error {
-	return c.validateSiteImage(ctx, fileID, iconDir+ticket, false)
-}
-
-func (c *Client) ValidateWechatQRCode(ctx context.Context, fileID int64, ticket string) error {
-	err := c.validateSiteImage(ctx, fileID, wechatDir+ticket, true)
-	if errors.Is(err, ErrInvalidIcon) {
-		return ErrInvalidQRCode
+// ValidateSiteImage 核对实际对象路径和图片元信息，不能只依赖浏览器传入的文件 ID。
+func (c *Client) ValidateSiteImage(ctx context.Context, fileID int64, ticket, purpose string) error {
+	err := c.validateSiteImage(ctx, fileID, ticket, purpose)
+	if !errors.Is(err, ErrInvalidIcon) {
+		return err
 	}
-	return err
+	switch purpose {
+	case "icon":
+		return ErrInvalidIcon
+	case "wechat_qrcode", "case_qrcode":
+		return ErrInvalidQRCode
+	default:
+		return ErrInvalidSiteImage
+	}
 }
 
-func (c *Client) validateSiteImage(ctx context.Context, fileID int64, dir string, allowJPEG bool) error {
+func (c *Client) validateSiteImage(ctx context.Context, fileID int64, ticket, purpose string) error {
 	var address struct {
 		Value string `json:"val"`
 	}
@@ -141,15 +161,15 @@ func (c *Client) validateSiteImage(ctx context.Context, fileID int64, dir string
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return ErrInvalidIcon
 	}
-	key, found := strings.CutPrefix(u.Path, "/"+dir+"/")
-	format := "png"
-	if allowJPEG && strings.HasSuffix(key, ".jpg") {
-		format = "jpeg"
-	} else if !strings.HasSuffix(key, ".png") {
+	ext := path.Ext(u.Path)
+	dir := siteImageDir(purpose, ext)
+	key, found := strings.CutPrefix(u.Path, "/"+dir+"/"+ticket+"/")
+	if dir == "" || !found || len(key) <= len(ext) || strings.Contains(key, "/") {
 		return ErrInvalidIcon
 	}
-	if !found || key == "" || strings.Contains(key, "/") {
-		return ErrInvalidIcon
+	format := strings.TrimPrefix(ext, ".")
+	if format == "jpg" {
+		format = "jpeg"
 	}
 	var image struct {
 		FileID      int64  `json:"fileId"`

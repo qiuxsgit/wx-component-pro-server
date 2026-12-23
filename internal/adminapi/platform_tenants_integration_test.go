@@ -48,13 +48,13 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Skip("需要 WXC_TEST_REDIS_ADDR")
 	}
 	mc := &cleanupCache{Cache: cache.NewRedis(addr, "", 0)}
-	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account", "admin_user", "operation_log", "authorizer")
+	ids := testdb.IDGen(t, db, "tenant", "tenant_member", "tenant_role_permission", "account", "admin_user", "operation_log", "authorizer", "public_site_case")
 	tenants, accounts := tenant.NewRepository(db, ids), account.NewRepository(db, ids)
 	box, err := secretbox.New(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := platformsetting.NewRepository(db, box)
+	settings := platformsetting.NewRepositoryWithIDs(db, box, ids)
 	profiles := authorizer.NewRepository(db, ids)
 	prev, err := settings.Get(ctx)
 	if err != nil {
@@ -289,7 +289,7 @@ func TestPlatformTenantOperations(t *testing.T) {
 			}
 			return decodeMap(t, decode(t, response).Data)
 		}
-		if got := read(); len(got) != 6 || got["icon_url"] == nil || got["platform_name"] != "开源站" {
+		if got := read(); got["has_cases"] == nil || got["icon_file_id"] != nil || got["icon_url"] == nil || got["platform_name"] != "开源站" {
 			t.Fatalf("public site configuration = %v", got)
 		}
 		var name, guide, file, origin string
@@ -319,9 +319,122 @@ func TestPlatformTenantOperations(t *testing.T) {
 			t.Fatalf("saved images: %v", both)
 		}
 		call("PUT", path, `{"wechat_name":" 新名称 "}`, 200)
-		if got := read(); got["wechat_name"] != "新名称" || got["wechat_guide"] != "扫码关注" || got["wechat_qrcode_url"] == nil || got["icon_url"] == nil || len(got) != 6 {
+		if got := read(); got["wechat_name"] != "新名称" || got["wechat_guide"] != "扫码关注" || got["wechat_qrcode_url"] == nil || got["icon_url"] == nil || got["wechat_qrcode_file_id"] != nil {
 			t.Fatalf("public QR = %v", got)
 		}
+		t.Run("备案更新保留未传字段且图标须匹配用途", func(t *testing.T) {
+			var icp, icpURL, police, policeURL, icon, source string
+			if err := db.QueryRow(`SELECT icp_number,icp_url,police_number,police_url,police_icon_file_id,police_icon_origin FROM platform_setting WHERE id=-1`).Scan(&icp, &icpURL, &police, &policeURL, &icon, &source); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				testdb.Exec(t, db, `UPDATE platform_setting SET icp_number=?,icp_url=?,police_number=?,police_url=?,police_icon_file_id=?,police_icon_origin=? WHERE id=-1`, icp, icpURL, police, policeURL, icon, source)
+			})
+			call("PUT", path, `{"icp_number":"示例编号","icp_url":"","police_number":"","police_icon_file_id":""}`, 200)
+			call("PUT", path, `{"police_number":"公安示例"}`, 400)
+			call("PUT", path, `{"icp_url":"http://example.org/"}`, 400)
+			const link = "https://example.org/#/query?demo=1"
+			save := func(token string, want int) json.RawMessage {
+				return call("PUT", path, fmt.Sprintf(`{"police_number":"公安示例","police_url":%q,"police_icon_file_id":%q,"police_icon_upload_ticket":%q}`, link, fid, token), want)
+			}
+			save(ticket, 409)
+			policeTicket := decodeMap(t, call("POST", path+"/upload-token?purpose=police_icon", "", 200))["upload_ticket"].(string)
+			ticketPath.Store("wxcp-site-police/" + policeTicket + "/icon.png")
+			if got := decodeMap(t, save(policeTicket, 200)); got["police_icon_file_id"] != fid || got["icp_url"] != "https://beian.miit.gov.cn/" {
+				t.Fatal(got)
+			}
+			if got := read(); got["police_icon_file_id"] != nil || got["police_url"] != link || got["police_icon_url"] == nil || got["icp_number"] != "示例编号" {
+				t.Fatal(got)
+			}
+			call("PUT", path, `{"police_number":"","police_icon_file_id":""}`, 200)
+			if got := read(); got["police_icon_url"] != nil || got["police_number"] != "" || got["icp_number"] != "示例编号" {
+				t.Fatal(got)
+			}
+		})
+		t.Run("案例的上传、编辑、排序与公开范围", func(t *testing.T) {
+			const cases = path + "/cases"
+			var existing []string
+			for _, value := range decodeMap(t, call("GET", cases, "", 200))["items"].([]any) {
+				existing = append(existing, value.(map[string]any)["id"].(string))
+			}
+			readCases := func() string {
+				t.Helper()
+				w := do(public, "GET", "/api/public/v1/site?include=cases", "")
+				body := string(decode(t, w).Data)
+				for _, key := range []string{"file_id", "upload_ticket", "qrcode_origin", "published", `"id"`} {
+					if strings.Contains(body, key) {
+						t.Fatalf("公开响应包含 %s: %s", key, body)
+					}
+				}
+				return body
+			}
+			token := func(purpose, format string) string {
+				return decodeMap(t, call("POST", path+"/upload-token?purpose="+purpose+"&format="+format, "", 200))["upload_ticket"].(string)
+			}
+			shot, code := token("case_screenshot", "png"), token("case_qrcode", "jpeg")
+			ticketPath.Store("wxcp-site-case-screenshots/" + shot + "/shot.png")
+			qrPath.Store("wxcp-site-case-qrcode/" + code + "/code.jpg")
+			create := func(name string) string {
+				t.Helper()
+				req := fmt.Sprintf(`{"name":%q,"description":"说明","screenshots":[{"file_id":%q,"upload_ticket":%q}],"qrcode":{"file_id":%q,"upload_ticket":%q}}`, name, fid, shot, qrID, code)
+				saved := decodeMap(t, call("POST", cases, req, 200))
+				id := saved["id"].(string)
+				t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM public_site_case WHERE id=?`, id) })
+				if saved["published"] != false || saved["qrcode"].(map[string]any)["file_id"] != qrID {
+					t.Fatal(saved)
+				}
+				return id
+			}
+			first, second := create("示例案例甲"), create("示例案例乙")
+			if got := readCases(); strings.Contains(got, "示例案例") {
+				t.Fatal(got)
+			}
+			call("PUT", cases+"/"+first+"/published", `{"published":true}`, 200)
+			edit := func(image string, want int) json.RawMessage {
+				return call("PUT", cases+"/"+first, fmt.Sprintf(`{"name":"示例案例甲已改","description":"说明","screenshots":[{"file_id":%q}],"qrcode":{"file_id":%q}}`, image, qrID), want)
+			}
+			edit(qrID, 400)
+			if edited := decodeMap(t, edit(fid, 200)); edited["published"] != true || edited["qrcode"] == nil {
+				t.Fatal(edited)
+			}
+			if got := readCases(); !strings.Contains(got, "示例案例甲已改") || strings.Contains(got, "示例案例乙") {
+				t.Fatal(got)
+			}
+			order := func(ids []string, want int) {
+				body, err := json.Marshal(map[string][]string{"ids": ids})
+				if err != nil {
+					t.Fatal(err)
+				}
+				call("PUT", cases+"/order", string(body), want)
+			}
+			order(append(existing, first), 409)
+			order(append(existing, first, first), 409)
+			order(append(existing, second, first), 200)
+			call("PUT", cases+"/"+second+"/published", `{"published":true}`, 200)
+			if got := readCases(); strings.Index(got, "示例案例乙") < 0 || strings.Index(got, "示例案例乙") >= strings.Index(got, "示例案例甲已改") {
+				t.Fatal(got)
+			}
+			call("PUT", cases+"/"+first+"/published", `{"published":false}`, 200)
+			if got := readCases(); strings.Contains(got, "示例案例甲") {
+				t.Fatal(got)
+			}
+			for _, tc := range []struct {
+				appID   string
+				visible bool
+			}{{"other-gfs-app", false}, {"fixture-app", true}, {"", false}, {"fixture-app", true}} {
+				if _, err := settings.UpdateSetting(ctx, "gfs_app_id", &tc.appID, ""); err != nil {
+					t.Fatal(err)
+				}
+				got := read()
+				if got["has_cases"] != tc.visible || got["cases"] != nil || strings.Contains(readCases(), "示例案例乙") != tc.visible {
+					t.Fatalf("GFS %q 的案例状态不一致: %v", tc.appID, got)
+				}
+			}
+			var audits int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM operation_log WHERE actor_id=? AND action LIKE 'platform.public_site.case.%' AND result=1`, admin.ID).Scan(&audits); err != nil || audits != 7 {
+				t.Fatalf("case audits: %d, %v", audits, err)
+			}
+		})
 		otherApp := "other-gfs-app"
 		if _, err := settings.UpdateSetting(ctx, "gfs_app_id", &otherApp, ""); err != nil {
 			t.Fatal(err)

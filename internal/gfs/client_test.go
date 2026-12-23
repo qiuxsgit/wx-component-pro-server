@@ -20,7 +20,10 @@ func TestUploadPolicyMatchesGFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := client.IconUploadPolicy("test-ticket")
+	policy, err := client.SiteUploadPolicy("icon", "test-ticket", "png")
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := policy.PolicyData
 	raw, err := base64.StdEncoding.DecodeString(p.Policy)
 	if err != nil || string(raw) != `{"savePath":"wxcp-site-icons/test-ticket/{{uuid}}.png","downloadTimeout":0}` {
@@ -75,27 +78,29 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.ValidateIcon(context.Background(), fileID, uploadTicket); err != nil {
+	if err := client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "icon"); err != nil {
 		t.Fatal(err)
 	}
 	wrongPath := "/wxcp-site-icons/other/old.png"
 	objectPath = wrongPath
-	if err := client.ValidateIcon(context.Background(), fileID, uploadTicket); !errors.Is(err, ErrInvalidIcon) {
+	if err := client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "icon"); !errors.Is(err, ErrInvalidIcon) {
 		t.Fatalf("accepted object outside upload ticket: %v", err)
 	}
 	objectPath = "/wxcp-site-icons/test-ticket/generated.png"
 	format = "gif"
-	if err := client.ValidateIcon(context.Background(), fileID, uploadTicket); !errors.Is(err, ErrInvalidIcon) {
+	if err := client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "icon"); !errors.Is(err, ErrInvalidIcon) {
 		t.Fatalf("accepted falsely labeled PNG: %v", err)
 	}
 	format = "png"
 	size = 512*1024 + 1
-	if err := client.ValidateIcon(context.Background(), fileID, uploadTicket); !errors.Is(err, ErrInvalidIcon) {
+	if err := client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "icon"); !errors.Is(err, ErrInvalidIcon) {
 		t.Fatalf("accepted oversized image: %v", err)
 	}
 	objectPath = "/wxcp-site-wechat/test-ticket/generated.jpg"
 	mime, format = "image/jpeg", "JPEG"
-	validate := func() error { return client.ValidateWechatQRCode(context.Background(), fileID, uploadTicket) }
+	validate := func() error {
+		return client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "wechat_qrcode")
+	}
 	if validate() == nil {
 		t.Fatal("accepted oversized QR")
 	}
@@ -103,7 +108,7 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	if err := validate(); err != nil {
 		t.Fatal(err)
 	}
-	if client.ValidateIcon(context.Background(), fileID, uploadTicket) == nil {
+	if client.ValidateSiteImage(context.Background(), fileID, uploadTicket, "icon") == nil {
 		t.Fatal("accepted QR as icon")
 	}
 	format = "jpg" // GFS 透传 OSS 的 JPEG 格式名。
@@ -135,5 +140,60 @@ func TestValidateIconChecksTicketPathAndActualImage(t *testing.T) {
 	publicURL, err := url.Parse(client.ReadURL(fileID))
 	if err != nil || publicURL.Query().Get("expire") != "86400" {
 		t.Fatalf("public read URL validity: %v %v", publicURL, err)
+	}
+}
+
+func TestSitePolicyAndValidationUseSamePurposeAndImageFormat(t *testing.T) {
+	var dir, ext, mime, format string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/read/url/") {
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":"https://oss.example.com/%s/ticket/file.%s"}}`, dir, ext)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"fileId":14,"fileSize":4096,"contentType":"image/%s","imageMetadata":{"format":"%s"}}}`, mime, format)
+	}))
+	defer server.Close()
+	client, err := New(Config{URL: server.URL, AppID: "test", AppSecret: "secret", PublicReadSecret: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ purpose, dir, format, ext string }{
+		{"police_icon", "wxcp-site-police", "jpeg", "jpg"},
+		{"case_qrcode", "wxcp-site-case-qrcode", "png", "png"},
+		{"case_screenshot", "wxcp-site-case-screenshots", "webp", "webp"},
+		{"case_screenshot", "wxcp-site-case-screenshots", "jpeg", "jpg"},
+	} {
+		dir, ext, mime, format = tc.dir, tc.ext, tc.format, tc.format
+		policy, err := client.SiteUploadPolicy(tc.purpose, "ticket", format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(policy.PolicyData.Policy)
+		if err != nil || !strings.Contains(string(raw), dir+"/ticket/{{uuid}}."+ext) {
+			t.Fatalf("wrong policy %s, %v", raw, err)
+		}
+		validate := func() error { return client.ValidateSiteImage(t.Context(), 14, "ticket", tc.purpose) }
+		if err := validate(); err != nil {
+			t.Fatalf("rejected %s %s: %v", tc.purpose, format, err)
+		}
+		format = "gif"
+		if validate() == nil {
+			t.Fatal("wrong metadata accepted")
+		}
+		format = tc.format
+		mime = "gif"
+		if validate() == nil {
+			t.Fatal("wrong MIME accepted")
+		}
+		mime = tc.format
+		dir = "wxcp-site-wechat"
+		if validate() == nil {
+			t.Fatal("cross-purpose upload accepted")
+		}
+	}
+	for _, purpose := range []string{"icon", "police_icon", "case_qrcode", "wechat_qrcode", "invalid"} {
+		if _, err := client.SiteUploadPolicy(purpose, "ticket", "webp"); err == nil {
+			t.Errorf("%s accepted webp", purpose)
+		}
 	}
 }

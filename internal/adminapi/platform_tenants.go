@@ -32,6 +32,12 @@ func (a *API) registerTenantOperations(g *gin.RouterGroup) {
 	g.GET("/platform/public-site", a.getPublicSite)
 	a.write(g, http.MethodPut, "/platform/public-site", oplog.ActionPublicSiteUpdate, a.updatePublicSite)
 	g.POST("/platform/public-site/upload-token", a.publicSiteUploadToken)
+	const cases = "/platform/public-site/cases"
+	g.GET(cases, a.listPublicCases)
+	a.write(g, http.MethodPost, cases, oplog.ActionPublicCaseCreate, a.savePublicCase)
+	a.write(g, http.MethodPut, cases+"/:id", oplog.ActionPublicCaseEdit, a.savePublicCase)
+	a.write(g, http.MethodPut, cases+"/:id/published", oplog.ActionPublicCasePublish, a.publishPublicCase)
+	a.write(g, http.MethodPut, cases+"/order", oplog.ActionPublicCaseOrder, a.orderPublicCases)
 }
 
 func positiveParam(c *gin.Context, name string) (int64, bool) {
