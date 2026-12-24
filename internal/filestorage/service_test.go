@@ -78,7 +78,7 @@ func TestConfirmChecksActualGFSObjectAndTicket(t *testing.T) {
 	rec.Key = "43"
 	reject(scope)
 	m.ExpectQuery("SELECT provider, storage_origin").WillReturnRows(sqlmock.NewRows([]string{"provider", "storage_origin", "file_key"}).AddRow("gfs", "other", "42"))
-	if _, err = s.URL(ctx, 1, scope.Dir, false); !errors.Is(err, ErrOrigin) {
+	if _, err = s.URL(ctx, 1, scope.Dir, Preview); !errors.Is(err, ErrOrigin) {
 		t.Fatalf("misrouted file: %v", err)
 	}
 }
@@ -226,5 +226,38 @@ func TestConcurrentConfirm(t *testing.T) {
 				t.Fatalf("unexpected rejections: %d", rejected)
 			}
 		})
+	}
+}
+
+func TestFetchURLUsesCheckedPublicObject(t *testing.T) {
+	target := "https://files.example/wxcp-projects/5/a.jpg?signature=signed"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v2/read/url/") {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, target)
+	}))
+	defer srv.Close()
+	r, m := mockRepo(t)
+	s, err := r.service(Config{Provider: "gfs", URL: srv.URL, AppID: "demo", Secret: "secret"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(dir string, use ReadUse) (string, error) {
+		m.ExpectQuery("SELECT provider, storage_origin").WithArgs(10).WillReturnRows(sqlmock.NewRows([]string{"provider", "storage_origin", "file_key"}).AddRow("gfs", s.Origin(), "42"))
+		return s.URL(t.Context(), 10, dir, use)
+	}
+	if addr, err := lookup("wxcp-projects/5", Fetch); err != nil || addr != target {
+		t.Fatalf("direct URL missing: %v", err)
+	}
+	if addr, err := lookup("wxcp-projects/5", Preview); err != nil || !strings.HasPrefix(addr, srv.URL+"/v2/read/") {
+		t.Fatalf("ordinary preview changed: %v", err)
+	}
+	if _, err := lookup("wxcp-projects/6", Fetch); !errors.Is(err, ErrInvalid) {
+		t.Fatal("wrong directory accepted", err)
+	}
+	target = "https://demo.oss-cn-hangzhou-internal.aliyuncs.com/wxcp-projects/5/a.jpg"
+	if _, err := lookup("wxcp-projects/5", Fetch); err == nil {
+		t.Fatal("intranet address returned to browser")
 	}
 }

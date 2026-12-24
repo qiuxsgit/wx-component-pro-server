@@ -89,7 +89,7 @@ func TestOAStorageRequiresBoundWorkspace(t *testing.T) {
 		tenant, binding, use string
 		code                 int
 	}{
-		{"1", "bound", "prepare", 200}, {"2", "bound", "prepare", 403}, {"1", "old", "preview", 403},
+		{"1", "bound", "prepare", 200}, {"2", "bound", "prepare", 403}, {"1", "old", "preview", 403}, {"1", "old", "fetch", 403}, {"1", "bound", "fetch", 400},
 		{"1", "bound", "", 400}, {"1", "bound", "wechat", 400}, {"1", "bound", "other", 400},
 	} {
 		in := map[string]any{"tenant_id": tc.tenant, "appid": "wx_a", "binding": tc.binding, "use": tc.use, "actor_id": "7", "size": 123, "content_type": "image/png", "name": "cover.png"}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -28,6 +29,7 @@ type Node struct {
 	Text      *string       `json:"text,omitempty"`
 	Image     []byte        `json:"image,omitempty"`
 	ImageURL  string        `json:"image_url,omitempty"`
+	FetchURL  string        `json:"fetch_url,omitempty"`
 	FileID    int64         `json:"file_id,string,omitempty"`
 	Ticket    string        `json:"ticket,omitempty"`
 	Position  *NodePosition `json:"position,omitempty"`
@@ -134,7 +136,7 @@ func (s *Store) read(ctx context.Context, a Actor, pid, id int64, preview bool) 
 		return n, err
 	}
 	if preview {
-		n.ImageURL, err = client.URL(ctx, file.Int64, "", false)
+		n.ImageURL, n.FetchURL, err = client.BrowserURLs(ctx, file.Int64, fmt.Sprintf("wxcp-projects/%d", pid))
 	} else {
 		n.Image, err = client.Read(ctx, file.Int64, "", maxImage)
 	}

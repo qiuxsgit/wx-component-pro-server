@@ -82,12 +82,21 @@ type Form struct {
 	ExpiresAt int64             `json:"expires_at"`
 }
 
+// ReadUse distinguishes ordinary display, browser byte access and server-side WeChat processing.
+type ReadUse string
+
+const (
+	Preview ReadUse = "preview"
+	Fetch   ReadUse = "fetch"
+	WeChat  ReadUse = "wechat"
+)
+
 type adapter interface {
 	form(key string, req Request) Form
 	verify(ctx context.Context, key, target string, req Request) error
 	save(ctx context.Context, key, name string, data []byte) (string, error)
 	read(ctx context.Context, key, dir string, maxBytes int64, internal bool) ([]byte, error)
-	address(ctx context.Context, key, dir string, internal bool) (string, error)
+	address(ctx context.Context, key, dir string, use ReadUse) (string, error)
 }
 
 type Service struct {

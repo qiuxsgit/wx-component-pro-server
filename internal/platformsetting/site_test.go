@@ -108,7 +108,7 @@ func TestCaseReuseIsBoundToRecordAndPurpose(t *testing.T) {
 
 type fixtureImages struct{}
 
-func (fixtureImages) URL(_ context.Context, id int64, _ string, _ bool) (string, error) {
+func (fixtureImages) URL(_ context.Context, id int64, _ string, _ filestorage.ReadUse) (string, error) {
 	if id != 123 {
 		return "", filestorage.ErrInvalid
 	}

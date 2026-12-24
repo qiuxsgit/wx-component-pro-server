@@ -68,5 +68,5 @@ func (s *Store) IconURL(ctx context.Context, a Actor, pid int64) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return service.URL(ctx, fileID, "", false)
+	return service.URL(ctx, fileID, "", filestorage.Preview)
 }

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 )
 
 var (
@@ -23,7 +25,7 @@ type SiteImage struct {
 }
 
 type imageReader interface {
-	URL(context.Context, int64, string, bool) (string, error)
+	URL(context.Context, int64, string, filestorage.ReadUse) (string, error)
 }
 
 func (image SiteImage) URL(ctx context.Context, client imageReader) *string {
@@ -31,7 +33,7 @@ func (image SiteImage) URL(ctx context.Context, client imageReader) *string {
 	if err != nil || id <= 0 || client == nil {
 		return nil
 	}
-	value, err := client.URL(ctx, id, "", false)
+	value, err := client.URL(ctx, id, "", filestorage.Preview)
 	if err != nil {
 		return nil
 	}

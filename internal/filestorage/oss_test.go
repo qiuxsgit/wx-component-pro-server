@@ -38,18 +38,18 @@ func TestOSSDirectoryAndNetwork(t *testing.T) {
 	cfg := Config{Provider: "oss", Bucket: "example-bucket", Region: "cn-hangzhou", AccessKeyID: "demo", Secret: "secret", Domain: "https://files.example.com", Internal: true}
 	o := newOSS(cfg)
 	for _, tc := range []struct {
-		internal bool
-		host     string
+		use  ReadUse
+		host string
 	}{
-		{false, "https://files.example.com/"}, {true, "https://example-bucket.oss-cn-hangzhou-internal.aliyuncs.com/"},
+		{Preview, "https://files.example.com/"}, {Fetch, "https://files.example.com/"}, {WeChat, "https://example-bucket.oss-cn-hangzhou-internal.aliyuncs.com/"},
 	} {
-		addr, err := o.address(t.Context(), "old-prefix/wxcp-draft-assets/2/img.png", "wxcp-draft-assets/2", tc.internal)
+		addr, err := o.address(t.Context(), "old-prefix/wxcp-draft-assets/2/img.png", "wxcp-draft-assets/2", tc.use)
 		if err != nil || !strings.HasPrefix(addr, tc.host) || !strings.Contains(addr, "x-oss-expires=300") {
-			t.Errorf("OSS address mismatch for internal=%v: %v", tc.internal, err)
+			t.Errorf("OSS address mismatch for use=%v: %v", tc.use, err)
 		}
 	}
 	for _, key := range []string{"wxcp-draft-assets/22/name.png", "wxcp-draft-assets/2/../3/name.png", "wxcp-projects/2/name.png"} {
-		if _, err := o.address(t.Context(), key, "wxcp-draft-assets/2", false); err == nil {
+		if _, err := o.address(t.Context(), key, "wxcp-draft-assets/2", Fetch); err == nil {
 			t.Errorf("accepted wrong key %s", key)
 		}
 	}
@@ -62,10 +62,10 @@ func TestOSSRegionalEndpoint(t *testing.T) {
 	if o.form("a.png", Request{Size: 8, ContentType: "image/png"}).URL != host {
 		t.Fatal("wrong upload host")
 	}
-	for _, internal := range []bool{true, false} {
-		addr, err := o.address(t.Context(), "new-prefix/folder/file.png", "folder", internal)
+	for _, use := range []ReadUse{Preview, Fetch, WeChat} {
+		addr, err := o.address(t.Context(), "new-prefix/folder/file.png", "folder", use)
 		if err != nil || !strings.HasPrefix(addr, host+"/new-prefix/folder/file.png?") {
-			t.Errorf("wrong host for internal=%v, err %v", internal, err)
+			t.Errorf("wrong host for use=%v, err %v", use, err)
 		}
 	}
 }

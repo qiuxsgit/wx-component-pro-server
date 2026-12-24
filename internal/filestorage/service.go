@@ -110,7 +110,7 @@ func (s *Service) Confirm(ctx context.Context, scope Scope, rec Receipt) (File, 
 		return file, nil
 	}
 	if s.test {
-		file.URL, err = s.store.address(ctx, rec.Key, "", false)
+		file.URL, err = s.store.address(ctx, rec.Key, "", Preview)
 		return file, err
 	}
 	file, err = s.repo.register(ctx, s.cfg.Provider, t.Origin, file)
@@ -145,12 +145,29 @@ func (s *Service) Save(ctx context.Context, dir, name string, data []byte) (File
 	return s.repo.register(ctx, s.cfg.Provider, s.Origin(), File{Key: key, Name: name, ContentType: contentType(data), Size: int64(len(data))})
 }
 
-func (s *Service) URL(ctx context.Context, id int64, dir string, internal bool) (string, error) {
+func (s *Service) URL(ctx context.Context, id int64, dir string, use ReadUse) (string, error) {
 	key, err := s.lookup(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	return s.store.address(ctx, key, dir, internal)
+	return s.store.address(ctx, key, dir, use)
+}
+
+// BrowserURLs resolves a single authorized object once for both the img tag and fetch.
+func (s *Service) BrowserURLs(ctx context.Context, id int64, dir string) (string, string, error) {
+	key, err := s.lookup(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	direct, err := s.store.address(ctx, key, dir, Fetch)
+	if err != nil {
+		return "", "", err
+	}
+	if s.cfg.Provider == "oss" {
+		return direct, direct, nil
+	}
+	preview, err := s.store.address(ctx, key, "", Preview)
+	return preview, direct, err
 }
 
 // Read is only for operations that need the bytes (MCP and image processing).

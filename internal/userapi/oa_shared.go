@@ -48,12 +48,12 @@ func (a *API) oaStorage(c *gin.Context) {
 	}
 	dir := "wxcp-draft-assets/" + in.TenantID
 	switch in.Use {
-	case "preview", "wechat":
+	case "preview", "fetch", "wechat":
 		if in.FileID <= 0 {
 			httpx.ErrorL(c, http.StatusBadRequest, "无效的文件标识")
 			return
 		}
-		address, err := store.URL(ctx, in.FileID, dir, in.Use == "wechat")
+		address, err := store.URL(ctx, in.FileID, dir, filestorage.ReadUse(in.Use))
 		if err != nil {
 			oaStorageError(c, err)
 			return

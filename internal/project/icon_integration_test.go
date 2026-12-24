@@ -105,6 +105,9 @@ func TestProjectIcon(t *testing.T) {
 	if err != nil || preview.Image != nil || !strings.HasPrefix(preview.ImageURL, srv.URL+"/v2/read/") {
 		t.Fatal("direct node access", err)
 	}
+	if preview.FetchURL != srv.URL+"/"+target.Load().(string) {
+		t.Fatal("missing direct URL on node detail")
+	}
 	if _, err := s.Preview(ctx, member, p.ID, n.ID); !errors.Is(err, tenant.ErrForbidden) {
 		t.Fatal(err)
 	}

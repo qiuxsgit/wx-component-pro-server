@@ -62,12 +62,12 @@ func TestStorageConfigSwitchAndRestoration(t *testing.T) {
 		t.Fatalf("reused: %+v %v", reused, err)
 	}
 	oss := load(filestorage.Config{Provider: "oss", Bucket: "demo-test", Region: "cn-shanghai", AccessKeyID: "id", Secret: "secret"})
-	if _, err := oss.URL(ctx, saved.ID, "", false); err == nil {
+	if _, err := oss.URL(ctx, saved.ID, "", filestorage.Preview); err == nil {
 		t.Fatal("different storage returned previous object")
 	}
 	cfg.Secret = "rotated"
 	restored := load(cfg)
-	addr, err := restored.URL(ctx, saved.ID, "", false)
+	addr, err := restored.URL(ctx, saved.ID, "", filestorage.Preview)
 	if err != nil || !strings.HasPrefix(addr, srv.URL+"/v2/read/") {
 		t.Fatalf("restoration: %v", err)
 	}

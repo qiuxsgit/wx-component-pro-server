@@ -120,12 +120,12 @@ func (o *ossStore) save(ctx context.Context, key, _ string, data []byte) (string
 	return key, nil
 }
 
-func (o *ossStore) address(ctx context.Context, key, dir string, internal bool) (string, error) {
+func (o *ossStore) address(ctx context.Context, key, dir string, use ReadUse) (string, error) {
 	if !matchesDir(key, dir) {
 		return "", ErrInvalid
 	}
 	client := o.public
-	if internal {
+	if use == WeChat {
 		client = o.server
 	}
 	out, err := client.Presign(ctx, &oss.GetObjectRequest{Bucket: &o.cfg.Bucket, Key: &key}, oss.PresignExpires(readTTL))

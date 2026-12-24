@@ -70,20 +70,20 @@ func (g *gfsStore) save(ctx context.Context, key, name string, data []byte) (str
 	return strconv.FormatInt(id, 10), nil
 }
 
-func (g *gfsStore) address(ctx context.Context, key, dir string, internal bool) (string, error) {
+func (g *gfsStore) address(ctx context.Context, key, dir string, use ReadUse) (string, error) {
 	id, err := gfsID(key)
 	if err != nil {
 		return "", err
 	}
-	if dir != "" || internal {
-		address, err := g.client.CheckedURL(ctx, id, dir, internal)
+	if dir != "" || use != Preview {
+		address, err := g.client.CheckedURL(ctx, id, dir, use == WeChat)
 		if errors.Is(err, gfs.ErrInvalidObject) {
 			return "", ErrInvalid
 		}
 		if err != nil {
 			return "", ErrUnavailable
 		}
-		if internal {
+		if use != Preview {
 			return address, nil
 		}
 	}
