@@ -27,15 +27,16 @@ func TestMCPConfigAuditTransaction(t *testing.T) {
 	prefix := "mcp-it-" + strconv.FormatInt(owner, 10)
 	testdb.Exec(t, db, `INSERT INTO admin_user(id,username,password_hash,status,role,created_at,updated_at) VALUES(?,?, '',1,'admin',NOW(6),NOW(6))`, owner, prefix)
 	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM admin_user WHERE id=?`, owner) })
-	ids := testdb.IDGen(t, db, "mcp_tokens", "mcp_call_logs", "oa_prompt", "oa_prompt_version", "oa_ai_agent", "oa_ai_provider")
+	ids := testdb.IDGen(t, db, "mcp_tokens", "mcp_function_grant", "mcp_call_logs", "oa_prompt", "oa_prompt_version", "oa_ai_agent", "oa_ai_provider")
 	service := mcp.NewTokenService(mcp.NewTokenRepository(db, ids))
-	mask := mcp.MCPReadPermission | mcp.MCPWritePermission | mcp.MCPDeletePermission
-	issued, err := service.IssueToken(ctx, owner, mcp.TokenInput{Label: prefix, Permissions: &mask})
+	keys := []string{"ai.read", "ai.write", "ai.delete", "pricing.read", "pricing.write", "image.read", "image.write"}
+	issued, err := service.IssueToken(ctx, owner, mcp.TokenInput{Label: prefix, Permissions: keys})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		testdb.Exec(t, db, `DELETE FROM mcp_call_logs WHERE token_id=?`, issued.ID)
+		testdb.Exec(t, db, `DELETE FROM mcp_function_grant WHERE token_kind='platform' AND token_id=?`, issued.ID)
 		testdb.Exec(t, db, `DELETE FROM mcp_tokens WHERE id=?`, issued.ID)
 	})
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -163,6 +164,28 @@ func pricingSeed() string {
 	return body + "WHERE p.id IS NULL;"
 }
 
+func managementSeed() string {
+	const marker = "-- Workspace and platform MCP tools."
+	files, err := filepath.Glob("../../sqls/release/v*.sql")
+	if err != nil {
+		panic(err)
+	}
+	for _, file := range append([]string{"../../sqls/develop/develop.sql"}, files...) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			panic(err)
+		}
+		_, body, ok := strings.Cut(string(data), marker)
+		if !ok {
+			continue
+		}
+		_, body, _ = strings.Cut(body, "\n")
+		body, _, _ = strings.Cut(body, "WHERE p.id IS NULL;")
+		return body + "WHERE p.id IS NULL;"
+	}
+	panic("MCP seed missing")
+}
+
 // The test fixture comes from the SQL seed. Runtime code never loads files.
 func defaultPrompts() PromptSnapshot {
 	data, err := os.ReadFile("../../" + agentSeedSQL)
@@ -175,7 +198,7 @@ func defaultPrompts() PromptSnapshot {
 	}
 	_, seed, _ := strings.Cut(string(data), "-- Shared Agent fragments.")
 	seed, _, _ = strings.Cut(seed, "WHERE p.id IS NULL;")
-	seed += "\n" + pricingSeed()
+	seed += "\n" + pricingSeed() + "\n" + managementSeed()
 	for _, match := range regexp.MustCompile(`(?s)SELECT -\d+,'(?:common|output|scene|tool)','[^']+','([^']+)','((?:''|[^'])*)'`).FindAllStringSubmatch(seed, -1) {
 		p.Fragments[match[1]] = strings.ReplaceAll(match[2], "''", "'")
 	}
@@ -192,3 +215,21 @@ func TestPricingToolSeed(t *testing.T) {
 }
 
 func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPrompts()) }
+
+func TestManagementToolSeed(t *testing.T) {
+	fragments := defaultPrompts().Fragments
+	for _, name := range []string{"project_update_platform_article", "project_push_platform_draft", "mcp_get_platform_status", "mcp_list_mcp_call_logs"} {
+		if fragments[name] == "" {
+			t.Errorf("missing %s", name)
+		}
+	}
+}
+
+func TestManagementWriteToolSeed(t *testing.T) {
+	fragments := defaultPrompts().Fragments
+	for _, name := range []string{"project_mass_send", "project_run_writing_assistant", "project_get_mcp_operation_result", "mcp_adjust_tenant_credits", "mcp_test_ai_agent"} {
+		if fragments[name] == "" {
+			t.Errorf("missing %s", name)
+		}
+	}
+}

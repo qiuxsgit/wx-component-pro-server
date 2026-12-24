@@ -44,9 +44,10 @@ func (c *Client) stream(ctx context.Context, system, user string, options UsageO
 		Model         string          `json:"model"`
 		Messages      []message       `json:"messages"`
 		Stream        bool            `json:"stream"`
+		MaxTokens     int             `json:"max_tokens,omitempty"`
 		StreamOptions map[string]bool `json:"stream_options,omitempty"`
 		ServiceTier   string          `json:"service_tier,omitempty"`
-	}{Model: c.model, Messages: []message{{"system", system}, {"user", userMessage(ctx, user)}}, Stream: true, ServiceTier: options.ServiceTier}
+	}{MaxTokens: options.MaxTokens, Model: c.model, Messages: []message{{"system", system}, {"user", userMessage(ctx, user)}}, Stream: true, ServiceTier: options.ServiceTier}
 	if options.IncludeUsage {
 		input.StreamOptions = map[string]bool{"include_usage": true}
 	}

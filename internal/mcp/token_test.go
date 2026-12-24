@@ -3,6 +3,7 @@ package mcp
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -29,22 +30,21 @@ func TestMCPTokenSecret(t *testing.T) {
 
 func TestMCPTokenInput(t *testing.T) {
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
-	for i := uint32(0); i <= 8; i++ {
-		in, err := normalizeTokenInput(TokenInput{Label: " 测试 ", Permissions: &i}, now)
-		if (err == nil) != (i <= 7) || err == nil && in.Label != "测试" {
-			t.Fatalf("mask %d: unexpected result %v", i, err)
+	for _, keys := range [][]string{{}, {readAI}, {readImage, writePricing}, {readCallbacks, "refresh_component_token"}} {
+		in, err := normalizeTokenInput(TokenInput{Label: " 测试 ", Permissions: keys}, now)
+		if err != nil || in.Label != "测试" {
+			t.Fatalf("grants %v: %v", keys, err)
 		}
 	}
 	if _, err := normalizeTokenInput(TokenInput{Label: "test"}, now); err == nil {
-		t.Fatal("missing permission mask accepted")
+		t.Fatal("missing permissions accepted")
 	}
-	mask := uint32(1)
 	expiry := now.In(time.FixedZone("test", 3600)).Add(time.Second + 1234)
-	in, err := normalizeTokenInput(TokenInput{Label: "test", Permissions: &mask, ExpiresAt: &expiry}, now)
+	in, err := normalizeTokenInput(TokenInput{Label: "test", Permissions: []string{readAI}, ExpiresAt: &expiry}, now)
 	if err != nil || in.ExpiresAt.Location() != time.UTC || !in.ExpiresAt.Equal(now.Add(time.Second+1000)) {
 		t.Fatalf("expiry not normalized: %v", err)
 	}
-	if _, err := normalizeTokenInput(TokenInput{Label: "test", Permissions: &mask, ExpiresAt: &now}, now); err == nil {
+	if _, err := normalizeTokenInput(TokenInput{Label: "test", Permissions: []string{readAI}, ExpiresAt: &now}, now); err == nil {
 		t.Fatal("accepted an already expired token")
 	}
 }
@@ -60,6 +60,18 @@ func TestMCPTokenBearer(t *testing.T) {
 		got, err := BearerToken(http.Header{"Authorization": tc.headers})
 		if got != tc.want || (err != nil) != (tc.want == "") {
 			t.Fatalf("headers %q: %q, %v", tc.headers, got, err)
+		}
+	}
+}
+
+func TestRejectsNumericAndUnknownPermissions(t *testing.T) {
+	for _, raw := range []string{`{"label":"test","permissions":1}`, `{"label":"test","permissions":null}`, `{"label":"test","permissions":["not_a_grant"]}`, `{"label":"test","permissions":["ai.read","ai.read"]}`} {
+		var in TokenInput
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			continue
+		}
+		if _, err := normalizeTokenInput(in, time.Now()); err == nil {
+			t.Errorf("invalid permissions accepted: %s", raw)
 		}
 	}
 }

@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
@@ -17,14 +19,15 @@ type SQLExecutor interface {
 }
 
 type callRecord struct {
-	TokenID, ToolName, ResultCode, RequestID string
-	ActorID, DurationMS                      int64
-	ObjectID                                 *int64
+	TokenID, ToolName, ResultCode, RequestID, TargetRef string
+	ActorID, DurationMS                                 int64
+	ObjectID                                            *int64
 }
 
 type writeAudit func(SQLExecutor, int64) error
 type callAudit func(context.Context, SQLExecutor, callRecord) error
 
+var errMissingDescription = errors.New("请联系管理员补齐工具说明")
 var errAuditUnavailable = errors.New("MCP audit unavailable")
 
 func newCallAudit(db *sql.DB, ids *idgen.Generator) callAudit {
@@ -33,7 +36,7 @@ func newCallAudit(db *sql.DB, ids *idgen.Generator) callAudit {
 			exec = db
 		}
 		return ids.Insert(ctx, "mcp_call_logs", func(id int64) error {
-			_, err := exec.ExecContext(ctx, `INSERT INTO mcp_call_logs(id,token_id,actor_id,tool_name,result_code,object_id,request_id,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, event.TokenID, event.ActorID, event.ToolName, event.ResultCode, event.ObjectID, event.RequestID, event.DurationMS, time.Now().UTC())
+			_, err := exec.ExecContext(ctx, `INSERT INTO mcp_call_logs(id,token_id,actor_id,tool_name,result_code,object_id,target_ref,request_id,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, event.TokenID, event.ActorID, event.ToolName, event.ResultCode, event.ObjectID, event.TargetRef, event.RequestID, event.DurationMS, time.Now().UTC())
 			return err
 		})
 	}
@@ -41,6 +44,14 @@ func newCallAudit(db *sql.DB, ids *idgen.Generator) callAudit {
 
 func toolError(err error) (string, string) {
 	switch {
+	case errors.Is(err, errNoLiveToken):
+		return "NOT_VERIFIED", errNoLiveToken.Error()
+	case errors.Is(err, errWechatUnavailable):
+		return "UPSTREAM_UNAVAILABLE", errWechatUnavailable.Error()
+	case errors.Is(err, errMissingDescription):
+		return "AI_PROMPT_MISSING", errMissingDescription.Error()
+	case errors.Is(err, sql.ErrNoRows):
+		return "NOT_FOUND", "没有匹配的记录"
 	case err == nil:
 		return "SUCCESS", ""
 	case errors.Is(err, errInvalidArguments), errors.Is(err, oaedit.ErrAssetInput), errors.Is(err, oaedit.ErrAgentInput):
@@ -73,4 +84,23 @@ func toolError(err error) (string, string) {
 		return "AI_PROVIDER_MODEL_NOT_FOUND", "找不到提供商和模型组合"
 	}
 	return "TEMPORARILY_UNAVAILABLE", "服务暂时不可用，请稍后重试"
+}
+
+// Never copy arbitrary strings, prompt text or request bodies into the audit log.
+func auditTarget(raw json.RawMessage) string {
+	in, err := parseArguments(raw)
+	if err != nil {
+		return ""
+	}
+	for _, key := range []string{"id", "tenant_id", "token_id", "model_id"} {
+		if s, ok, err := field[string](in, key); ok && err == nil {
+			if id, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return key + ":" + strconv.FormatInt(id, 10)
+			}
+		}
+	}
+	if appid, ok, err := field[string](in, "appid"); ok && err == nil && appPattern.MatchString(appid) {
+		return "appid:" + appid
+	}
+	return ""
 }

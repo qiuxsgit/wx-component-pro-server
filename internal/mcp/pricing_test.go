@@ -30,13 +30,13 @@ func TestPricingTools(t *testing.T) {
 	}
 	reject := false
 	h := NewServer(ToolsDependencies{tools: defs, Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
-		mask := MCPReadPermission
+		grants := []string{readPricing, readImage}
 		if token == "write" {
-			mask = MCPWritePermission
+			grants = []string{writePricing, writeImage}
 		}
-		return TokenIdentity{Permissions: mask, OwnerID: 2, TokenID: "1"}, nil
+		return TokenIdentity{Permissions: grants, OwnerID: 2, TokenID: "1"}, nil
 	}), PublicOrigin: func(context.Context) (string, error) { return "https://platform.example", nil },
-		descriptions: func(context.Context) (map[string]string, error) { return desc, nil },
+		descriptions: func(context.Context, []string) (map[string]string, error) { return desc, nil },
 		audit: func(_ context.Context, exec SQLExecutor, r callRecord) error {
 			if r.ResultCode == "SUCCESS" && (strings.HasPrefix(r.ToolName, "upsert_") || r.ToolName == "set_image_model") {
 				if _, ok := exec.(*sql.Tx); !ok || r.ObjectID == nil {

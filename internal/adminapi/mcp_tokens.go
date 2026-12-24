@@ -17,6 +17,7 @@ import (
 type MCPTokenManager interface {
 	ListTokens(context.Context) ([]mcp.TokenView, error)
 	IssueToken(context.Context, int64, mcp.TokenInput) (mcp.IssuedToken, error)
+	UpdateToken(context.Context, int64, int64, []string) (mcp.TokenView, error)
 	RevokeToken(context.Context, int64, int64) (mcp.TokenView, error)
 }
 
@@ -29,7 +30,10 @@ func (a *API) registerMCPTokens(g *gin.RouterGroup) {
 		c.Next()
 	}, requireAIOperator)
 	tokens.GET("", a.listMCPTokens)
+	tokens.GET("/confirmations/:confirmation", a.mcpApproval)
+	a.write(tokens, http.MethodPost, "/confirmations/:confirmation", "platform.mcp.confirm", a.mcpApproval)
 	a.write(tokens, http.MethodPost, "", oplog.ActionMCPTokenIssue, a.issueMCPToken)
+	a.write(tokens, http.MethodPut, "/:id", "platform.mcp-token.update", a.updateMCPToken)
 	a.write(tokens, http.MethodPost, "/:id/revoke", oplog.ActionMCPTokenRevoke, a.revokeMCPToken)
 }
 
@@ -39,7 +43,7 @@ func (a *API) listMCPTokens(c *gin.Context) {
 		mcpTokenError(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"items": items})
+	httpx.OK(c, gin.H{"items": items, "permission_options": mcp.PlatformPermissions()})
 }
 
 func (a *API) issueMCPToken(c *gin.Context) {
@@ -88,4 +92,23 @@ func mcpTokenError(c *gin.Context, err error) {
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "MCP 令牌管理操作失败", err)
 	}
+}
+
+func (a *API) updateMCPToken(c *gin.Context) {
+	var in struct {
+		Version     int64    `json:"ver"`
+		Permissions []string `json:"permissions"`
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 || c.ShouldBindJSON(&in) != nil || in.Version <= 0 || in.Permissions == nil {
+		mcpTokenError(c, mcp.ErrTokenInput)
+		return
+	}
+	item, err := a.d.MCPTokens.UpdateToken(c.Request.Context(), id, in.Version, in.Permissions)
+	if err != nil {
+		mcpTokenError(c, err)
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"token_id": item.ID, "permissions": item.Permissions})
+	httpx.OK(c, item)
 }

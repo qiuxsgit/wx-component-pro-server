@@ -60,16 +60,20 @@ func (a *API) testFileStorage(c *gin.Context) {
 		httpx.ErrorL(c, http.StatusBadRequest, "请选择测试图片或提交上传回执")
 		return
 	}
+	a.runStorageTest(c, in.Config, in.Request, in.Receipt)
+}
+
+func (a *API) runStorageTest(c *gin.Context, cfg filestorage.Config, request *filestorage.Request, receipt *filestorage.Receipt) {
 	ctx := c.Request.Context()
-	svc, err := a.d.Settings.Files.Test(ctx, in.Config)
+	svc, err := a.d.Settings.Files.Test(ctx, cfg)
 	if err != nil {
 		storageError(c, err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
 	scope := filestorage.Scope{Owner: "test:" + strconv.FormatInt(adminsession.UserID(c), 10), Dir: "wxcp-storage-test", MaxBytes: 512 * 1024, Formats: []string{"png", "jpeg"}}
-	if in.Request != nil {
-		form, err := svc.Prepare(ctx, scope, *in.Request)
+	if request != nil {
+		form, err := svc.Prepare(ctx, scope, *request)
 		if err != nil {
 			storageError(c, err)
 			return
@@ -77,13 +81,13 @@ func (a *API) testFileStorage(c *gin.Context) {
 		httpx.OK(c, form)
 		return
 	}
-	file, err := svc.Confirm(ctx, scope, *in.Receipt)
+	file, err := svc.Confirm(ctx, scope, *receipt)
 	if err != nil {
 		storageError(c, err)
 		return
 	}
 	var internal *bool
-	if in.Config.Provider == "oss" && in.Config.Internal || in.Config.Provider == "gfs" {
+	if cfg.Provider == "oss" && cfg.Internal || cfg.Provider == "gfs" {
 		ok := svc.TestInternal(ctx, file) == nil
 		internal = &ok
 	}

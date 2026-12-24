@@ -3,10 +3,10 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,41 +33,45 @@ func TestMCPTransport(t *testing.T) {
 	calls, authCalls := 0, 0
 	var revoked bool
 	description := "配置一"
+	grants := map[string][]string{
+		"empty": {}, "read": {readAI}, "write": {writeAI}, "delete": {deleteAI}, "read-write": {readAI, writeAI},
+		"read-delete": {readAI, deleteAI}, "write-delete": {writeAI, deleteAI}, "all": {readAI, writeAI, deleteAI},
+	}
 	h := NewServer(ToolsDependencies{
 		PublicOrigin: func(context.Context) (string, error) { return "https://platform.example", nil },
 		Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
 			authCalls++
-			mask, err := strconv.ParseUint(token, 10, 32)
-			if err != nil || revoked {
+			keys, ok := grants[token]
+			if !ok || revoked {
 				return TokenIdentity{}, ErrUnauthenticated
 			}
-			return TokenIdentity{TokenID: "1", OwnerID: 2, Permissions: uint32(mask)}, nil
-		}), descriptions: func(context.Context) (map[string]string, error) {
+			return TokenIdentity{TokenID: "1", OwnerID: 2, Permissions: keys}, nil
+		}), descriptions: func(context.Context, []string) (map[string]string, error) {
 			return map[string]string{"fixture": description}, nil
 		}, tools: []toolDefinition{
-			{name: "read_fixture", descriptionKey: "fixture", permission: MCPReadPermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
-			{name: "write_fixture", descriptionKey: "fixture", permission: MCPWritePermission, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
+			{name: "read_fixture", descriptionKey: "fixture", permission: readAI, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+			{name: "write_fixture", descriptionKey: "fixture", permission: writeAI, run: func(_ context.Context, _ json.RawMessage, audit writeAudit) (any, error) {
 				calls++
 				return nil, audit(nil, 42)
 			}},
-			{name: "delete_fixture", descriptionKey: "fixture", permission: MCPDeletePermission, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
+			{name: "delete_fixture", descriptionKey: "fixture", permission: deleteAI, run: func(context.Context, json.RawMessage, writeAudit) (any, error) { return nil, nil }},
 		}, audit: func(_ context.Context, _ SQLExecutor, event callRecord) error {
 			if event.TokenID != "1" || event.ActorID != 2 {
 				t.Error("unexpected audit identity")
 			}
 			return nil
 		}})
-	for _, headers := range [][]string{nil, {"Basic 1"}, {"Bearer 1", "Bearer 2"}, {"Bearer missing"}, {"Bearer 8"}} {
+	for _, headers := range [][]string{nil, {"Basic 1"}, {"Bearer read", "Bearer write"}, {"Bearer missing"}, {"Bearer 8"}} {
 		w := makeRequest(h, http.MethodPost, list, headers...)
 		if w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("invalid bearer: %d", w.Code)
 		}
 	}
-	for mask := uint32(0); mask <= 7; mask++ {
-		description = fmt.Sprintf("新版配置%d", mask)
-		w := makeRequest(h, http.MethodPost, list, fmt.Sprintf("Bearer %d", mask))
+	for token, keys := range grants {
+		description = "新版配置" + token
+		w := makeRequest(h, http.MethodPost, list, "Bearer "+token)
 		if w.Code != 200 {
-			t.Fatalf("list mask %d: %d %s", mask, w.Code, w.Body)
+			t.Fatalf("list %s: %d %s", token, w.Code, w.Body)
 		}
 		var out struct {
 			Result struct {
@@ -84,23 +88,23 @@ func TestMCPTransport(t *testing.T) {
 			}
 			got[item.Name] = true
 		}
-		for name, bit := range map[string]uint32{"read_fixture": 1, "write_fixture": 2, "delete_fixture": 4} {
-			if got[name] != (mask&bit != 0) {
-				t.Fatalf("mask %d disclosed wrong tools: %v", mask, got)
+		for name, key := range map[string]string{"read_fixture": readAI, "write_fixture": writeAI, "delete_fixture": deleteAI} {
+			if got[name] != slices.Contains(keys, key) {
+				t.Fatalf("grant %s disclosed wrong tools: %v", token, got)
 			}
 		}
 	}
 	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_fixture","arguments":{}}}`
-	w := makeRequest(h, http.MethodPost, call, "Bearer 1")
+	w := makeRequest(h, http.MethodPost, call, "Bearer read")
 	if !strings.Contains(w.Body.String(), "FORBIDDEN") || calls != 0 {
 		t.Fatalf("disallowed call: %s, calls=%d", w.Body, calls)
 	}
-	w = makeRequest(h, http.MethodPost, call, "Bearer 2")
+	w = makeRequest(h, http.MethodPost, call, "Bearer write")
 	if !strings.Contains(w.Body.String(), "SUCCESS") || calls != 1 {
 		t.Fatalf("allowed call: %s, calls=%d", w.Body, calls)
 	}
 	revoked = true
-	if w := makeRequest(h, http.MethodPost, list, "Bearer 2"); w.Code != 401 {
+	if w := makeRequest(h, http.MethodPost, list, "Bearer write"); w.Code != 401 {
 		t.Fatal("revoked token was accepted")
 	}
 	before := authCalls
@@ -117,5 +121,25 @@ func TestMCPTransport(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 403 || authCalls != before {
 		t.Fatal("foreign Origin reached authentication")
+	}
+}
+
+func TestPlatformEmptyPermissionSkipsDescriptions(t *testing.T) {
+	h := NewServer(ToolsDependencies{
+		PublicOrigin: func(context.Context) (string, error) { return "https://platform.example", nil },
+		Tokens:       authFunc(func(context.Context, string) (TokenIdentity, error) { return TokenIdentity{}, nil }),
+		descriptions: func(context.Context, []string) (map[string]string, error) {
+			t.Error("loaded descriptions without permission")
+			return nil, nil
+		},
+	})
+	r := httptest.NewRequest("POST", "https://platform.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r.Header.Set("Authorization", "Bearer test")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), `"tools":[]`) {
+		t.Fatal(w.Body)
 	}
 }

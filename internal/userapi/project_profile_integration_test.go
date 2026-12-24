@@ -26,10 +26,12 @@ import (
 
 func TestProjectProfileAPI(t *testing.T) {
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "operation_log", "project_mcp_token")
+	ids := testdb.IDGen(t, db, "operation_log", "project_mcp_token", "mcp_project_grant", "mcp_function_grant")
 	exec := func(q string) { testdb.Exec(t, db, q) }
 	exec("INSERT INTO tenant(id,name,owner_account_id,created_at,updated_at) VALUES(979654,'profile',979651,NOW(),NOW())")
 	t.Cleanup(func() {
+		exec("DELETE FROM mcp_project_grant WHERE token_id IN (SELECT id FROM project_mcp_token WHERE member_id=979651)")
+		exec("DELETE FROM mcp_function_grant WHERE token_kind='personal' AND token_id IN (SELECT id FROM project_mcp_token WHERE member_id=979651)")
 		exec("DELETE FROM project_mcp_token WHERE member_id=979651")
 		for _, table := range []string{"workspace_project", "operation_log", "tenant_member"} {
 			exec("DELETE FROM " + table + " WHERE tenant_id=979654")
@@ -102,7 +104,7 @@ func TestProjectProfileAPI(t *testing.T) {
 		t.Fatal(count, err)
 	}
 	// Exercise the two public entry points, including a stale write in each direction.
-	key, err := s.SaveToken(t.Context(), project.Actor{TenantID: 979654, UserID: 979651}, &project.Token{Name: "profile", All: true, Write: true})
+	key, err := s.SaveToken(t.Context(), project.Actor{TenantID: 979654, UserID: 979651}, &project.Token{Name: "profile", All: true, Grants: []string{"project.read", "project.edit"}})
 	if err != nil {
 		t.Fatal(err)
 	}

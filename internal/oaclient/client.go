@@ -36,6 +36,9 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	if method == "reply" || method == "fans" {
 		budget = 1500 * time.Millisecond
 	}
+	if method == "mcp" {
+		budget = 30 * time.Second
+	}
 	if method == "reconcile" {
 		budget = 60 * time.Second
 	}
@@ -61,7 +64,11 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	if res.StatusCode != 200 {
 		return errors.New("公众号服务处理失败")
 	}
-	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+	limit := int64(1 << 20)
+	if method == "mcp" {
+		limit = 32 << 20
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, limit)).Decode(out)
 }
 
 func (c *Client) Handle(ctx context.Context, m *callback.Message) error {
@@ -140,4 +147,9 @@ func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info
 		return nil, fanErr
 	}
 	return reply, err
+}
+
+// MCP calls the fixed signed business route. The personal bearer never leaves the provider.
+func (c *Client) MCP(ctx context.Context, input any, out any) error {
+	return c.call(ctx, "mcp", input, out)
 }

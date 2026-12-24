@@ -76,6 +76,8 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	}
 	g.POST("/internal/oa/session", a.oaSession)
 	g.POST("/internal/oa/task-access", a.oaTaskAccess)
+	g.POST("/internal/oa/mcp-access", a.oaMCPAccess)
+	g.POST("/internal/oa/mcp-confirm", a.oaMCPConfirm)
 	if cfg.SyncAccounts != nil {
 		g.POST("/internal/oa/sync-accounts", func(c *gin.Context) {
 			var in struct {

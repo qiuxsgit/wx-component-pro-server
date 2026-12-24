@@ -195,7 +195,11 @@ func (t tool) handler(s *project.Store, logs *oplog.Repository, i project.Identi
 	}
 }
 
-func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Context) (string, error)) http.Handler {
+func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Context) (string, error), options ...Services) http.Handler {
+	var deps Services
+	if len(options) > 0 {
+		deps = options[0]
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !mcp.CheckOrigin(w, r, consoleURL) {
@@ -211,14 +215,34 @@ func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Conte
 			http.Error(w, "invalid MCP token", http.StatusUnauthorized)
 			return
 		}
-		descriptions, err := oaedit.ReadFragments(r.Context(), s.DB, "project_mcp")
+		enableOA := false
+		if deps.OA != nil && deps.Origins != nil && slices.ContainsFunc(i.Grants, func(g string) bool { return strings.HasPrefix(g, "oa.") }) {
+			origins, err := deps.Origins(r.Context())
+			if err != nil {
+				http.Error(w, "公众号工作台地址暂不可用", http.StatusServiceUnavailable)
+				return
+			}
+			enableOA = origins.ValidForOA()
+		}
+		auth, err := loadAccess(r.Context(), s, i, enableOA)
+		if err != nil {
+			http.Error(w, "无法核验令牌权限", http.StatusServiceUnavailable)
+			return
+		}
+		var descriptions map[string]string
+		for _, names := range actions {
+			if slices.ContainsFunc(names, auth.visible) {
+				descriptions, err = oaedit.ReadFragments(r.Context(), s.DB, "project_mcp")
+				break
+			}
+		}
 		if err != nil {
 			http.Error(w, "MCP 配置不可用", http.StatusServiceUnavailable)
 			return
 		}
 		server := sdk.NewServer(&sdk.Implementation{Name: "wxcp-projects", Version: "1.0.0"}, nil)
 		for _, t := range tools {
-			if t.write && !i.Write {
+			if !auth.visible(t.name) {
 				continue
 			}
 			desc := descriptions["project_"+t.name]
@@ -227,6 +251,17 @@ func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Conte
 				return
 			}
 			server.AddTool(&sdk.Tool{Name: t.name, Description: desc, InputSchema: t.schema()}, t.handler(s, logs, i, w.Header().Get("X-Request-ID")))
+		}
+		for name, c := range extra {
+			if !auth.visible(name) {
+				continue
+			}
+			desc := descriptions["project_"+name]
+			if strings.TrimSpace(desc) == "" {
+				http.Error(w, "请联系管理员补齐 MCP 配置", http.StatusServiceUnavailable)
+				return
+			}
+			server.AddTool(&sdk.Tool{Name: name, Description: desc, InputSchema: c.schema(name, auth)}, deps.handler(s, logs, i, auth, name, w.Header().Get("X-Request-ID")))
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 15<<20)
 		stream := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})

@@ -22,16 +22,16 @@ func TestAIConfigArguments(t *testing.T) {
 }
 
 func TestAIConfigToolRegistry(t *testing.T) {
-	masks := map[uint32]int{}
+	counts := map[string]int{}
 	names := map[string]bool{}
 	for _, def := range aiConfigTools(nil, nil) {
-		masks[def.permission]++
+		counts[def.permission]++
 		if names[def.name] {
 			t.Fatalf("duplicate tool %s", def.name)
 		}
 		names[def.name] = true
 	}
-	if masks[1] != 23 || masks[2] != 12 || masks[4] != 4 || names["delete_ai_agent"] || !names["upsert_ai_tool"] || names["delete_ai_output"] {
-		t.Fatalf("wrong tool inventory: %v", masks)
+	if counts[readAI] != 20 || counts[readPricing] != 2 || counts[readImage] != 1 || counts[writeAI] != 9 || counts[writePricing] != 2 || counts[writeImage] != 1 || counts[deleteAI] != 4 || names["delete_ai_agent"] || !names["upsert_ai_tool"] || names["delete_ai_output"] {
+		t.Fatalf("wrong tool inventory: %v", counts)
 	}
 }

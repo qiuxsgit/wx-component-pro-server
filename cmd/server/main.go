@@ -180,7 +180,8 @@ func run() error {
 
 	creditService := aicredit.NewService(credits, models)
 	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
-	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box)
+	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev}
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP)
 	if err != nil {
 		return err
 	}
@@ -194,8 +195,8 @@ func run() error {
 		PublicSite: settings,
 		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger, images),
 
-		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, Storage: settings.Storage}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
-		MCP:        mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
+		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, Storage: settings.Storage}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin, personalMCP),
+		MCP:        mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL, mcp.PlatformServices{SMS: smsProviders, Cache: mc}),
 	})
 
 	srv := &http.Server{

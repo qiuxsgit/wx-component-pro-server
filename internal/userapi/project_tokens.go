@@ -6,15 +6,20 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/projectmcp"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"github.com/gin-gonic/gin"
 )
 
 func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 	const base = "/tenants/:tid/mcp-tokens"
+	const confirm = "/tenants/:tid/mcp-confirmations/:ticket"
+	a.reg(g, "GET", confirm, PermMember, "", a.mcpConfirmation)
+	a.reg(g, "POST", confirm, PermMember, "mcp.confirm", a.mcpConfirmation)
 	s := a.deps.Projects
 	a.reg(g, "GET", base, PermMember, "", func(c *gin.Context) {
 		items, err := s.Tokens(c.Request.Context(), projectActor(c))
-		projectResult(c, gin.H{"items": items}, err)
+		projectResult(c, gin.H{"items": items, "actions": projectmcp.Actions()}, err)
 	})
 	mutate := func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" {
@@ -38,6 +43,31 @@ func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 		var token project.Token
 		if !bind(c, &token) {
 			return
+		}
+		if !projectmcp.ValidToken(token) {
+			httpx.ErrorL(c, 400, "请核对令牌权限、前置读取权限和微信账号范围")
+			return
+		}
+		if len(token.AppIDs) > 0 {
+			var uid *int64
+			if currentMembership(c).Role == tenantperm.RoleUser {
+				uid = &actor.UserID
+			}
+			profiles, err := a.deps.Profiles.ListProfilesForTenant(ctx, actor.TenantID, uid)
+			if err != nil {
+				fail(c, err)
+				return
+			}
+			allowed := make(map[string]bool, len(profiles))
+			for _, p := range profiles {
+				allowed[p.AppID] = true
+			}
+			for _, app := range token.AppIDs {
+				if !allowed[app] {
+					httpx.ErrorL(c, 403, "微信账号不可访问")
+					return
+				}
+			}
 		}
 		token.ID = id
 		secret, err := s.SaveToken(ctx, actor, &token)

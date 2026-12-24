@@ -442,7 +442,7 @@ func agentBaselineMigrationStatements(t *testing.T, path string) ([]sqlscript.St
 	if !ok {
 		return nil, fmt.Errorf("Agent version migration not found")
 	}
-	return sqlscript.Split([]byte(section + "COMMIT;\n" + columns + fragments + "WHERE p.id IS NULL;\n" + pricingSeed()))
+	return sqlscript.Split([]byte(section + "COMMIT;\n" + columns + fragments + "WHERE p.id IS NULL;\n" + pricingSeed() + "\n" + managementSeed()))
 }
 
 func assertSeedPromptIDs(t *testing.T, seed map[int64]documentBaselineResource) {
@@ -957,4 +957,23 @@ func equalInt64s(left, right []int64) bool {
 		}
 	}
 	return true
+}
+
+// Validate the editable MCP documentation without provisioning a database.
+func TestMCPDocumentInventory(t *testing.T) {
+	root := os.Getenv("WXCP_WORKSPACE_ROOT")
+	if root == "" {
+		t.Skip("workspace root not set")
+	}
+	docs := filepath.Join(root, "docs", "ai-agents")
+	assertBaselineInventory(t, docs)
+	for name, body := range defaultPrompts().Fragments {
+		if !strings.HasPrefix(name, "project_") && !strings.HasPrefix(name, "mcp_") {
+			continue
+		}
+		doc, err := readMarkdownResource(filepath.Join(docs, fragmentFile(name)))
+		if err != nil || doc["name"] != name || doc["kind"] != "tool" || normalizeDocumentBody(doc["body"]) != normalizeDocumentBody(body) {
+			t.Errorf("MCP document mismatch: %s %v", name, err)
+		}
+	}
 }

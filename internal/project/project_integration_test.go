@@ -182,10 +182,14 @@ func TestProjectAccessAndMoves(t *testing.T) {
 
 func TestPersonalTokens(t *testing.T) {
 	s, owner, member := fixture(t)
-	s.IDs = testdb.IDGen(t, s.DB, "project_mcp_token")
-	t.Cleanup(func() { testdb.Exec(t, s.DB, "DELETE FROM project_mcp_token WHERE member_id IN (978651,978652)") })
+	s.IDs = testdb.IDGen(t, s.DB, "project_mcp_token", "mcp_project_grant", "mcp_function_grant")
+	t.Cleanup(func() {
+		testdb.Exec(t, s.DB, "DELETE FROM mcp_project_grant WHERE token_id IN (SELECT id FROM project_mcp_token WHERE member_id IN (978651,978652))")
+		testdb.Exec(t, s.DB, "DELETE FROM mcp_function_grant WHERE token_kind='personal' AND token_id IN (SELECT id FROM project_mcp_token WHERE member_id IN (978651,978652))")
+		testdb.Exec(t, s.DB, "DELETE FROM project_mcp_token WHERE member_id IN (978651,978652)")
+	})
 	ctx := t.Context()
-	k := Token{Name: "private", All: true}
+	k := Token{Name: "private", All: true, Grants: []string{"project.read"}}
 	secret, err := s.SaveToken(ctx, member, &k)
 	if err != nil {
 		t.Fatal(err)

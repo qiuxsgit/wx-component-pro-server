@@ -6,12 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"io"
 	"os"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/sqlscript"
 )
 
@@ -51,6 +51,11 @@ func executeSQL(ctx context.Context, args []string, out io.Writer) error {
 	if bytes.Contains(raw, []byte("-- Shared Agent fragments.")) {
 		if err := oaedit.ValidateStoredPrompts(ctx, db); err != nil {
 			return fmt.Errorf("提示词升级校验失败，请先在管理端修正配置再部署: %w", err)
+		}
+	}
+	if bytes.Contains(raw, []byte("-- MCP relational grants.")) {
+		if err := migrateMCPGrants(ctx, db, grantMigrationIDs); err != nil {
+			return fmt.Errorf("MCP 令牌授权迁移失败: %w", err)
 		}
 	}
 	_, err = fmt.Fprintf(out, "executed=%d ignored=%d\n", summary.Executed, summary.Ignored)

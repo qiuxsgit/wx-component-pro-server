@@ -3,11 +3,11 @@ package project
 import "testing"
 
 func TestTokenScope(t *testing.T) {
-	k := Token{ProjectIDs: []string{"12"}}
+	k := Token{Grants: []string{"project.read"}, ProjectIDs: []string{"12"}}
 	if !k.Allows(12, false) || k.Allows(12, true) || k.Allows(13, false) {
 		t.Fatal(k)
 	}
-	k.Write = true
+	k.Grants = append(k.Grants, "project.edit")
 	if !k.Allows(12, true) || k.Allows(13, true) {
 		t.Fatal(k)
 	}

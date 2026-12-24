@@ -11,6 +11,7 @@ type TokenUsage struct {
 }
 
 type UsageOptions struct {
+	MaxTokens       int
 	IncludeUsage    bool
 	ClientRequestID string
 	ServiceTier     string

@@ -759,3 +759,22 @@ func readAgentPrompts(ctx context.Context, tx *sql.Tx, item AgentSummary) (Promp
 	}
 	return out, validateAgentLength(out, item.Role)
 }
+
+// PreviewAgentPrompt validates the stored prompt bindings in one read-only
+// snapshot. It does not resolve model credentials or include customer input.
+func PreviewAgentPrompt(ctx context.Context, db *sql.DB, id int64) (string, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback() //nolint:errcheck // Read-only snapshot.
+	item, err := scanAgent(tx.QueryRowContext(ctx, agentSelect+` WHERE a.id=?`, id))
+	if err != nil {
+		return "", err
+	}
+	prompts, err := readAgentPrompts(ctx, tx, item)
+	if err != nil {
+		return "", err
+	}
+	return prompts.systemPrompt(item.Role), nil
+}

@@ -27,7 +27,7 @@ import (
 func personalFixture(t *testing.T) (*project.Store, project.Actor, project.Project) {
 	t.Helper()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "project_mcp_token", "project_member", "project_node", "operation_log", "workspace_project")
+	ids := testdb.IDGen(t, db, "project_mcp_token", "mcp_project_grant", "mcp_function_grant", "project_member", "project_node", "operation_log", "workspace_project")
 	s := &project.Store{DB: db, IDs: ids}
 	ctx := t.Context()
 	exec := func(q string) { testdb.Exec(t, db, q) }
@@ -39,6 +39,8 @@ func personalFixture(t *testing.T) (*project.Store, project.Actor, project.Proje
 		for _, table := range []string{"workspace_project", "tenant_member", "operation_log"} {
 			exec("DELETE FROM " + table + " WHERE tenant_id=977654")
 		}
+		exec("DELETE FROM mcp_project_grant WHERE token_id IN (SELECT id FROM project_mcp_token WHERE member_id=977651)")
+		exec("DELETE FROM mcp_function_grant WHERE token_kind='personal' AND token_id IN (SELECT id FROM project_mcp_token WHERE member_id=977651)")
 		exec("DELETE FROM project_mcp_token WHERE member_id=977651")
 		exec("DELETE FROM tenant WHERE id=977654")
 		exec("DELETE FROM account WHERE id=977651")
@@ -56,7 +58,7 @@ func TestPersonalMCP(t *testing.T) {
 	s, a, p := personalFixture(t)
 	db, ids, ctx := s.DB, s.IDs, t.Context()
 	exec := func(q string) { testdb.Exec(t, db, q) }
-	k := project.Token{Name: "personal", Write: true, ProjectIDs: []string{fmt.Sprint(p.ID)}}
+	k := project.Token{Name: "personal", Grants: []string{"project.read", "project.edit", "project.delete"}, ProjectIDs: []string{fmt.Sprint(p.ID)}}
 	secret, e := s.SaveToken(ctx, a, &k)
 	if e != nil {
 		t.Fatal(e)
@@ -173,7 +175,10 @@ func TestPersonalMCPProfile(t *testing.T) {
 	pid := fmt.Sprint(p.ID)
 	newToken := func(name string, write bool) (project.Token, string) {
 		t.Helper()
-		token := project.Token{Name: name, Write: write, ProjectIDs: []string{pid}}
+		token := project.Token{Name: name, Grants: []string{"project.read"}, ProjectIDs: []string{pid}}
+		if write {
+			token.Grants = append(token.Grants, "project.edit")
+		}
 		key, err := s.SaveToken(ctx, a, &token)
 		if err != nil {
 			t.Fatal(err)

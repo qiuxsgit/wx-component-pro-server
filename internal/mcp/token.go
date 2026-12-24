@@ -13,13 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	MCPReadPermission   uint32 = 1
-	MCPWritePermission  uint32 = 2
-	MCPDeletePermission uint32 = 4
-	knownPermissions           = MCPReadPermission | MCPWritePermission | MCPDeletePermission
-	tokenPrefix                = "wxcp_mcp_"
-)
+const tokenPrefix = "wxcp_mcp_"
 
 var (
 	ErrUnauthenticated = errors.New("无效的 MCP 令牌")
@@ -29,9 +23,10 @@ var (
 )
 
 type TokenIdentity struct {
+	Version     int64
 	TokenID     string
 	OwnerID     int64
-	Permissions uint32
+	Permissions []string
 }
 
 type TokenAuthenticator interface {
@@ -40,7 +35,7 @@ type TokenAuthenticator interface {
 
 type TokenInput struct {
 	Label       string     `json:"label"`
-	Permissions *uint32    `json:"permissions"`
+	Permissions []string   `json:"permissions"`
 	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
@@ -48,7 +43,7 @@ type TokenView struct {
 	ID          int64      `json:"id,string"`
 	Label       string     `json:"label"`
 	Fingerprint string     `json:"fingerprint"`
-	Permissions uint32     `json:"permissions"`
+	Permissions []string   `json:"permissions"`
 	Version     int64      `json:"ver"`
 	CreatedBy   int64      `json:"created_by,string"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -86,11 +81,9 @@ func validTokenSecret(secret string) bool {
 
 func tokenFingerprint(hash [32]byte) string { return hex.EncodeToString(hash[:4]) }
 
-func validPermissions(mask uint32) bool { return mask&^knownPermissions == 0 }
-
 func normalizeTokenInput(in TokenInput, now time.Time) (TokenInput, error) {
 	in.Label = strings.TrimSpace(in.Label)
-	if in.Label == "" || !utf8.ValidString(in.Label) || utf8.RuneCountInString(in.Label) > 80 || in.Permissions == nil || !validPermissions(*in.Permissions) {
+	if in.Label == "" || !utf8.ValidString(in.Label) || utf8.RuneCountInString(in.Label) > 80 || in.Permissions == nil || !validPermissions(in.Permissions) {
 		return TokenInput{}, ErrTokenInput
 	}
 	if in.ExpiresAt != nil {

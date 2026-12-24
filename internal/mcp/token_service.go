@@ -9,7 +9,7 @@ import (
 type tokenStore interface {
 	issue(context.Context, int64, TokenInput, [32]byte, time.Time) (TokenView, error)
 	list(context.Context, time.Time) ([]TokenView, error)
-	revoke(context.Context, int64, int64, time.Time) (TokenView, error)
+	change(context.Context, int64, int64, []string, time.Time) (TokenView, error)
 	authenticate(context.Context, [32]byte, time.Time) (TokenIdentity, error)
 }
 
@@ -47,7 +47,7 @@ func (s *TokenService) RevokeToken(ctx context.Context, id, version int64) (Toke
 	if id <= 0 || version <= 0 {
 		return TokenView{}, ErrTokenInput
 	}
-	return s.store.revoke(ctx, id, version, s.now().UTC().Truncate(time.Microsecond))
+	return s.store.change(ctx, id, version, nil, s.now().UTC().Truncate(time.Microsecond))
 }
 
 func (s *TokenService) Authenticate(ctx context.Context, secret string) (TokenIdentity, error) {
@@ -55,4 +55,11 @@ func (s *TokenService) Authenticate(ctx context.Context, secret string) (TokenId
 		return TokenIdentity{}, ErrUnauthenticated
 	}
 	return s.store.authenticate(ctx, sha256.Sum256([]byte(secret)), s.now().UTC().Truncate(time.Microsecond))
+}
+
+func (s *TokenService) UpdateToken(ctx context.Context, id, version int64, permissions []string) (TokenView, error) {
+	if id <= 0 || version <= 0 || permissions == nil || !validPermissions(permissions) {
+		return TokenView{}, ErrTokenInput
+	}
+	return s.store.change(ctx, id, version, permissions, s.now().UTC().Truncate(time.Microsecond))
 }

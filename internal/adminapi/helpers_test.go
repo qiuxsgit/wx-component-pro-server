@@ -2,6 +2,7 @@ package adminapi_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -104,9 +105,11 @@ type testEnv struct {
 	// tokenAudit 是审计流水的读侧 fake；留空即空表。
 	tokenAudit *fakeTokenAudit
 	// auditSink 收写侧留痕，用例据它断言两个作废端点有没有记账。
-	auditSink *auditSink
-	aiCredits *aicredit.Repository
-	mcpTokens adminapi.MCPTokenManager
+	auditSink     *auditSink
+	aiCredits     *aicredit.Repository
+	mcpTokens     adminapi.MCPTokenManager
+	approvalDB    *sql.DB
+	approvalCache cache.Cache
 }
 
 // fakeTokenAudit 顶替 *tokenaudit.Repository 的读侧。
@@ -531,7 +534,10 @@ func doAuthed(r *gin.Engine, method, path, body string) *httptest.ResponseRecord
 func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	t.Helper()
 
-	mc := cache.NewLocal()
+	mc := env.approvalCache
+	if mc == nil {
+		mc = cache.NewLocal()
+	}
 	if env.setupToken != "" {
 		// internal/setup 存的是摘要而非原值，预置时必须一致。
 		if err := mc.Set(context.Background(), setupTokenKey, setup.HashToken(env.setupToken), time.Hour); err != nil {
@@ -612,6 +618,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 		TokenAudit:        env.auditSink,
 		OfficialAICredits: env.aiCredits,
 		MCPTokens:         env.mcpTokens,
+		DashboardDB:       env.approvalDB,
 	})
 
 	r := gin.New()

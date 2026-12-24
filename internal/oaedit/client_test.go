@@ -177,3 +177,24 @@ func TestStreamUsageConnectionFailureBeforeSend(t *testing.T) {
 		t.Fatalf("unsent request: %+v, %v", result, err)
 	}
 }
+
+func TestPaidAgentProbeUsesLimitedOutput(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.MaxTokens != 256 || len(payload.Messages) != 2 || payload.Messages[1].Content != "operator input" {
+			t.Error("unexpected test input", payload)
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"model body\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	probe := AgentProbe{client: NewClient(upstream.URL, "key", "model", upstream.Client()), prompt: "configured"}
+	n, _, err := probe.Run(t.Context(), "operator input")
+	if err != nil || n != 10 {
+		t.Fatalf("probe %v %d", err, n)
+	}
+}

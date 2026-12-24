@@ -12,11 +12,11 @@ import (
 
 func pricingTools(models ModelCatalog) []toolDefinition {
 	return []toolDefinition{
-		defineTool("list_model_billing", "mcp_list_model_billing", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
+		defineTool("list_model_billing", "mcp_list_model_billing", readPricing, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
 			items, err := models.ListModelBilling(ctx)
 			return map[string]any{"items": items}, err
 		}),
-		defineTool("upsert_model_billing", "mcp_upsert_model_billing", MCPWritePermission, map[string]any{
+		defineTool("upsert_model_billing", "mcp_upsert_model_billing", writePricing, map[string]any{
 			"provider_name": argType("string"), "model": argType("string"), "model_name": argType("string"), "markup": argType("string"),
 			"image_adapter": map[string]any{"type": "string", "enum": []string{"", "openai", "seedream", "toapis"}},
 		}, []string{"provider_name", "model", "markup"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
@@ -51,7 +51,7 @@ func pricingTools(models ModelCatalog) []toolDefinition {
 			}
 			return nil, oaedit.ErrProviderNotFound
 		}),
-		defineTool("list_model_prices", "mcp_list_model_prices", MCPReadPermission, map[string]any{"model_id": argType("string")}, nil, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
+		defineTool("list_model_prices", "mcp_list_model_prices", readPricing, map[string]any{"model_id": argType("string")}, nil, func(ctx context.Context, in arguments, _ writeAudit) (any, error) {
 			id, ok, err := field[string](in, "model_id")
 			if err != nil {
 				return nil, err
@@ -75,7 +75,7 @@ func pricingTools(models ModelCatalog) []toolDefinition {
 			}
 			return map[string]any{"items": items}, nil
 		}),
-		defineTool("upsert_model_price", "mcp_upsert_model_price", MCPWritePermission, priceProperties(), []string{"model_id", "meter", "effective_at", "enabled"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
+		defineTool("upsert_model_price", "mcp_upsert_model_price", writePricing, priceProperties(), []string{"model_id", "meter", "effective_at", "enabled"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
 			var id int64
 			if text, ok, err := field[string](in, "id"); err != nil {
 				return nil, err
@@ -109,10 +109,10 @@ func pricingTools(models ModelCatalog) []toolDefinition {
 				oaedit.PriceInput
 			}{saved.ID, saved.PriceInput}, nil
 		}),
-		defineTool("get_image_model", "mcp_get_image_model", MCPReadPermission, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
+		defineTool("get_image_model", "mcp_get_image_model", readImage, nil, nil, func(ctx context.Context, _ arguments, _ writeAudit) (any, error) {
 			return imageOptions(ctx, models)
 		}),
-		defineTool("set_image_model", "mcp_set_image_model", MCPWritePermission, map[string]any{"model_id": map[string]any{"type": []string{"string", "null"}}}, []string{"model_id"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
+		defineTool("set_image_model", "mcp_set_image_model", writeImage, map[string]any{"model_id": map[string]any{"type": []string{"string", "null"}}}, []string{"model_id"}, func(ctx context.Context, in arguments, audit writeAudit) (any, error) {
 			var id *int64
 			raw, ok := in["model_id"]
 			if !ok || len(in) != 1 {
