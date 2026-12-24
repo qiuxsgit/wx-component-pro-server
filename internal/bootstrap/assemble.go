@@ -24,19 +24,20 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 		return nil, fmt.Errorf("bootstrap.build 构造 wxcrypto: %w", err)
 	}
 
-	pipeline := callback.NewPipeline(callback.PipelineDeps{
-		Crypto:   crypto,
-		TenantOf: r.authorizerRepo.TenantOf,
-		Repo:     r.callbackRepo,
-		MC:       r.mc,
-		Logger:   r.logger,
-	})
-
 	componentTokenSvc := component.NewTokenService(
 		r.componentRepo, r.mc, r.wx, cred, r.logger, r.componentFetchHook(cred.AppID))
 	authorizerTokenSvc := authorizer.NewTokenService(
 		r.authorizerRepo, r.mc, r.wx, componentTokenSvc, cred.AppID, r.logger, r.authorizerFetchHook())
 	authflowSvc := authflow.NewService(r.wx, componentTokenSvc, r.authorizerRepo, cred.AppID, r.logger, r.mc)
+	pipeline := callback.NewPipeline(callback.PipelineDeps{
+		Crypto:            crypto,
+		ReplyReleaseCheck: authflowSvc.ReplyReleaseCheck,
+		TenantOf:          r.authorizerRepo.TenantOf,
+		Repo:              r.callbackRepo,
+		MC:                r.mc,
+		Logger:            r.logger,
+	})
+
 	mpdevSvc := mpdev.NewService(mpdev.Deps{
 		Cache:          r.mc,
 		Wx:             r.wx,

@@ -85,6 +85,7 @@ type testEnv struct {
 	// 与「未初始化」返回的 bootstrap.ErrNotInitialized 区分开 —— handler 必须把
 	// 前者转 500、后者转 409，不能一律 409。
 	replayerErr error
+	replayErr   error
 
 	// mpdev / report 让用例注入代小程序与对账的 fake 行为。
 	mpdev  *fakeMPDev
@@ -265,7 +266,14 @@ func (f *fakeCallbacks) GetFiltered(_ context.Context, id int64, _ callback.List
 	return nil, callback.ErrEventNotFound
 }
 
-func (f *fakeCallbacks) MarkProcessed(context.Context, int64, int8, string) error { return nil }
+func (f *fakeCallbacks) MarkProcessed(ctx context.Context, id int64, status int8, detail string) error {
+	e, err := f.GetFiltered(ctx, id, callback.ListFilter{})
+	if err != nil {
+		return err
+	}
+	e.ProcessStatus, e.ProcessError = status, detail
+	return nil
+}
 
 // fakeSecrets 顶替 *component.Repository。
 //
@@ -580,7 +588,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 			updatedAt: time.Now().Add(-time.Minute),
 			expiresAt: &expiresAt,
 		},
-		replayer:    &fakeReplayer{},
+		replayer:    &fakeReplayer{err: env.replayErr},
 		appID:       testComponentAppID,
 		initialized: env.initialized,
 		replayerErr: env.replayerErr,

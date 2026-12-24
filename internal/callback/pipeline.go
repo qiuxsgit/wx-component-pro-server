@@ -118,29 +118,34 @@ type Incoming struct {
 // 「报文识别到哪一步」的地方，让它直接给结论。用 errors.Is 在 handler 里判，
 // 等于把这个判断散到两个包，两边迟早对不上。
 type Result struct {
-	// Reply 是已加密封装、可直接写出的回包 XML；空表示回明文 success。
+	// Reply 是已加密封装、可直接写出的回包 XML。
 	Reply []byte
 	// Retriable 表示该失败值得微信重推（HTTP 层写空 body）。
 	Retriable bool
+	// EmptyAck 是公众号全网发布检测要求的正常空响应，不代表失败。
+	EmptyAck      bool
+	afterResponse func()
 }
 
 // PipelineDeps 是管线依赖。
 type PipelineDeps struct {
-	TenantOf func(context.Context, string) (*int64, error)
-	Crypto   *wxcrypto.Crypto
-	Repo     EventStore
-	MC       cache.Cache
-	Logger   *slog.Logger
+	ReplyReleaseCheck func(ctx context.Context, appID, openID, code string) error
+	TenantOf          func(context.Context, string) (*int64, error)
+	Crypto            *wxcrypto.Crypto
+	Repo              EventStore
+	MC                cache.Cache
+	Logger            *slog.Logger
 }
 
 // Pipeline 串起验签 → 解密 → AppId 校验 → 幂等 → 落库 → 路由。
 type Pipeline struct {
-	tenantOf func(context.Context, string) (*int64, error)
-	crypto   *wxcrypto.Crypto
-	repo     EventStore
-	mc       cache.Cache
-	logger   *slog.Logger
-	handlers map[string]Handler
+	replyReleaseCheck func(ctx context.Context, appID, openID, code string) error
+	tenantOf          func(context.Context, string) (*int64, error)
+	crypto            *wxcrypto.Crypto
+	repo              EventStore
+	mc                cache.Cache
+	logger            *slog.Logger
+	handlers          map[string]Handler
 
 	// forwardAfter 标记哪些已注册的路由在本地处理之后**还要**交给兜底转发器下推。
 	// 见 RegisterEventAndForward。
@@ -154,13 +159,14 @@ type Pipeline struct {
 // NewPipeline 构造管线。
 func NewPipeline(d PipelineDeps) *Pipeline {
 	return &Pipeline{
-		tenantOf:     d.TenantOf,
-		crypto:       d.Crypto,
-		repo:         d.Repo,
-		mc:           d.MC,
-		logger:       d.Logger,
-		handlers:     make(map[string]Handler),
-		forwardAfter: make(map[string]bool),
+		replyReleaseCheck: d.ReplyReleaseCheck,
+		tenantOf:          d.TenantOf,
+		crypto:            d.Crypto,
+		repo:              d.Repo,
+		mc:                d.MC,
+		logger:            d.Logger,
+		handlers:          make(map[string]Handler),
+		forwardAfter:      make(map[string]bool),
 	}
 }
 
@@ -200,16 +206,8 @@ func (p *Pipeline) SetAuthorizerFallback(h ReplyingHandler) {
 
 // Process 处理一次投递。
 //
-// [重要] 「给微信回什么」这件事只有一条规则（设计 §6.1）：
-//
-//	报文已成功解密、已识别、路由到了处理器、处理器返回错误 → 回**空 body** 让微信重推，
-//	且幂等允许重来。**其余一切**仍恒返明文 success。
-//
-// 完整展开没有第五种情况：验签/解密/解析失败、AppId 不符、幂等命中、无处理器、
-// 未配置下推地址、已停用 —— 这些的共同点是**重推多少次结果都一样**，
-// 给微信非 success 只换来 3 次白推和一条用户可见的「服务出现故障」。
-// 唯一的例外是落库本身失败（DB 抖动），那个确实值得重来。
-//
+// 全网发布检测的正常空响应与失败重推分开。其余回调按原规则返回
+// success、加密被动回复或失败空响应。
 // 返回的 error 只用于日志；HTTP 层看的是 Result。
 func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	env, err := parseEnvelope(in.Body)
@@ -247,6 +245,7 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		m.AuthorizerAppid = in.AuthorizerAppID
 	}
 
+	check := detectReleaseCheck(m, in.Source, in.AuthorizerAppID)
 	key := m.idempotencyKey()
 	fresh, err := p.mc.SetNX(ctx, idempotencyKeyPrefix+key, "1", idempotencyTTL)
 	switch {
@@ -260,7 +259,7 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	case !fresh:
 		// 这道键现在多一个职责：**挡住并发重推**（微信约 5s 一次，上一次可能还在飞）。
 		p.logger.Info("callback: 重复投递已跳过", "idempotency_key", logKey(key))
-		return Result{}, nil
+		return Result{EmptyAck: check.emptyAck}, nil
 	}
 
 	payload, err := m.payloadJSON()
@@ -283,7 +282,7 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	// The callback signature authenticates the message, not the HTTP path. A
 	// component event or conflicting embedded appid cannot be attributed to this tenant.
 	authorizerMessage := in.Source == SourceAuthorizer && in.AuthorizerAppID != "" && m.InfoType == "" && m.AuthorizerAppid == in.AuthorizerAppID
-	if authorizerMessage && p.tenantOf != nil {
+	if authorizerMessage && !check.dedicated && p.tenantOf != nil {
 		id, err := p.tenantOf(ctx, in.AuthorizerAppID)
 		if err != nil {
 			p.logger.Warn("callback: 获取租户快照失败", "appid", in.AuthorizerAppID, "err", err)
@@ -308,7 +307,7 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 	switch mode {
 	case ModeSkip:
 		p.logger.Info("callback: 幂等兜底命中，跳过", "idempotency_key", logKey(key))
-		return Result{}, nil
+		return Result{EmptyAck: check.emptyAck}, nil
 	case ModeReclaimed:
 		// 明确记下来，否则日志里看不出为什么同一条消息出现两次。
 		p.logger.Info("callback: 微信重推触发重试，复用原流水行",
@@ -324,6 +323,10 @@ func (p *Pipeline) Process(ctx context.Context, in Incoming) (Result, error) {
 		EventID:        event.ID,
 		IdempotencyKey: key,
 		Attempt:        attemptOf(mode),
+	}
+
+	if check.dedicated {
+		return p.handleReleaseCheck(ctx, in, m, d, check)
 	}
 
 	route := m.routingKey()
@@ -554,6 +557,8 @@ func (p *Pipeline) sealReply(plainXML []byte, timestamp, nonce string) ([]byte, 
 // ErrNoHandler 表示该回调类型没有注册处理器，无法重放。
 var ErrNoHandler = errors.New("callback: 该回调类型未注册处理器")
 
+var ErrReleaseCheckReplay = errors.New("全网发布专用号不支持重放，请在微信重新发起检测")
+
 // ErrTenantLocalReplay prevents a historical local callback from updating current authorizer state.
 var ErrTenantLocalReplay = errors.New("callback: 租户无法重放本地处理的回调")
 
@@ -601,6 +606,10 @@ func (p *Pipeline) ReplayEvent(ctx context.Context, e *Event, tenantID *int64) e
 	}
 	if m.AuthorizerAppid == "" && e.AuthorizerAppID != "" {
 		m.AuthorizerAppid = e.AuthorizerAppID
+	}
+
+	if detectReleaseCheck(m, e.Source, e.AuthorizerAppID).dedicated {
+		return ErrReleaseCheckReplay
 	}
 
 	// 优先沿用历史流水键，避免 CLICK、SCAN 的新算法改变下游去重结果。

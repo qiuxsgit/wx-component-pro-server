@@ -25,6 +25,7 @@ type ComponentTokenProvider interface {
 
 // WxClient 是本域需要的最小微信能力，窄接口便于测试替换。
 type WxClient interface {
+	SendCustomText(ctx context.Context, token, openID, content string) error
 	CreatePreAuthCode(ctx context.Context, componentToken, componentAppID string) (string, int, error)
 	QueryAuth(ctx context.Context, componentToken, componentAppID, authCode string) (*wxopen.AuthResult, error)
 	GetAuthorizerInfo(ctx context.Context, componentToken, componentAppID, authorizerAppID string) (*wxopen.AuthorizerInfo, error)

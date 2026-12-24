@@ -129,3 +129,14 @@ func TestBuildFilterArgsOrderMatchesPlaceholderOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseCheckPreservesFailedResult(t *testing.T) {
+	e := Event{Source: SourceAuthorizer, AuthorizerAppID: "wx5910277cae6fd970", MsgType: "text"}
+	if e.canReclaim(StatusFailed) {
+		t.Fatal("专用号失败流水不应被重复消息重置")
+	}
+	e.AuthorizerAppID = "real"
+	if !e.canReclaim(StatusFailed) || e.canReclaim(StatusSucceeded) {
+		t.Fatal("普通消息应只重试失败记录")
+	}
+}

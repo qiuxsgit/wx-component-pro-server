@@ -8,7 +8,10 @@ package reconcile
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/releasecheck"
 )
 
 // 四类输出标签。
@@ -102,6 +105,11 @@ func toSet(ids []string) map[string]struct{} {
 	return set
 }
 
+func isTestAccount(id string) bool {
+	_, ok := releasecheck.Lookup(id)
+	return ok
+}
+
 // Compare 读本地两份列表并与微信侧比对。
 //
 // [重要] 凭据列表来自 ListAppIDsWithRefreshToken，账号信息列表来自 ListAppIDs，
@@ -119,7 +127,10 @@ func Compare(ctx context.Context, wxAppIDs []string, local LocalReader) (Result,
 		return Result{}, state, fmt.Errorf("reconcile.Compare 读取本地授权方账号信息列表: %w", err)
 	}
 
-	state = LocalState{CredentialAppIDs: credentialAppIDs, ProfileAppIDs: profileAppIDs}
+	state = LocalState{
+		CredentialAppIDs: slices.DeleteFunc(slices.Clone(credentialAppIDs), isTestAccount),
+		ProfileAppIDs:    slices.DeleteFunc(slices.Clone(profileAppIDs), isTestAccount),
+	}
 	return Diff(wxAppIDs, state.CredentialAppIDs, state.ProfileAppIDs), state, nil
 }
 
@@ -141,11 +152,11 @@ func FetchAllAppIDs(
 			return nil, fmt.Errorf("reconcile.FetchAllAppIDs 拉取第 %d 页（offset=%d）: %w", page+1, offset, err)
 		}
 		if len(appIDs) == 0 {
-			return all, nil
+			return slices.DeleteFunc(all, isTestAccount), nil
 		}
 		all = append(all, appIDs...)
 		if len(appIDs) < pageSize {
-			return all, nil
+			return slices.DeleteFunc(all, isTestAccount), nil
 		}
 		offset += len(appIDs)
 	}
@@ -261,6 +272,9 @@ func RunAndBackfill(
 	var refreshable []string
 	var skipped []string
 	for _, id := range credentials {
+		if isTestAccount(id) {
+			continue
+		}
 		if _, ok := localOnly[id]; ok {
 			skipped = append(skipped, id)
 			continue

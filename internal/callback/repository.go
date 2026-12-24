@@ -9,6 +9,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/releasecheck"
 )
 
 // Repository 只做 SQL。
@@ -74,7 +75,7 @@ func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode,
 	// **0 received 一律跳过**：「另一实例正在处理中」与「某实例崩了留下的残行」在这里
 	// 区分不开，跳过是安全的一侧 —— 微信 20 秒就放弃重推，等不到任何残行超时窗口。
 	// 残行的补救是管理端筛 status=0 且 received_at 偏早的记录，走回放。
-	if status != StatusFailed {
+	if !e.canReclaim(status) {
 		return ModeSkip, nil
 	}
 
@@ -101,6 +102,12 @@ func (r *Repository) InsertOrReclaim(ctx context.Context, e *Event) (InsertMode,
 	}
 	e.ID = id
 	return ModeReclaimed, nil
+}
+
+func (e *Event) canReclaim(status int8) bool {
+	// 专用号的授权码只能使用一次。即使 Redis 已过期，也保留原来的发送结果。
+	_, dedicated := releasecheck.Lookup(e.AuthorizerAppID)
+	return status == StatusFailed && !dedicated
 }
 
 // findByIdempotencyKey 按幂等键回查行 id 与当前处理状态。

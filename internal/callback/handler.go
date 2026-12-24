@@ -13,15 +13,7 @@ const maxCallbackBody = 64 << 10
 
 // NewGinHandler 返回微信回调的 HTTP 处理器。
 //
-// [重要] 「/wx 恒返明文 success」自本轮起有了一个**精确定义的例外**（设计 §6.1）：
-// 报文已成功解密、已识别、路由到了处理器、处理器返回错误时，回**空 body** 让微信重推。
-// 其余一切（验签/解密/解析失败、AppId 不符、幂等命中、无处理器、未配置下推地址）
-// 仍恒返 success —— 那些情况重推多少次结果都一样。
-// 第三种出口是被动回复：下游给了回复内容时写加密后的 XML 回包。
-//
-// **该不该重推的判断不在这里**，全部收在 Pipeline.Process 返回的 Result 里：
-// 管线是唯一知道「报文识别到哪一步」的地方。
-//
+// 管线决定被动回复、失败重推、正常空响应或明文 success。
 // 首参是 resolver 而非 *Pipeline：服务商凭据由 setup 向导写入，进程可能在
 // 未初始化状态下就已经在监听端口了，管线要到那之后才存在。
 func NewGinHandler(resolve func() *Pipeline, source int8, logger *slog.Logger) gin.HandlerFunc {
@@ -76,6 +68,9 @@ func NewGinHandler(resolve func() *Pipeline, source int8, logger *slog.Logger) g
 		}
 
 		switch {
+		case res.EmptyAck:
+			c.Header("Content-Length", "0")
+			c.Status(http.StatusOK)
 		case res.Retriable:
 			// 空 body → 微信判为失败 → 5 秒后重推（最多 3 次）。
 			c.Status(http.StatusOK)
@@ -83,6 +78,10 @@ func NewGinHandler(resolve func() *Pipeline, source int8, logger *slog.Logger) g
 			c.Data(http.StatusOK, "application/xml; charset=utf-8", res.Reply)
 		default:
 			c.String(http.StatusOK, "success")
+		}
+		if res.afterResponse != nil {
+			c.Writer.Flush()
+			go res.afterResponse()
 		}
 	}
 }

@@ -127,3 +127,21 @@ func TestRunLeavesBackfillNil(t *testing.T) {
 		t.Errorf("Backfill = %+v, want nil", report.Backfill)
 	}
 }
+
+func TestReleaseCheckReconcile(t *testing.T) {
+	local := fakeLocal{
+		credentials: []string{"wxd101a85aa106f53e", "real"},
+		profiles:    []string{"wxd101a85aa106f53e", "real"},
+	}
+	wx := fakeLister{appIDs: []string{"wx570bc396a51b8ff8", "real"}}
+	r := &fakeRefresher{}
+	report, err := reconcile.RunAndBackfill(t.Context(), wx, local, r, "ctok", "wxcomp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.WxTotal != 1 || report.LocalCredentialTotal != 1 || report.LocalProfileTotal != 1 ||
+		report.Both != 1 || len(report.WxOnly)+len(report.LocalOnly)+len(report.Backfill.Skipped) != 0 ||
+		len(r.called) != 1 || r.called[0] != "real" {
+		t.Fatalf("专用号不应计入对账或补齐: %+v, called=%v", report, r.called)
+	}
+}

@@ -663,3 +663,7 @@ func TestRefreshProfileReturnsWechatError(t *testing.T) {
 		t.Error("微信调用失败却写了账号信息")
 	}
 }
+
+func (f *fakeWx) SendCustomText(context.Context, string, string, string) error {
+	return errors.New("unexpected customer service message")
+}

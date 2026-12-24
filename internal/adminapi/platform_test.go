@@ -57,3 +57,12 @@ func TestReplayCallbackEventNotFoundBeforeGettingPipeline(t *testing.T) {
 		t.Fatalf("code = %d, want 404（不是取管线失败的 500）", e.Code)
 	}
 }
+
+func TestReleaseCheckReplayPreservesResult(t *testing.T) {
+	event := &callback.Event{ID: 4001, RawEncrypted: "encrypted", ProcessStatus: callback.StatusSucceeded}
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true, callbackEvents: []*callback.Event{event}, replayErr: callback.ErrReleaseCheckReplay})
+	e := decode(t, doAuthed(r, http.MethodPost, "/api/admin/v1/platform/callback-events/4001/replay", ""))
+	if e.Message != callback.ErrReleaseCheckReplay.Error() || event.ProcessStatus != callback.StatusSucceeded || event.ProcessError != "" {
+		t.Errorf("响应 %q, status=%d detail=%q", e.Message, event.ProcessStatus, event.ProcessError)
+	}
+}
