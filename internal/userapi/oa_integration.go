@@ -128,7 +128,7 @@ func (a *API) oaOrigins(c *gin.Context) {
 }
 
 func (a *API) oaEntry(c *gin.Context) {
-	if a.deps.OA.Key == "" {
+	if a.deps.OA.Key == "" || a.deps.OA.Secret == "" {
 		httpx.OK(c, gin.H{"enabled": false})
 		return
 	}
@@ -136,18 +136,20 @@ func (a *API) oaEntry(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	out := gin.H{"enabled": true}
-	if a.deps.OA.Origins != nil {
-		origins, err := a.deps.OA.Origins(c.Request.Context())
-		if err != nil {
-			fail(c, err)
-			return
-		}
-		if origins.OA != "" {
-			out["oa_origin"] = origins.OA
-		}
+	if a.deps.OA.Origins == nil {
+		httpx.OK(c, gin.H{"enabled": false})
+		return
 	}
-	httpx.OK(c, out)
+	origins, err := a.deps.OA.Origins(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if !origins.ValidForOA() {
+		httpx.OK(c, gin.H{"enabled": false})
+		return
+	}
+	httpx.OK(c, gin.H{"enabled": true, "oa_origin": origins.OA})
 }
 
 func (a *API) readOARequest(c *gin.Context, target any) bool {
@@ -342,29 +344,26 @@ type oaSessionRequest struct {
 
 func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, error) {
 	ctx := c.Request.Context()
-	var origins platformsetting.ConsoleOrigins
-	if a.deps.OA.Origins != nil {
-		var err error
-		origins, err = a.deps.OA.Origins(ctx)
-		if err != nil {
-			return "", err
-		}
+	if a.deps.OA.Origins == nil || !oaHex.MatchString(in.Session) {
+		return "", usersession.ErrNoSession
 	}
-	session := in.Session
-	if origins.OA != "" {
-		if !oaHex.MatchString(in.Session) {
-			return "", usersession.ErrNoSession
-		}
-		value, exists, err := a.deps.Cache.Get(ctx, oaRefKey(origins, in.Session))
-		if err != nil {
-			return "", err
-		}
-		parent, generation, ok := strings.Cut(value, ":")
-		if !exists || !ok || subtle.ConstantTimeCompare([]byte(generation), []byte(in.Session[32:])) != 1 {
-			return "", usersession.ErrNoSession
-		}
-		session = parent
+	origins, err := a.deps.OA.Origins(ctx)
+	if err != nil {
+		return "", err
 	}
+	if !origins.ValidForOA() {
+		return "", usersession.ErrNoSession
+	}
+	key := oaRefKey(origins, in.Session)
+	value, exists, err := a.deps.Cache.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	session, generation, ok := strings.Cut(value, ":")
+	if !exists || !ok || subtle.ConstantTimeCompare([]byte(generation), []byte(in.Session[32:])) != 1 {
+		return "", usersession.ErrNoSession
+	}
+
 	row, err := a.resolveUser(ctx, session)
 	if err != nil {
 		return "", err
@@ -381,14 +380,12 @@ func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, er
 	if err != nil {
 		return "", err
 	}
-	if origins.OA != "" {
-		refreshed, err := a.deps.Cache.RefreshIfEqual(ctx, oaRefKey(origins, in.Session), session+":"+in.Session[32:], usersession.TTL)
-		if err != nil {
-			return "", err
-		}
-		if !refreshed {
-			return "", usersession.ErrNoSession
-		}
+	refreshed, err := a.deps.Cache.RefreshIfEqual(ctx, key, value, usersession.TTL)
+	if err != nil {
+		return "", err
+	}
+	if !refreshed {
+		return "", usersession.ErrNoSession
 	}
 	c.Set(userKey, row)
 	return binding, nil

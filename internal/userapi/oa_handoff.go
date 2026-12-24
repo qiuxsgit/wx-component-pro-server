@@ -8,9 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +34,15 @@ func oaHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func validOAPage(page string) bool {
+	switch page {
+	case "overview", "docs", "access-keys", "menu", "auto-reply", "editor", "fans", "analytics",
+		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
+		return true
+	}
+	return false
+}
+
 func (a *API) issueOA(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	origins, err := a.deps.OA.Origins(c.Request.Context())
@@ -41,14 +50,17 @@ func (a *API) issueOA(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if origins.OA == "" || c.GetHeader("Origin") != origins.Console || c.GetHeader("X-Workspace-Request") != "1" {
+	if !origins.ValidForOA() || c.GetHeader("Origin") != origins.Console || c.GetHeader("X-Workspace-Request") != "1" {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
 	var in struct{ Page, State, Challenge string }
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
-	pages := []string{"overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor", "fans", "analytics"}
-	if c.ContentType() != "application/json" || c.ShouldBindJSON(&in) != nil || !oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || !slices.Contains(pages, in.Page) {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || c.ContentType() != "application/json" ||
+		decoder.Decode(&in) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		!oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || !validOAPage(in.Page) {
 		httpx.ErrorL(c, 400, "公众号工作台登录请求无效")
 		return
 	}
@@ -95,12 +107,13 @@ func (a *API) redeemOA(c *gin.Context) {
 	var in struct {
 		oaScope
 		Page, State, Verifier, Code string
+		View                        json.RawMessage `json:"view"`
 	}
 	if !a.readOARequest(c, &in) {
 		return
 	}
 	tid, ok := positiveID(in.TenantID)
-	if !ok || !oaHex.MatchString(in.Code) || !oaHex.MatchString(in.Verifier) {
+	if !ok || in.View != nil || !validOAPage(in.Page) || !oaHex.MatchString(in.Code) || !oaHex.MatchString(in.Verifier) {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
@@ -110,7 +123,7 @@ func (a *API) redeemOA(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if origins.OA == "" {
+	if !origins.ValidForOA() {
 		fail(c, tenant.ErrForbidden)
 		return
 	}

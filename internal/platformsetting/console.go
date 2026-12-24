@@ -106,6 +106,12 @@ func consoleSite(origin string) string {
 	return site
 }
 
+// ValidForOA checks both workspace origins without requiring H5 authorization to be enabled.
+func (o ConsoleOrigins) ValidForOA() bool {
+	site := consoleSite(o.Console)
+	return site != "" && site == consoleSite(o.OA) && o.Console != o.OA && o.Auth != o.Console && o.Auth != o.OA
+}
+
 // 官网设置和系统设置都锁定这三个地址，避免并发写入冲突。
 func validateConsoleChange(ctx context.Context, tx *sql.Tx, key, value string) error {
 	var console, oa, auth string
@@ -124,7 +130,7 @@ func validateConsoleChange(ctx context.Context, tx *sql.Tx, key, value string) e
 	if auth != "" && (auth == strings.TrimSuffix(console, ":443") || auth == oa) {
 		return fmt.Errorf("%w: 公众号网页授权地址不能与工作台地址相同", ErrInvalid)
 	}
-	if oa != "" && (console == oa || consoleSite(console) == "" || consoleSite(console) != consoleSite(oa)) {
+	if oa != "" && !(ConsoleOrigins{Console: console, OA: oa, Auth: auth}).ValidForOA() {
 		return fmt.Errorf("%w: 请先设置微信工作台地址，两站须使用同一主域下不同的 HTTPS 主机且不带端口", ErrInvalid)
 	}
 	return nil

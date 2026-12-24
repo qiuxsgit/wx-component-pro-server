@@ -103,16 +103,31 @@ func TestOASite(t *testing.T) {
 	}
 }
 
+func testConsoleOrigins(context.Context) (platformsetting.ConsoleOrigins, error) {
+	return platformsetting.ConsoleOrigins{Console: "https://console.example.com", OA: "https://oa.example.com"}, nil
+}
+
+func testOAReference(t *testing.T, api *API, session string) string {
+	t.Helper()
+	origins, _ := testConsoleOrigins(t.Context())
+	ref, err := api.oaReference(t.Context(), origins, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
 func TestOAWorkspaceDisplay(t *testing.T) {
 	f := newFixture(t)
 	cookie := f.loginSMS(t)
 	f.request(t, http.MethodPut, "/auth/nickname", `{"nickname":"小周"}`, cookie)
 	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, ServiceType: 2, RawInfo: []byte(`{"verify_type_info":{"id":0}}`), HeadImg: "https://example.com/head"}, binding: "current"}
 	r := gin.New()
-	New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache),
-		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores},
-	}).Register(r.Group("/api/v1"))
-	body := `{"tenant_id":"1","appid":"wx_a","session":"` + cookie.Value + `"}`
+	api := New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache),
+		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores, Origins: testConsoleOrigins},
+	})
+	api.Register(r.Group("/api/v1"))
+	body := `{"tenant_id":"1","appid":"wx_a","session":"` + testOAReference(t, api, cookie.Value) + `"}`
 	req := httptest.NewRequest("POST", "/api/v1/internal/oa/session", strings.NewReader(body))
 	if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
 		t.Fatal(err)
@@ -138,7 +153,7 @@ func TestOAOperatorScope(t *testing.T) {
 	if res, _ := f.request(t, http.MethodGet, path, "", nil); res.Code != 401 {
 		t.Fatalf("anonymous entry = %+v", res)
 	}
-	if res, _ := f.request(t, http.MethodGet, path, "", cookie); res.Code != 200 || !strings.Contains(string(res.Data), `"enabled":true`) {
+	if res, _ := f.request(t, http.MethodGet, path, "", cookie); res.Code != 200 || !strings.Contains(string(res.Data), `"enabled":false`) {
 		t.Fatalf("entry = %+v", res)
 	}
 	if res, _ := f.request(t, http.MethodGet, "/tenants/2/authorizers/wx_a/oa-entry", "", cookie); res.Code != 404 {

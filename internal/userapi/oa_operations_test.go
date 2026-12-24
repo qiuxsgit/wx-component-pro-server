@@ -32,8 +32,10 @@ func TestOAOperations(t *testing.T) {
 		model := aiTestModel(func(_ context.Context, _, _ string, emit func(string) error) error { return emit("正文") })
 		return oaedit.AgentRuntime{Model: model, Prompts: prompts}, err
 	}
-	New(Deps{Accounts: f.accounts, Management: scopes, Ownership: scopes, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache), OfficialAI: resolve, Oplog: f.logs,
-		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: profiles}}).Register(r.Group("/api/v1"))
+	api := New(Deps{Accounts: f.accounts, Management: scopes, Ownership: scopes, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache), OfficialAI: resolve, Oplog: f.logs,
+		OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: profiles, Origins: testConsoleOrigins}})
+	session = testOAReference(t, api, session)
+	api.Register(r.Group("/api/v1"))
 	const account = "/tenants/1/authorizers/wx_a"
 	const caps = "/tenants/1"
 	in := map[string]any{"tenant_id": "1", "appid": "wx_a", "session": session, "binding": "current"}

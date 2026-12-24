@@ -30,8 +30,7 @@ func TestOAHandoff(t *testing.T) {
 	api := New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Oplog: f.logs, Sessions: sessions, OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores, Origins: func(context.Context) (platformsetting.ConsoleOrigins, error) { return origins, nil }}})
 	api.Register(f.router.Group("/api/v1"))
 	state, verifier := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	call := func(endpoint, from string, body map[string]string) response {
-		raw, _ := json.Marshal(body)
+	callRaw := func(endpoint, from string, raw []byte) response {
 		req := httptest.NewRequest("POST", "/api/v1"+endpoint, strings.NewReader(string(raw)))
 		req.Header.Set("Content-Type", "application/json")
 		if from != "" {
@@ -49,6 +48,21 @@ func TestOAHandoff(t *testing.T) {
 			t.Errorf("%s: %d", endpoint, w.Code)
 		}
 		return res
+	}
+	call := func(endpoint, from string, body map[string]string) response {
+		raw, _ := json.Marshal(body)
+		return callRaw(endpoint, from, raw)
+	}
+	valid := fmt.Sprintf(`{"page":"content/records","state":"%s","challenge":"%s"}`, state, verifier)
+	for _, tc := range []struct{ query, extra string }{
+		{"?view=records", ""},
+		{"?", ""},
+		{"", `{"view":"records"}`},
+		{"", "invalid"},
+	} {
+		if r := callRaw(path+tc.query, console, []byte(valid+tc.extra)); r.Code != 400 {
+			t.Errorf("query %q trailing %q: got %d want 400", tc.query, tc.extra, r.Code)
+		}
 	}
 	page := "docs"
 	issue := func(from string) response {
@@ -74,15 +88,35 @@ func TestOAHandoff(t *testing.T) {
 	redeem := func(c, v string) response {
 		return call("/internal/oa/handoff", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "page": page, "state": state, "code": c, "verifier": v})
 	}
-	for _, target := range []string{"content", "menu", "auto-reply", "editor", "fans", "analytics"} {
+	for _, invalid := range []string{"", console, "https://oa.example.net"} {
+		origins.OA = invalid
+		entry, _ = f.request(t, http.MethodGet, path, "", cookie)
+		if call("/internal/oa/session", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "session": cookie.Value}).Code != 401 {
+			t.Errorf("accepted raw session for %q", invalid)
+		}
+		if !strings.Contains(string(entry.Data), `"enabled":false`) || issue(console).Code != 403 {
+			t.Errorf("invalid origin %q enabled OA", origins.OA)
+		}
+	}
+	origins.OA = origin
+	for _, target := range []string{"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings", "menu", "auto-reply", "editor", "fans", "analytics"} {
 		page = target
 		if r := redeem(code(), verifier); r.Code != 200 {
 			t.Fatalf("%s: %d", page, r.Code)
 		}
 	}
-	page = "editor/other"
-	if r := issue(console); r.Code != 400 {
-		t.Fatalf("invalid page: %d", r.Code)
+	for _, invalid := range []string{"content", "content/unknown", "editor/other", "https://example.com"} {
+		page = invalid
+		if r := issue(console); r.Code != 400 {
+			t.Fatalf("invalid page: %d", r.Code)
+		}
+	}
+	if r := call(path, console, map[string]string{"page": "docs", "state": state, "challenge": verifier, "view": "records"}); r.Code != 400 {
+		t.Errorf("accepted view: %d", r.Code)
+	}
+	page = "content/records"
+	if r := call("/internal/oa/handoff", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "state": state, "code": code(), "page": page, "verifier": verifier, "view": "records"}); r.Code != 403 {
+		t.Errorf("redeemed with view: %d", r.Code)
 	}
 	page = "editor"
 	anotherPage := code()
