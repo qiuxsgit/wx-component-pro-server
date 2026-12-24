@@ -12,7 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 )
 
-const selectJob = `SELECT id,tenant_id,actor_id,appid,request_key,fingerprint,credit_id,state,snapshot,task_id,result,revision FROM image_job`
+const selectJob = `SELECT id,tenant_id,actor_id,appid,request_key,fingerprint,credit_id,state,snapshot,task_id,storage_result,revision FROM image_job`
 
 func scanJob(row *sql.Row) (job, error) {
 	var j job
@@ -294,7 +294,7 @@ func (s *Service) record(j job) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := s.DB.ExecContext(ctx, `UPDATE image_job SET state='settling',result=?,task_id=?,revision=revision+1,next_at=NOW(3),lease_until=DATE_ADD(NOW(3),INTERVAL 30 SECOND) WHERE id=? AND revision=?`, data, j.TaskID, j.ID, j.Revision)
+	res, err := s.DB.ExecContext(ctx, `UPDATE image_job SET state='settling',storage_result=?,task_id=?,revision=revision+1,next_at=NOW(3),lease_until=DATE_ADD(NOW(3),INTERVAL 30 SECOND) WHERE id=? AND revision=?`, data, j.TaskID, j.ID, j.Revision)
 	if err != nil {
 		return err
 	}

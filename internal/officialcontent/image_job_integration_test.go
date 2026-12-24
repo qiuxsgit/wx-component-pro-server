@@ -104,7 +104,7 @@ func setupImageJob(t *testing.T, allowUpload bool, started, resume chan struct{}
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := gfs.New(gfs.Config{URL: server.URL, AppID: "wxcp", AppSecret: "app", PublicReadSecret: "read"})
+	client, err := gfs.New(gfs.Config{URL: server.URL, AppID: "wxcp", AppSecret: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}

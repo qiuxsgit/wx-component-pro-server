@@ -3,11 +3,8 @@ package platformsetting
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -17,10 +14,6 @@ const (
 	KeyTenantQuotaDefault   = "tenant_quota_default"
 	KeySMSDailyLimit        = "sms_daily_limit"
 	KeyPlatformName         = "platform_name"
-	KeyGFSURL               = "gfs_url"
-	KeyGFSAppID             = "gfs_app_id"
-	KeyGFSAppSecret         = "gfs_app_secret"
-	KeyGFSPublicReadSecret  = "gfs_public_read_secret"
 	KeyPlatformBaseURL      = "platform_base_url"
 	KeyToAPIsCallbackURL    = "toapis_callback_url"
 	KeyWeChatCallbackOrigin = "wechat_callback_origin"
@@ -30,7 +23,7 @@ var ErrSettingNotFound = errors.New("系统设置项不存在")
 
 const maxConfigValueBytes = 65535 // MySQL TEXT
 
-// Setting 是系统设置界面的单行视图。密钥不填 Value。
+// Setting 是系统设置界面的单行视图。
 type Setting struct {
 	Key        string  `json:"key"`
 	Value      *string `json:"value,omitempty"`
@@ -39,36 +32,24 @@ type Setting struct {
 	Configured bool    `json:"configured"`
 }
 
-func (r *Repository) viewSetting(key, value, remark, gfsURL string) Setting {
-	s := Setting{Key: key, Remark: remark, Secret: secretSetting(key)}
-	if s.Secret {
-		s.Configured = r.openGFSSecret(value, gfsURL) != ""
-		return s
-	}
-	s.Configured = value != ""
-	s.Value = &value
-	return s
-}
-
-func secretSetting(key string) bool {
-	return key == KeyGFSAppSecret || key == KeyGFSPublicReadSecret
+func viewSetting(key, value, remark string) Setting {
+	return Setting{Key: key, Remark: remark, Value: &value, Configured: value != ""}
 }
 
 func (r *Repository) ListSettings(ctx context.Context) ([]Setting, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT s.config_key, COALESCE(s.config_value, ''), s.remark, COALESCE(gfs.config_value, '')
-		FROM system_config s LEFT JOIN system_config gfs ON gfs.singleton IS NULL AND gfs.config_key=?
-		WHERE s.singleton IS NULL AND s.config_key IS NOT NULL AND s.config_key<>? ORDER BY s.config_key`, KeyGFSURL, KeyToAPIsCallbackURL)
+	rows, err := r.db.QueryContext(ctx, `SELECT config_key, COALESCE(config_value, ''), remark FROM system_config
+		WHERE singleton IS NULL AND config_key<>? AND LEFT(config_key,4)<>'gfs_' ORDER BY config_key`, KeyToAPIsCallbackURL)
 	if err != nil {
 		return nil, fmt.Errorf("读取系统设置列表: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck // read-only cursor
 	items := make([]Setting, 0)
 	for rows.Next() {
-		var key, value, remark, gfsURL string
-		if err := rows.Scan(&key, &value, &remark, &gfsURL); err != nil {
+		var key, value, remark string
+		if err := rows.Scan(&key, &value, &remark); err != nil {
 			return nil, fmt.Errorf("读取系统设置行: %w", err)
 		}
-		items = append(items, r.viewSetting(key, value, remark, gfsURL))
+		items = append(items, viewSetting(key, value, remark))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历系统设置列表: %w", err)
@@ -77,7 +58,7 @@ func (r *Repository) ListSettings(ctx context.Context) ([]Setting, error) {
 }
 
 func (r *Repository) UpdateSetting(ctx context.Context, key string, value *string, remark string) (Setting, error) {
-	if strings.EqualFold(strings.TrimSpace(key), KeyToAPIsCallbackURL) {
+	if k := strings.ToLower(strings.TrimSpace(key)); k == KeyToAPIsCallbackURL || strings.HasPrefix(k, "gfs_") {
 		return Setting{}, ErrSettingNotFound
 	}
 	if key == KeyPlatformBaseURL && value != nil {
@@ -105,7 +86,7 @@ func (r *Repository) UpdateSetting(ctx context.Context, key string, value *strin
 	var id int64
 	var stored string
 	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(config_value, '') FROM system_config
-		WHERE singleton IS NULL AND config_key=? FOR UPDATE`, key).Scan(&id, &stored)
+		WHERE singleton IS NULL AND config_key=? AND LEFT(config_key,4)<>'gfs_' FOR UPDATE`, key).Scan(&id, &stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Setting{}, ErrSettingNotFound
 	}
@@ -115,25 +96,10 @@ func (r *Repository) UpdateSetting(ctx context.Context, key string, value *strin
 	if utf8.RuneCountInString(remark) > 500 {
 		return Setting{}, fmt.Errorf("%w: 备注最多 500 个字符", ErrInvalid)
 	}
-	secret := secretSetting(key)
-	var gfsURL string
-	if secret {
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(config_value, '') FROM system_config
-			WHERE singleton IS NULL AND config_key=? FOR SHARE`, KeyGFSURL).Scan(&gfsURL)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Setting{}, fmt.Errorf("读取密钥对应的 GFS 地址: %w", err)
-		}
-	}
-	if value != nil && (!secret || *value != "") {
+	if value != nil {
 		stored, err = normalizeSettingValue(key, *value)
 		if err != nil {
 			return Setting{}, err
-		}
-		if secret {
-			stored, err = r.sealGFSSecret(stored, gfsURL)
-			if err != nil {
-				return Setting{}, err
-			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE system_config SET config_value=?, remark=?, updated_at=NOW(6) WHERE id=?`, stored, remark, id); err != nil {
@@ -142,46 +108,7 @@ func (r *Repository) UpdateSetting(ctx context.Context, key string, value *strin
 	if err := tx.Commit(); err != nil {
 		return Setting{}, fmt.Errorf("提交系统设置: %w", err)
 	}
-	return r.viewSetting(key, stored, remark, gfsURL), nil
-}
-
-type gfsSecret struct {
-	URL   string `json:"url"`
-	Value string `json:"value"`
-}
-
-func (r *Repository) sealGFSSecret(value, gfsURL string) (string, error) {
-	if gfsURL == "" {
-		return "", fmt.Errorf("%w: 请先保存 GFS 服务地址", ErrInvalid)
-	}
-	plain, err := json.Marshal(gfsSecret{URL: gfsURL, Value: value})
-	if err != nil {
-		return "", fmt.Errorf("编码系统设置密钥: %w", err)
-	}
-	ciphertext, err := r.box.Seal(string(plain))
-	if err != nil {
-		return "", fmt.Errorf("加密系统设置密钥: %w", err)
-	}
-	if len(ciphertext) > maxConfigValueBytes {
-		return "", fmt.Errorf("%w: 配置值过长", ErrInvalid)
-	}
-	return ciphertext, nil
-}
-
-// openGFSSecret 只返回为当前 GFS 地址录入的密钥。
-func (r *Repository) openGFSSecret(ciphertext, currentURL string) string {
-	if ciphertext == "" || currentURL == "" {
-		return ""
-	}
-	plain, err := r.box.Open(ciphertext)
-	if err != nil {
-		return ""
-	}
-	var secret gfsSecret
-	if err := json.Unmarshal([]byte(plain), &secret); err != nil || secret.URL != currentURL {
-		return ""
-	}
-	return secret.Value
+	return viewSetting(key, stored, remark), nil
 }
 
 // NormalizePlatformName 也用于官网设置；空值恢复站点默认名称。
@@ -229,25 +156,8 @@ func normalizeSettingValue(key, value string) (string, error) {
 		return origin, nil
 	case KeyRedirectHosts:
 		return normalizeHosts(value)
-	case KeyGFSURL:
-		value = strings.TrimRight(strings.TrimSpace(value), "/")
-		if value == "" {
-			return "", nil
-		}
-		u, err := url.Parse(value)
-		if err != nil || u.Hostname() == "" ||
-			u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") || value != u.Scheme+"://"+u.Host {
-			return "", fmt.Errorf("%w: 请输入有效的 GFS HTTPS 地址", ErrInvalid)
-		}
-		host := strings.ToLower(u.Hostname())
-		localHTTP := u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback())
-		if u.Scheme != "https" && !localHTTP {
-			return "", fmt.Errorf("%w: 请输入有效的 GFS HTTPS 地址", ErrInvalid)
-		}
 	case KeyPlatformBaseURL:
 		return value, nil
-	case KeyGFSAppID:
-		value = strings.TrimSpace(value)
 	}
 	if len(value) > maxConfigValueBytes {
 		return "", fmt.Errorf("%w: 配置值过长", ErrInvalid)

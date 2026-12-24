@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -71,7 +72,11 @@ func (c *Client) UploadObject(ctx context.Context, savePath, name string, data [
 
 // ReadObject resolves and reads the signed object address on the server side.
 func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
-	address, err := c.ResolveURL(ctx, fileID, false)
+	return c.ReadChecked(ctx, fileID, "", false, maxBytes)
+}
+
+func (c *Client) ReadChecked(ctx context.Context, fileID int64, dir string, internal bool, maxBytes int64) ([]byte, error) {
+	address, err := c.CheckedURL(ctx, fileID, dir, internal)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +89,7 @@ func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte
 		return nil, ErrObjectUnavailable
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only response
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes || strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		return nil, ErrObjectUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -99,7 +104,7 @@ func (c *Client) ResolveURL(ctx context.Context, fileID int64, internal bool) (s
 	var address struct {
 		Value string `json:"val"`
 	}
-	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire, internal), "", &address); err != nil {
+	if err := c.get(ctx, c.readURL("/v2/read/url/", fileID, time.Now().Unix(), readExpire, internal), "", &address); err != nil {
 		return "", ErrObjectUnavailable
 	}
 	object, err := url.Parse(address.Value)
@@ -115,25 +120,19 @@ func (c *Client) ResolveURL(ctx context.Context, fileID int64, internal bool) (s
 	return object.String(), nil
 }
 
-// DraftURL only releases objects in the authorized workspace's draft directory.
-// GFS chooses the endpoint. Reject an unintended public download or private preview.
-func (c *Client) DraftURL(ctx context.Context, tenantID, fileID int64, internal bool) (string, error) {
+// CheckedURL resolves the final URL once and enforces the business directory
+// and the expected OSS network before server-side processing.
+func (c *Client) CheckedURL(ctx context.Context, fileID int64, dir string, internal bool) (string, error) {
 	address, err := c.ResolveURL(ctx, fileID, internal)
 	if err != nil {
 		return "", err
 	}
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" {
+	if err != nil || strings.HasSuffix(strings.ToLower(u.Hostname()), "-internal.aliyuncs.com") != internal {
 		return "", ErrObjectUnavailable
 	}
-	host := strings.ToLower(u.Hostname())
-	if strings.HasSuffix(host, "-internal.aliyuncs.com") != internal {
-		return "", ErrObjectUnavailable
-	}
-	prefix := "/wxcp-draft-assets/" + strconv.FormatInt(tenantID, 10) + "/"
-	name, ok := strings.CutPrefix(u.Path, prefix)
-	if !ok || name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
-		return "", ErrObjectUnavailable
+	if dir != "" && (path.Clean(u.Path) != u.Path || path.Dir(u.Path) != "/"+dir) {
+		return "", ErrInvalidObject
 	}
 	return address, nil
 }

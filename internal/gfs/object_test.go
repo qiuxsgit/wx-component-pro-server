@@ -48,7 +48,7 @@ func TestUploadObjectPreservesSignedMultipartAndFileID(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%d}}`, fileID)
 	}))
 	t.Cleanup(srv.Close)
-	client, err := New(Config{URL: srv.URL, AppID: "wxcp", AppSecret: "app", PublicReadSecret: "read"})
+	client, err := New(Config{URL: srv.URL, AppID: "wxcp", AppSecret: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +64,14 @@ func TestReadObjectUsesSignedAddressAndBoundedBytes(t *testing.T) {
 	var baseURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
-			policy := strings.TrimPrefix(r.URL.Path, "/read/url/")
-			raw, err := base64.StdEncoding.DecodeString(policy)
+		case strings.HasPrefix(r.URL.Path, "/v2/read/url/"):
+			policy := strings.TrimPrefix(r.URL.Path, "/v2/read/url/")
+			raw, err := base64.RawURLEncoding.DecodeString(policy)
 			if err != nil || !strings.Contains(string(raw), `"fileId":9007199254740993`) {
 				t.Errorf("read policy=%q: %v", raw, err)
 			}
 			q := r.URL.Query()
-			if q.Get("signature") != md5Hex("read_"+policy+"_"+q.Get("timestamp")+"_"+q.Get("expire")+"_read") {
+			if q.Get("appId") != "wxcp" || len(q.Get("signature")) != 64 {
 				t.Error("invalid read signature")
 			}
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, baseURL+"/one-object")
@@ -84,7 +84,7 @@ func TestReadObjectUsesSignedAddressAndBoundedBytes(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	baseURL = srv.URL
-	client, err := New(Config{URL: srv.URL, AppID: "wxcp", AppSecret: "app", PublicReadSecret: "read"})
+	client, err := New(Config{URL: srv.URL, AppID: "wxcp", AppSecret: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +100,14 @@ func TestReadObjectUsesSignedAddressAndBoundedBytes(t *testing.T) {
 func TestResolveURLUsesInternalOSSOnlyForServerRead(t *testing.T) {
 	var internal bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.URL.Path, "/read/url/"))
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(r.URL.Path, "/v2/read/url/"))
 		if err != nil || strings.Contains(string(raw), `"internalFlag":1`) != internal {
 			t.Errorf("bad policy %s", raw)
 		}
 		_, _ = fmt.Fprint(w, `{"code":0,"data":{"val":"https://bucket.example.com/pic"}}`)
 	}))
 	defer srv.Close()
-	c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret", PublicReadSecret: "read"})
+	c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestResolveURLUsesInternalOSSOnlyForServerRead(t *testing.T) {
 	}
 }
 
-func TestDraftURLRequiresWorkspaceAndRequestedNetwork(t *testing.T) {
+func TestCheckedURLRequiresWorkspaceAndRequestedNetwork(t *testing.T) {
 	const public = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
 	const private = "https://bucket.oss-cn-hangzhou-internal.aliyuncs.com"
 	const draft = "/wxcp-draft-assets/12/name.png?signature=temporary"
@@ -134,11 +134,11 @@ func TestDraftURLRequiresWorkspaceAndRequestedNetwork(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, tc.address)
 		}))
-		c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret", PublicReadSecret: "read"})
+		c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.DraftURL(t.Context(), 12, 42, tc.internal)
+		got, err := c.CheckedURL(t.Context(), 42, "wxcp-draft-assets/12", tc.internal)
 		srv.Close()
 		if (err == nil) != tc.allowed || tc.allowed && got != tc.address || !tc.allowed && got != "" {
 			t.Errorf("address %q internal %v err=%v", tc.address, tc.internal, err)

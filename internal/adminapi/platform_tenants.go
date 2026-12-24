@@ -29,9 +29,13 @@ func (a *API) registerTenantOperations(g *gin.RouterGroup) {
 	a.write(g, http.MethodPut, "/platform/settings", oplog.ActionPlatformSettingsUpdate, a.updateSettings)
 	g.GET("/platform/system-settings", a.listSystemSettings)
 	a.write(g, http.MethodPatch, "/platform/system-settings/:key", oplog.ActionPlatformSettingsUpdate, a.updateSystemSetting)
+	g.GET("/platform/file-storage", a.fileStorage)
+	a.write(g, http.MethodPut, "/platform/file-storage", oplog.ActionPlatformSettingsUpdate, a.saveFileStorage)
+	g.POST("/platform/file-storage/test", a.testFileStorage)
 	g.GET("/platform/public-site", a.getPublicSite)
 	a.write(g, http.MethodPut, "/platform/public-site", oplog.ActionPublicSiteUpdate, a.updatePublicSite)
 	g.POST("/platform/public-site/upload-token", a.publicSiteUploadToken)
+	g.POST("/platform/public-site/upload-confirm", a.publicSiteUploadConfirm)
 	const cases = "/platform/public-site/cases"
 	g.GET(cases, a.listPublicCases)
 	a.write(g, http.MethodPost, cases, oplog.ActionPublicCaseCreate, a.savePublicCase)

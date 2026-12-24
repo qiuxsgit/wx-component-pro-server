@@ -35,6 +35,8 @@ func usage() string {
 commands:
   execute-sql --file PATH [--count]
         逐条执行发布 SQL。--count 只解析并统计语句，数据库无须连接。
+  migrate-file-storage [--execute | --verify] [--server-only]
+        预检、回填或核验文件存储配置及两库历史文件引用，未部署 OA 时用 --server-only。
   migrate-platform-settings [--rollback | --from-legacy]
         迁移平台额度和运营配置。可将新额度回写旧列，或从旧列刷新新额度。
   import-official-ai
@@ -92,6 +94,9 @@ func run() error {
 	box, err := secretbox.New(cfg.Security.EncryptionKey)
 	if err != nil {
 		return err
+	}
+	if os.Args[1] == "migrate-file-storage" {
+		return runFileMigration(ctx, os.Args[2:], db, box, ids, os.Stdout)
 	}
 	if os.Args[1] == "import-official-ai" {
 		if len(os.Args) != 2 || !cfg.OfficialAI.Enabled() {

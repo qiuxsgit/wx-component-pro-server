@@ -8,12 +8,13 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 )
 
 type Repository struct {
 	db       *sql.DB
 	ids      *idgen.Generator
-	box      *secretbox.Box
+	Files    *filestorage.Repository
 	resolver netIPResolver
 }
 
@@ -28,7 +29,11 @@ func NewRepositoryWithIDs(db *sql.DB, box *secretbox.Box, ids *idgen.Generator) 
 }
 
 func NewRepositoryWithResolver(db *sql.DB, box *secretbox.Box, resolver netIPResolver) *Repository {
-	return &Repository{db: db, box: box, resolver: resolver}
+	return &Repository{db: db, Files: filestorage.New(db, box, nil, nil), resolver: resolver}
+}
+
+func (r *Repository) Storage(ctx context.Context) (*filestorage.Service, error) {
+	return r.Files.Storage(ctx)
 }
 
 // Get 读取兼容接口的额度摘要。

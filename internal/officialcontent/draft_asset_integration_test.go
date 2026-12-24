@@ -32,7 +32,7 @@ func TestDraftAssetRoundTripAndScope(t *testing.T) {
 		switch {
 		case r.URL.Path == "/v1/upload":
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%d}}`, gfsID)
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
+		case strings.HasPrefix(r.URL.Path, "/v2/read/url/"):
 			reads++
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
 		case r.URL.Path == "/object":
@@ -45,7 +45,7 @@ func TestDraftAssetRoundTripAndScope(t *testing.T) {
 	t.Cleanup(srv.Close)
 	newGFS := func(appID string) *gfs.Client {
 		t.Helper()
-		client, err := gfs.New(gfs.Config{URL: srv.URL, AppID: appID, AppSecret: "app", PublicReadSecret: "read"})
+		client, err := gfs.New(gfs.Config{URL: srv.URL, AppID: appID, AppSecret: "app"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestPushStoresCoverSeparatelyAndReusesLegacyMedia(t *testing.T) {
 	var coverUploads, bodyUploads int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
+		case strings.HasPrefix(r.URL.Path, "/v2/read/url/"):
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
 		case r.URL.Path == "/object":
 			_, _ = w.Write(data.Bytes())
@@ -122,7 +122,7 @@ func TestPushStoresCoverSeparatelyAndReusesLegacyMedia(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := gfs.New(gfs.Config{URL: server.URL, AppID: "wxcp", AppSecret: "app", PublicReadSecret: "read"})
+	client, err := gfs.New(gfs.Config{URL: server.URL, AppID: "wxcp", AppSecret: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}

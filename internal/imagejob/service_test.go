@@ -75,9 +75,16 @@ func TestDeliveryRequiresEvidence(t *testing.T) {
 }
 
 func TestDeliveredImageSurvivesInterruptedSettlement(t *testing.T) {
-	j := job{ID: 5, State: "settling", Result: outcome{File: &File{Origin: "private-store", ID: "files/output.jpg"}}}
+	j := job{ID: 5, State: "settling", Result: outcome{File: &File{ID: "73"}}}
 	got := j.status()
 	if got.File == nil || got.State != "succeeded" || !got.Pending {
 		t.Fatalf("missing file during settlement: %+v", got)
+	}
+}
+
+func TestDeliveryReferenceUsesUnifiedID(t *testing.T) {
+	data, err := json.Marshal(File{ID: "9007199254740993"})
+	if err != nil || strings.Contains(string(data), "origin") || !strings.Contains(string(data), `"id":"9007199254740993"`) {
+		t.Fatalf("unexpected file %s %v", data, err)
 	}
 }

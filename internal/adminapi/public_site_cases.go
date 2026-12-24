@@ -7,15 +7,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 )
 
-func caseResponse(item platformsetting.SiteCase, client *gfs.Client) gin.H {
+func caseResponse(c *gin.Context, item platformsetting.SiteCase, client *filestorage.Service) gin.H {
 	ref := func(image platformsetting.SiteImage) gin.H {
-		return gin.H{"file_id": image.FileID, "url": image.URL(client)}
+		var url *string
+		if client != nil {
+			url = image.URL(c.Request.Context(), client)
+		}
+		return gin.H{"file_id": image.FileID, "url": url}
 	}
 	screenshots := make([]gin.H, 0, len(item.Screenshots))
 	for _, image := range item.Screenshots {
@@ -54,13 +58,13 @@ func (a *API) listPublicCases(c *gin.Context) {
 	}
 	items := make([]gin.H, 0, len(records))
 	if len(records) > 0 {
-		client, err := a.d.Settings.GFSConfig(ctx)
-		if err != nil && !errors.Is(err, gfs.ErrNotConfigured) {
-			publicSiteGFSError(c, err)
+		client, err := a.d.Settings.Storage(ctx)
+		if err != nil && !errors.Is(err, filestorage.ErrNotConfigured) {
+			storageError(c, err)
 			return
 		}
 		for _, item := range records {
-			items = append(items, caseResponse(item, client))
+			items = append(items, caseResponse(c, item, client))
 		}
 	}
 	httpx.OK(c, gin.H{"items": items})
@@ -92,7 +96,7 @@ func (a *API) savePublicCase(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	client, configErr := a.d.Settings.GFSConfig(ctx)
+	client, configErr := a.d.Settings.Storage(ctx)
 	bind := func(upload caseUpload, purpose string) (platformsetting.SiteImage, error) {
 		image := platformsetting.SiteImage{FileID: upload.FileID}
 		if upload.Ticket == "" {
@@ -101,15 +105,15 @@ func (a *API) savePublicCase(c *gin.Context) {
 		if configErr != nil {
 			return image, configErr
 		}
-		origin, err := a.validateSiteImage(c, client, upload.FileID, upload.Ticket, purpose)
-		image.Origin = origin
+		err := validateSiteImage(c, client, upload.FileID, upload.Ticket, purpose)
+		image.Verified = err == nil
 		return image, err
 	}
 	item.Name, item.Label, item.Description = input.Name, input.Label, input.Description
 	for _, shot := range input.Screenshots {
 		image, err := bind(shot, "case_screenshot")
 		if err != nil {
-			publicSiteGFSError(c, err)
+			storageError(c, err)
 			return
 		}
 		item.Screenshots = append(item.Screenshots, image)
@@ -117,7 +121,7 @@ func (a *API) savePublicCase(c *gin.Context) {
 	if input.QRCode != nil {
 		image, err := bind(*input.QRCode, "case_qrcode")
 		if err != nil {
-			publicSiteGFSError(c, err)
+			storageError(c, err)
 			return
 		}
 		item.QRCode = image
@@ -128,7 +132,7 @@ func (a *API) savePublicCase(c *gin.Context) {
 	}
 	oplog.SetDetail(c, map[string]any{"case_id": strconv.FormatInt(item.ID, 10), "screenshot_count": len(item.Screenshots)})
 	c.Header("Cache-Control", "no-store")
-	httpx.OK(c, caseResponse(item, client))
+	httpx.OK(c, caseResponse(c, item, client))
 }
 
 func (a *API) publishPublicCase(c *gin.Context) {

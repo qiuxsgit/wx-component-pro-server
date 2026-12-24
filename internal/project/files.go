@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
@@ -29,6 +27,9 @@ type Node struct {
 	UpdatedAt time.Time     `json:"updated_at"`
 	Text      *string       `json:"text,omitempty"`
 	Image     []byte        `json:"image,omitempty"`
+	ImageURL  string        `json:"image_url,omitempty"`
+	FileID    int64         `json:"file_id,string,omitempty"`
+	Ticket    string        `json:"ticket,omitempty"`
 	Position  *NodePosition `json:"position,omitempty"`
 }
 
@@ -104,6 +105,14 @@ func listNodes(ctx context.Context, q reader, pid int64, search string) ([]Node,
 const maxImage = 10 << 20
 
 func (s *Store) Read(ctx context.Context, a Actor, pid, id int64) (Node, error) {
+	return s.read(ctx, a, pid, id, false)
+}
+
+func (s *Store) Preview(ctx context.Context, a Actor, pid, id int64) (Node, error) {
+	return s.read(ctx, a, pid, id, true)
+}
+
+func (s *Store) read(ctx context.Context, a Actor, pid, id int64, preview bool) (Node, error) {
 	var n Node
 	if pid <= 0 || id <= 0 {
 		return n, ErrInput
@@ -112,22 +121,23 @@ func (s *Store) Read(ctx context.Context, a Actor, pid, id int64) (Node, error) 
 		return n, err
 	}
 	var file sql.NullInt64
-	var origin sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT id,parent_id,name,kind,version,updated_at,body,gfs_id,gfs_origin FROM project_node WHERE project_id=? AND id=?`, pid, id).Scan(&n.ID, &n.ParentID, &n.Name, &n.Kind, &n.Version, &n.UpdatedAt, &n.Text, &file, &origin)
+
+	err := s.DB.QueryRowContext(ctx, `SELECT id,parent_id,name,kind,version,updated_at,body,file_id FROM project_node WHERE project_id=? AND id=?`, pid, id).Scan(&n.ID, &n.ParentID, &n.Name, &n.Kind, &n.Version, &n.UpdatedAt, &n.Text, &file)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, tenant.ErrNotFound
 	}
 	if err != nil || n.Kind != "image" {
 		return n, err
 	}
-	client, err := s.GFS(ctx)
+	client, err := s.Storage(ctx)
 	if err != nil {
 		return n, err
 	}
-	if origin.String != client.Origin() {
-		return n, gfs.ErrObjectUnavailable
+	if preview {
+		n.ImageURL, err = client.URL(ctx, file.Int64, "", false)
+	} else {
+		n.Image, err = client.Read(ctx, file.Int64, "", maxImage)
 	}
-	n.Image, err = client.ReadObject(ctx, file.Int64, maxImage)
 	return n, err
 }
 
@@ -143,7 +153,7 @@ func imageFormat(data []byte) string {
 }
 
 func (n Node) validate() error {
-	if !validName(n.Name) {
+	if !validName(n.Name) || (n.FileID != 0 || n.Ticket != "") && (n.Kind != "image" || n.FileID <= 0 || n.Ticket == "" || n.Image != nil) {
 		return ErrInput
 	}
 	if p := n.Position; p != nil && (n.ID == 0 || p.ID <= 0 || p.ID == n.ID || p.Version <= 0 || p.Side != "before" && p.Side != "after") {
@@ -160,7 +170,7 @@ func (n Node) validate() error {
 			return ErrInput
 		}
 	case "image":
-		if n.Text != nil || (ext != ".jpg" && ext != ".jpeg" && ext != ".png") || len(n.Image) > maxImage || (n.ID == 0 && n.Image == nil) {
+		if n.Text != nil || (ext != ".jpg" && ext != ".jpeg" && ext != ".png") || len(n.Image) > maxImage || (n.ID == 0 && n.Image == nil && n.FileID == 0) {
 			return ErrInput
 		}
 		if n.Image != nil {
@@ -186,17 +196,25 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 	if err := n.validate(); err != nil {
 		return err
 	}
-	var file, origin any
-	if n.Image != nil {
-		client, e := s.GFS(ctx)
+	var file any
+	if n.Image != nil || n.FileID != 0 {
+		client, e := s.Storage(ctx)
 		if e != nil {
 			return e
 		}
-		file, e = client.UploadObject(ctx, fmt.Sprintf("wxcp-projects/%d/{{uuid}}%s", pid, path.Ext(n.Name)), n.Name, n.Image)
-		if e != nil {
-			return e
+		scope := uploadScope(a, pid, false, n.Name)
+		if n.Image != nil {
+			saved, e := client.Save(ctx, scope.Dir, n.Name, n.Image)
+			if e != nil {
+				return e
+			}
+			file = saved.ID
+		} else {
+			if !client.Bound(ctx, scope, n.Ticket, n.FileID) {
+				return ErrInput
+			}
+			file = n.FileID
 		}
-		origin = client.Origin()
 	}
 	if n.ID == 0 && n.Kind == "text" && n.Text == nil {
 		n.Text = new(string)
@@ -210,7 +228,7 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 		if n.ID == 0 {
 			err = s.IDs.Insert(ctx, "project_node", func(id int64) error {
 				n.ID = id
-				_, e := tx.ExecContext(ctx, `INSERT INTO project_node(id,project_id,parent_id,name,kind,body,gfs_id,gfs_origin,updated_at) VALUES(?,?,?,?,?,?,?,?,NOW(6))`, id, pid, n.ParentID, n.Name, n.Kind, n.Text, file, origin)
+				_, e := tx.ExecContext(ctx, `INSERT INTO project_node(id,project_id,parent_id,name,kind,body,file_id,updated_at) VALUES(?,?,?,?,?,?,?,NOW(6))`, id, pid, n.ParentID, n.Name, n.Kind, n.Text, file)
 				return e
 			})
 			n.Version = 1
@@ -230,8 +248,8 @@ func (s *Store) SaveNode(ctx context.Context, a Actor, pid int64, n *Node) error
 				}
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE project_node SET name=?,sort_order=IF(parent_id=?,sort_order,NULL),parent_id=?,
- body=COALESCE(?,body),gfs_id=COALESCE(?,gfs_id),gfs_origin=COALESCE(?,gfs_origin),version=version+1,updated_at=NOW(6)
- WHERE id=? AND project_id=?`, n.Name, n.ParentID, n.ParentID, n.Text, file, origin, n.ID, pid)
+ body=COALESCE(?,body),file_id=COALESCE(?,file_id),version=version+1,updated_at=NOW(6)
+ WHERE id=? AND project_id=?`, n.Name, n.ParentID, n.ParentID, n.Text, file, n.ID, pid)
 			n.Version++
 			// A directory move changes the path shown when deleting or editing its descendants.
 			if err == nil && n.Kind == "dir" && (old.Name != n.Name || old.ParentID != n.ParentID) {

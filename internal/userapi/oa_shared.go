@@ -1,67 +1,96 @@
 package userapi
 
 import (
+	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"github.com/gin-gonic/gin"
 )
 
-// Only issue temporary object policies. The storage credentials stay on this server.
-var assetPath = regexp.MustCompile(`^wxcp-draft-assets/[1-9][0-9]*/\{\{uuid\}\}\.(jpg|png)$`)
-
+// OA has already verified the user and business asset. Recheck the current
+// account binding and derive all object paths here, never from the caller.
 func (a *API) oaStorage(c *gin.Context) {
 	var in struct {
 		oaScope
-		Origin, Path, Use string
-		FileID            int64 `json:"FileID,string"`
+		Use    string `json:"use"`
+		FileID int64  `json:"file_id,string"`
+		Actor  string `json:"actor_id"`
+		filestorage.Request
+		filestorage.Receipt
 	}
 	if !a.readOARequest(c, &in) {
 		return
 	}
-	if a.deps.OA.GFS == nil {
-		httpx.ErrorL(c, 503, "存储未配置")
-		return
-	}
-	client, err := a.deps.OA.GFS(c.Request.Context())
-	if err != nil {
-		httpx.ErrorL(c, 503, "文件服务不可用")
-		return
-	}
-	if in.Origin != "" && in.Origin != client.Origin() {
-		fail(c, tenant.ErrForbidden)
-		return
-	}
-	if in.Path == "" && in.FileID == 0 && in.Use == "" {
-		httpx.OK(c, gin.H{"origin": client.Origin()})
-		return
-	}
-	tenantID, ok := positiveID(in.TenantID)
+	tid, ok := positiveID(in.TenantID)
 	if !ok || in.Binding == "" || in.AppID == "" {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
-	if _, err := a.oaBinding(c.Request.Context(), tenantID, in.AppID, in.Binding); err != nil {
+	ctx := c.Request.Context()
+	if _, err := a.oaBinding(ctx, tid, in.AppID, in.Binding); err != nil {
 		fail(c, err)
 		return
 	}
-	switch {
-	case in.Origin != "" && in.FileID > 0 && in.Path == "" && (in.Use == "preview" || in.Use == "wechat"):
-		address, err := client.DraftURL(c.Request.Context(), tenantID, in.FileID, in.Use == "wechat")
+	if a.deps.OA.Storage == nil {
+		httpx.OK(c, gin.H{"error": "not_configured"})
+		return
+	}
+	store, err := a.deps.OA.Storage(ctx)
+	if err != nil {
+		oaStorageError(c, err)
+		return
+	}
+	dir := "wxcp-draft-assets/" + in.TenantID
+	switch in.Use {
+	case "preview", "wechat":
+		if in.FileID <= 0 {
+			httpx.ErrorL(c, http.StatusBadRequest, "无效的文件标识")
+			return
+		}
+		address, err := store.URL(ctx, in.FileID, dir, in.Use == "wechat")
 		if err != nil {
-			httpx.ErrorL(c, 503, "读取文件地址失败")
+			oaStorageError(c, err)
 			return
 		}
 		httpx.OK(c, gin.H{"url": address})
-	case in.Origin != "" && in.FileID == 0 && in.Use == "" && assetPath.MatchString(in.Path) && strings.HasPrefix(in.Path, "wxcp-draft-assets/"+in.TenantID+"/"):
-		httpx.OK(c, client.UploadPolicy(in.Path))
+	case "prepare", "confirm":
+		if _, ok := positiveID(in.Actor); !ok {
+			fail(c, tenant.ErrForbidden)
+			return
+		}
+		scope := filestorage.Scope{Owner: strings.Join([]string{"oa", in.TenantID, in.AppID, in.Binding, in.Actor}, ":"), Dir: dir, MaxBytes: 10 << 20, Formats: []string{"jpeg", "png"}}
+		var out any
+		if in.Use == "prepare" {
+			out, err = store.Prepare(ctx, scope, in.Request)
+		} else {
+			out, err = store.Confirm(ctx, scope, in.Receipt)
+		}
+		if err != nil {
+			oaStorageError(c, err)
+			return
+		}
+		httpx.OK(c, out)
 	default:
 		httpx.ErrorL(c, http.StatusBadRequest, "无效的文件请求")
+	}
+}
+
+func oaStorageError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, filestorage.ErrNotConfigured):
+		httpx.OK(c, gin.H{"error": "not_configured"})
+	case errors.Is(err, filestorage.ErrOrigin):
+		httpx.OK(c, gin.H{"error": "origin"})
+	case errors.Is(err, filestorage.ErrInvalid):
+		httpx.OK(c, gin.H{"error": "invalid"})
+	default:
+		httpx.ErrorL(c, 503, "文件服务不可用")
 	}
 }
 

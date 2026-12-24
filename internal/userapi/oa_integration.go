@@ -17,7 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -30,7 +30,7 @@ import (
 type OAIntegration struct {
 	SyncAccounts func(context.Context, string) ([]authorizer.SyncAccount, error)
 	Key, Secret  string
-	GFS          func(context.Context) (*gfs.Client, error)
+	Storage      func(context.Context) (*filestorage.Service, error)
 	Invalidate   func(context.Context, string) error
 	PublicSite   func(context.Context) (platformsetting.PublicSite, error)
 	Origins      func(context.Context) (platformsetting.ConsoleOrigins, error)

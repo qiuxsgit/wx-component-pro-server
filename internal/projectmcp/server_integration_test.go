@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -138,7 +137,7 @@ func TestPersonalMCP(t *testing.T) {
 				t.Error("original image changed")
 			}
 			_, _ = fmt.Fprint(w, `{"code":0,"data":{"val":291}}`)
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
+		case strings.HasPrefix(r.URL.Path, "/v2/read/url/"):
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/source")
 		case r.URL.Path == "/source":
 			_, _ = w.Write(img.Bytes())
@@ -147,9 +146,7 @@ func TestPersonalMCP(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	s.GFS = func(context.Context) (*gfs.Client, error) {
-		return gfs.New(gfs.Config{URL: srv.URL, AppID: "test", AppSecret: "test", PublicReadSecret: "test"})
-	}
+	s.Storage = testdb.FileStorage(t, db, srv.URL)
 	raw = call("create_file", fmt.Sprintf(`{"project_id":"%d","parent_id":"0","name":"screen.png","kind":"image","image":"%s"}`, p.ID, base64.StdEncoding.EncodeToString(img.Bytes())), false)
 	if e = json.Unmarshal([]byte(raw), &n); e != nil {
 		t.Fatal(e)

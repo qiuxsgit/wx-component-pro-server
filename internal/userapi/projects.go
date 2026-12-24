@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -25,13 +25,17 @@ func projectResult(c *gin.Context, v any, err error) {
 	switch {
 	case err == nil:
 		httpx.OK(c, v)
-	case errors.Is(err, project.ErrIcon):
-		httpx.ErrorL(c, 400, project.ErrIcon.Error())
+	case errors.Is(err, filestorage.ErrInvalid):
+		httpx.ErrorL(c, 400, "上传凭证或文件不符合要求，请重新选择图片")
 	case errors.Is(err, project.ErrInput):
 		httpx.ErrorL(c, 400, project.ErrInput.Error())
 	case errors.Is(err, project.ErrConflict):
 		httpx.ErrorL(c, 409, project.ErrConflict.Error())
-	case errors.Is(err, gfs.ErrNotConfigured), errors.Is(err, gfs.ErrObjectUnavailable):
+	case errors.Is(err, filestorage.ErrOrigin):
+		httpx.ErrorL(c, 409, filestorage.ErrOrigin.Error())
+	case errors.Is(err, filestorage.ErrNotConfigured):
+		httpx.ErrorL(c, 503, filestorage.ErrNotConfigured.Error())
+	case errors.Is(err, filestorage.ErrUnavailable):
 		httpx.ErrorL(c, 503, "图片存储暂不可用，请检查文件服务配置")
 	default:
 		fail(c, err)
@@ -85,19 +89,22 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 		if !ok {
 			return
 		}
-		data, err := s.ReadIcon(c.Request.Context(), projectActor(c), pid)
+		url, err := s.IconURL(c.Request.Context(), projectActor(c), pid)
 		if err != nil {
 			projectResult(c, nil, err)
 			return
 		}
-		kind := http.DetectContentType(data)
-		if kind != "image/png" && kind != "image/jpeg" {
-			projectResult(c, nil, gfs.ErrObjectUnavailable)
-			return
-		}
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Data(http.StatusOK, kind, data)
+		c.Header("Cache-Control", "private, no-store")
+		c.Redirect(http.StatusFound, url)
 	})
+	for _, root := range []string{base, base + "/:pid"} {
+		permission := tenantperm.ProjectEdit
+		if root == base {
+			permission = tenantperm.ProjectCreate
+		}
+		a.reg(g, "POST", root+"/upload-token", permission, "project.upload.prepare", projectUpload(s, false))
+		a.reg(g, "POST", root+"/upload-confirm", permission, "project.upload.confirm", projectUpload(s, true))
+	}
 	save := func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var p project.Project
@@ -157,7 +164,8 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 		oplog.SetDetail(c, detail)
 		switch c.Request.Method {
 		case http.MethodGet:
-			item, err := s.Read(ctx, actor, pid, id)
+			item, err := s.Preview(ctx, actor, pid, id)
+			c.Header("Cache-Control", "private, no-store")
 			projectResult(c, item, err)
 		case http.MethodDelete:
 			if c.GetHeader("X-Workspace-Request") != "1" {
@@ -167,9 +175,13 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 			version, _ := strconv.Atoi(c.Query("version"))
 			projectResult(c, nil, s.DeleteNode(ctx, actor, pid, id, version))
 		default:
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 15<<20)
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 7<<20)
 			var n project.Node
 			if !bind(c, &n) {
+				return
+			}
+			if n.Image != nil {
+				projectResult(c, nil, project.ErrInput)
 				return
 			}
 			n.ID = id
@@ -182,4 +194,49 @@ func (a *API) registerProjects(g *gin.RouterGroup) {
 	a.reg(g, "POST", nodes, tenantperm.ProjectEdit, "project.node.create", node)
 	a.reg(g, "PUT", nodes+"/:nid", tenantperm.ProjectEdit, "project.node.update", node)
 	a.reg(g, "DELETE", nodes+"/:nid", tenantperm.ProjectEdit, "project.node.delete", node)
+}
+
+func projectUpload(s *project.Store, confirm bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var in struct {
+			Purpose string `json:"purpose"`
+			filestorage.Request
+			filestorage.Receipt
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
+		if !bind(c, &in) {
+			return
+		}
+		if in.Purpose != "icon" && in.Purpose != "image" {
+			projectResult(c, nil, project.ErrInput)
+			return
+		}
+		var pid int64
+		if c.Param("pid") != "" {
+			var ok bool
+			pid, ok = parseID(c, c.Param("pid"))
+			if !ok {
+				return
+			}
+		}
+		ctx := c.Request.Context()
+		scope, err := s.UploadScope(ctx, projectActor(c), pid, in.Purpose == "icon", in.Name)
+		if err != nil {
+			projectResult(c, nil, err)
+			return
+		}
+		service, err := s.Storage(ctx)
+		if err != nil {
+			projectResult(c, nil, err)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		if confirm {
+			file, err := service.Confirm(ctx, scope, in.Receipt)
+			projectResult(c, gin.H{"file_id": strconv.FormatInt(file.ID, 10)}, err)
+			return
+		}
+		form, err := service.Prepare(ctx, scope, in.Request)
+		projectResult(c, form, err)
+	}
 }

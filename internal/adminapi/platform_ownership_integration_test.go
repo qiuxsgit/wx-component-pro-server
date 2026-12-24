@@ -183,7 +183,7 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 				continue
 			}
 			switch route.Path {
-			case base + "/accounts/:id/phone", base + "/platform/public-site/upload-token":
+			case base + "/accounts/:id/phone", base + "/platform/public-site/upload-token", base + "/platform/public-site/upload-confirm", base + "/platform/file-storage/test":
 				// Phone reveal audits the actual disclosure; issuing an upload policy does not mutate settings.
 				continue
 			}

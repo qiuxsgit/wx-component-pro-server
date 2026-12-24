@@ -7,12 +7,11 @@ import (
 	"image"
 	"strconv"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 )
 
 type File struct {
-	Origin      string `json:"origin"`
 	ID          string `json:"id"`
 	ContentType string `json:"content_type"`
 	Size        int64  `json:"size"`
@@ -23,17 +22,17 @@ type Storage interface {
 	Save(context.Context, int64, []byte, string) (string, error)
 }
 
-type GFS struct{ *gfs.Client }
+type PlatformStorage struct{ *filestorage.Service }
 
-func (g GFS) Save(ctx context.Context, workspaceID int64, data []byte, format string) (string, error) {
+func (g PlatformStorage) Save(ctx context.Context, workspaceID int64, data []byte, format string) (string, error) {
 	if format == "jpeg" {
 		format = "jpg"
 	}
-	id, err := g.UploadObject(ctx, fmt.Sprintf("wxcp-draft-assets/%d/{{uuid}}.%s", workspaceID, format), "generated-image."+format, data)
+	file, err := g.Service.Save(ctx, fmt.Sprintf("wxcp-draft-assets/%d", workspaceID), "generated-image."+format, data)
 	if err != nil {
 		return "", err
 	}
-	return strconv.FormatInt(id, 10), nil
+	return strconv.FormatInt(file.ID, 10), nil
 }
 
 func saveImage(ctx context.Context, store Storage, workspaceID int64, data []byte) (*File, oaedit.ImageSpec, error) {
@@ -49,5 +48,5 @@ func saveImage(ctx context.Context, store Storage, workspaceID int64, data []byt
 		return nil, spec, ErrStorage
 	}
 	spec.Width, spec.Height = cfg.Width, cfg.Height
-	return &File{Origin: store.Origin(), ID: id, ContentType: "image/" + kind, Size: int64(len(data))}, spec, nil
+	return &File{ID: id, ContentType: "image/" + kind, Size: int64(len(data))}, spec, nil
 }

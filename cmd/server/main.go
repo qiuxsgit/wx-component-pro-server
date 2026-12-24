@@ -22,6 +22,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
@@ -100,6 +101,7 @@ func run() error {
 	auditRepo := tokenaudit.NewRepository(db, ids)
 	auditRecorder, stopAudit := newTokenAuditRecorder(cfg.Audit, auditRepo, logger)
 	settings := platformsetting.NewRepositoryWithIDs(db, box, ids)
+	settings.Files = filestorage.New(db, box, ids, mc)
 
 	auth, err := config.LoadTenantAuth()
 	if err != nil {
@@ -192,7 +194,7 @@ func run() error {
 		PublicSite: settings,
 		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger, images),
 
-		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
+		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, Storage: settings.Storage}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
 		MCP:        mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
 	})
 

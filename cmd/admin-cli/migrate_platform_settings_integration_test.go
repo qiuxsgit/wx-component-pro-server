@@ -57,8 +57,10 @@ func TestMigratePlatformSettings(t *testing.T) {
 	migrate(platformSettingsSeed)
 	assertSetting("tenant_quota_default", "1", "")
 	assertSetting("sms_daily_limit", "500", "")
-	for _, key := range []string{"platform_name", "gfs_url", "gfs_app_id", "gfs_app_secret", "gfs_public_read_secret"} {
-		assertSetting(key, "", "")
+	assertSetting("platform_name", "", "")
+	var old int
+	if err := db.QueryRow("SELECT COUNT(*) FROM system_config WHERE LEFT(config_key,4)='gfs_'").Scan(&old); err != nil || old != 0 {
+		t.Fatalf("legacy keys %d: %v", old, err)
 	}
 
 	testdb.Exec(t, db, "DELETE FROM system_config WHERE "+keys)
@@ -95,7 +97,7 @@ func TestMigratePlatformSettings(t *testing.T) {
 	}
 
 	var conflictingID int64
-	if err := db.QueryRow("SELECT id FROM system_config WHERE config_key='gfs_app_id'").Scan(&conflictingID); err != nil {
+	if err := db.QueryRow("SELECT id FROM system_config WHERE config_key='platform_name'").Scan(&conflictingID); err != nil {
 		t.Fatal(err)
 	}
 	testdb.Exec(t, db, "DELETE FROM system_config WHERE "+keys)

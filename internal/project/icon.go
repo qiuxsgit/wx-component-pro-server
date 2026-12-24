@@ -5,73 +5,68 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
 const maxIconBytes = 512 << 10
 
-var ErrIcon = errors.New("请选择有效的 JPG 或 PNG 图标，文件不能超过 512 KB")
-
-func iconFormat(data []byte) (string, error) {
-	if len(data) > maxIconBytes {
-		return "", ErrIcon
+func uploadScope(a Actor, pid int64, icon bool, name string) filestorage.Scope {
+	scope := filestorage.Scope{Owner: fmt.Sprintf("project:%d:%d:%d", a.TenantID, a.UserID, pid)}
+	if icon {
+		scope.Owner += ":icon"
+		scope.Dir = fmt.Sprintf("wxcp-project-icons/%d", a.TenantID)
+		scope.MaxBytes = maxIconBytes
+		scope.Formats = []string{"jpeg", "png"}
+	} else {
+		format := "jpeg"
+		if strings.EqualFold(path.Ext(name), ".png") {
+			format = "png"
+		}
+		scope.Owner += ":node:" + format
+		scope.Dir = fmt.Sprintf("wxcp-projects/%d", pid)
+		scope.MaxBytes = maxImage
+		scope.Formats = []string{format}
 	}
-	format := imageFormat(data)
-	if format == "" {
-		return "", ErrIcon
-	}
-	return format, nil
+	return scope
 }
 
-// Upload before opening the project transaction. The write rechecks permission.
-func (s *Store) uploadIcon(ctx context.Context, a Actor, p *Project) (int64, string, error) {
-	key := tenantperm.ProjectEdit
-	if p.ID == 0 {
-		key = tenantperm.ProjectCreate
+func (s *Store) UploadScope(ctx context.Context, a Actor, pid int64, icon bool, name string) (filestorage.Scope, error) {
+	permission := tenantperm.ProjectEdit
+	if pid == 0 {
+		if !icon {
+			return filestorage.Scope{}, ErrInput
+		}
+		permission = tenantperm.ProjectCreate
 	}
-	if err := check(ctx, s.DB, a, p.ID, key); err != nil {
-		return 0, "", err
+	if err := check(ctx, s.DB, a, pid, permission); err != nil {
+		return filestorage.Scope{}, err
 	}
-	format, err := iconFormat(p.IconImage)
-	if err != nil {
-		return 0, "", err
-	}
-	client, err := s.GFS(ctx)
-	if err != nil {
-		return 0, "", err
-	}
-	id, err := client.UploadObject(ctx, fmt.Sprintf("wxcp-project-icons/%d/{{uuid}}.%s", a.TenantID, format), "icon."+format, p.IconImage)
-	if err != nil {
-		return 0, "", err
-	}
-	return id, client.Origin(), nil
+	return uploadScope(a, pid, icon, name), nil
 }
 
-func (s *Store) ReadIcon(ctx context.Context, a Actor, pid int64) ([]byte, error) {
+func (s *Store) IconURL(ctx context.Context, a Actor, pid int64) (string, error) {
 	if pid <= 0 {
-		return nil, ErrInput
+		return "", ErrInput
 	}
 	if err := check(ctx, s.DB, a, pid, tenantperm.ProjectRead); err != nil {
-		return nil, err
+		return "", err
 	}
 	var fileID int64
-	var origin string
-	err := s.DB.QueryRowContext(ctx, "SELECT icon_file_id,icon_origin FROM workspace_project WHERE tenant_id=? AND id=? AND icon_file_id>0", a.TenantID, pid).Scan(&fileID, &origin)
+	err := s.DB.QueryRowContext(ctx, "SELECT icon_storage_id FROM workspace_project WHERE tenant_id=? AND id=? AND icon_storage_id>0", a.TenantID, pid).Scan(&fileID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, tenant.ErrNotFound
+		return "", tenant.ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	client, err := s.GFS(ctx)
+	service, err := s.Storage(ctx)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if client.Origin() != origin {
-		return nil, gfs.ErrObjectUnavailable
-	}
-	return client.ReadObject(ctx, fileID, maxIconBytes)
+	return service.URL(ctx, fileID, "", false)
 }

@@ -1,16 +1,14 @@
 package adminapi
 
 import (
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -37,29 +35,29 @@ func (a *API) updatePublicSite(c *gin.Context) {
 		httpx.ErrorL(c, http.StatusBadRequest, "请提供要更新的官网设置")
 		return
 	}
-	var client *gfs.Client
+	var client *filestorage.Service
 	for _, image := range []struct {
 		purpose, ticket string
-		fileID, origin  *string
+		fileID          *string
 	}{
-		{"icon", input.UploadTicket, input.IconFileID, &input.IconOrigin},
-		{"wechat_qrcode", input.WechatTicket, input.WechatQRCodeFileID, &input.WechatQRCodeOrigin},
-		{"police_icon", input.PoliceTicket, input.PoliceIconFileID, &input.PoliceIconOrigin},
+		{"icon", input.UploadTicket, input.IconFileID},
+		{"wechat_qrcode", input.WechatTicket, input.WechatQRCodeFileID},
+		{"police_icon", input.PoliceTicket, input.PoliceIconFileID},
 	} {
 		if image.fileID == nil || *image.fileID == "" {
 			continue
 		}
 		var err error
 		if client == nil {
-			client, err = a.d.Settings.GFSConfig(c.Request.Context())
+			client, err = a.d.Settings.Storage(c.Request.Context())
 			if err != nil {
-				publicSiteGFSError(c, err)
+				storageError(c, err)
 				return
 			}
 		}
-		*image.origin, err = a.validateSiteImage(c, client, *image.fileID, image.ticket, image.purpose)
+		err = validateSiteImage(c, client, *image.fileID, image.ticket, image.purpose)
 		if err != nil {
-			publicSiteGFSError(c, err)
+			storageError(c, err)
 			return
 		}
 	}
@@ -81,65 +79,83 @@ func (a *API) updatePublicSite(c *gin.Context) {
 	a.getPublicSite(c)
 }
 
-const publicImageTicketTTL = 15 * time.Minute
-
 var errPublicImageTicket = errors.New("图片上传凭证已失效，请重新上传")
 
+func imageScope(c *gin.Context, purpose string) (filestorage.Scope, error) {
+	scope := filestorage.Scope{Owner: "admin:" + strconv.FormatInt(adminsession.UserID(c), 10), MaxBytes: 512 * 1024, Formats: []string{"png", "jpeg"}}
+	switch purpose {
+	case "icon":
+		scope.Dir = "wxcp-site-icons"
+		scope.Formats = []string{"png"}
+	case "wechat_qrcode":
+		scope.Dir = "wxcp-site-wechat"
+	case "police_icon":
+		scope.Dir = "wxcp-site-police"
+	case "case_screenshot":
+		scope.Dir = "wxcp-site-case-screenshots"
+		scope.Formats = append(scope.Formats, "webp")
+	case "case_qrcode":
+		scope.Dir = "wxcp-site-case-qrcode"
+	default:
+		return scope, filestorage.ErrInvalid
+	}
+	return scope, nil
+}
+
 func (a *API) publicSiteUploadToken(c *gin.Context) {
+	var request filestorage.Request
+	scope, err := imageScope(c, c.DefaultQuery("purpose", "icon"))
+	if err != nil || c.ShouldBindJSON(&request) != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请提供文件信息与有效用途")
+		return
+	}
 	ctx := c.Request.Context()
-	client, err := a.d.Settings.GFSConfig(ctx)
+	client, err := a.d.Settings.Storage(ctx)
 	if err != nil {
-		publicSiteGFSError(c, err)
+		storageError(c, err)
 		return
 	}
-	ticket := rand.Text()
-	purpose := c.DefaultQuery("purpose", "icon")
-	format := c.DefaultQuery("format", "png")
-	policy, err := client.SiteUploadPolicy(purpose, ticket, format)
+	form, err := client.Prepare(ctx, scope, request)
 	if err != nil {
-		httpx.ErrorL(c, http.StatusBadRequest, "图片用途或格式无效")
-		return
-	}
-	if err := a.d.MC.Set(ctx, siteTicketKey(c, purpose, ticket), client.Origin(), publicImageTicketTTL); err != nil {
-		httpx.Fail(c, http.StatusInternalServerError, "签发图片上传凭证失败", err)
+		storageError(c, err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	httpx.OK(c, struct {
-		gfs.UploadResponse
-		Ticket string `json:"upload_ticket"`
-	}{policy, ticket})
+	httpx.OK(c, form)
 }
 
-func (a *API) validateSiteImage(c *gin.Context, client *gfs.Client, fileID, ticket, purpose string) (string, error) {
-	id, err := strconv.ParseInt(fileID, 10, 64)
-	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fileID || ticket == "" || len(ticket) > 64 {
-		return "", gfs.ErrInvalidSiteImage
+func (a *API) publicSiteUploadConfirm(c *gin.Context) {
+	var result filestorage.Receipt
+	scope, err := imageScope(c, c.DefaultQuery("purpose", "icon"))
+	if err != nil || c.ShouldBindJSON(&result) != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请提供上传回执和有效用途")
+		return
 	}
 	ctx := c.Request.Context()
-	origin, found, err := a.d.MC.Get(ctx, siteTicketKey(c, purpose, ticket))
+	client, err := a.d.Settings.Storage(ctx)
 	if err != nil {
-		return "", err
+		storageError(c, err)
+		return
 	}
-	if !found || origin != client.Origin() {
-		return "", errPublicImageTicket
+	file, err := client.Confirm(ctx, scope, result)
+	if err != nil {
+		storageError(c, err)
+		return
 	}
-	return origin, client.ValidateSiteImage(ctx, id, ticket, purpose)
+	httpx.OK(c, gin.H{"file_id": strconv.FormatInt(file.ID, 10)})
 }
 
-func siteTicketKey(c *gin.Context, purpose, ticket string) string {
-	return "wxcp:gfs:site-" + purpose + ":" + strconv.FormatInt(adminsession.UserID(c), 10) + ":" + ticket
-}
-
-func publicSiteGFSError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, gfs.ErrNotConfigured), errors.Is(err, gfs.ErrUnavailable):
-		httpx.ErrorL(c, http.StatusServiceUnavailable, err.Error())
-	case errors.Is(err, errPublicImageTicket):
-		httpx.ErrorL(c, http.StatusConflict, err.Error())
-	case errors.Is(err, gfs.ErrInvalidSiteImage), errors.Is(err, gfs.ErrInvalidIcon), errors.Is(err, gfs.ErrInvalidQRCode):
-		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
-	default:
-		httpx.Fail(c, http.StatusInternalServerError, "官网图片操作失败", err)
+func validateSiteImage(c *gin.Context, client *filestorage.Service, fileID, ticket, purpose string) error {
+	id, err := strconv.ParseInt(fileID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fileID || ticket == "" {
+		return filestorage.ErrInvalid
 	}
+	scope, err := imageScope(c, purpose)
+	if err != nil {
+		return err
+	}
+	if !client.Bound(c.Request.Context(), scope, ticket, id) {
+		return errPublicImageTicket
+	}
+	return nil
 }

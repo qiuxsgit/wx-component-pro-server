@@ -109,13 +109,7 @@ func migrateFromLegacyPlatformSettings(ctx context.Context, tx *sql.Tx, mode pla
 		{-2, platformsetting.KeySMSDailyLimit, strconv.Itoa(legacy.SMSDailyLimit)},
 	}
 	if mode == platformSettingsSeed {
-		settings = append(settings,
-			seed{-3, platformsetting.KeyPlatformName, ""},
-			seed{-4, platformsetting.KeyGFSURL, ""},
-			seed{-5, platformsetting.KeyGFSAppID, ""},
-			seed{-6, platformsetting.KeyGFSAppSecret, ""},
-			seed{-7, platformsetting.KeyGFSPublicReadSecret, ""},
-		)
+		settings = append(settings, seed{-3, platformsetting.KeyPlatformName, ""})
 	}
 	for _, s := range settings {
 		var id int64

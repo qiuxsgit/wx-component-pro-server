@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 )
 
 func TestSiteFilingPartialUpdate(t *testing.T) {
@@ -75,8 +75,8 @@ func TestCaseOrderIncludesEachRecordExactlyOnce(t *testing.T) {
 }
 
 func TestCaseReuseIsBoundToRecordAndPurpose(t *testing.T) {
-	one, two := SiteImage{FileID: "1", Origin: "A"}, SiteImage{FileID: "2", Origin: "B"}
-	prev := SiteCase{ID: 3, Published: true, Screenshots: []SiteImage{one, two}, QRCode: SiteImage{FileID: "4", Origin: "C"}}
+	one, two := SiteImage{FileID: "1"}, SiteImage{FileID: "2"}
+	prev := SiteCase{ID: 3, Published: true, Screenshots: []SiteImage{one, two}, QRCode: SiteImage{FileID: "4"}}
 	item := SiteCase{ID: 3, Name: " 示例 ", Label: " 标签 ", Description: " 说明 ", Screenshots: []SiteImage{{FileID: "2"}, {FileID: "1"}}, QRCode: SiteImage{FileID: "4"}}
 	if err := item.prepare(prev); err != nil {
 		t.Fatal(err)
@@ -95,31 +95,37 @@ func TestCaseReuseIsBoundToRecordAndPurpose(t *testing.T) {
 			t.Errorf("accepted invalid item: %+v", input)
 		}
 	}
+	one.Verified = true
 	input := SiteCase{Name: "新增", Description: "说明", Published: true, Screenshots: []SiteImage{one}}
 	if err := input.prepare(SiteCase{}); err != nil || input.Published {
 		t.Fatalf("新建没有下架: %+v, %v", input, err)
 	}
-	input.Screenshots[0].Origin = ""
+	input.Screenshots[0].Verified = false
 	if err := input.prepare(SiteCase{}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("新建接受了无凭证图片")
 	}
 }
 
-func TestPublicCasesFilterInvalidSourcesAndPrivateFields(t *testing.T) {
-	client, err := gfs.New(gfs.Config{URL: "https://gfs.example.com", AppID: "example", AppSecret: "fixture", PublicReadSecret: "fixture"})
-	if err != nil {
-		t.Fatal(err)
+type fixtureImages struct{}
+
+func (fixtureImages) URL(_ context.Context, id int64, _ string, _ bool) (string, error) {
+	if id != 123 {
+		return "", filestorage.ErrInvalid
 	}
-	valid := SiteImage{FileID: "123", Origin: client.Origin()}
-	stale := SiteImage{FileID: "456", Origin: "other"}
+	return "https://files.example.com/image.png", nil
+}
+
+func TestPublicCasesFilterInvalidSourcesAndPrivateFields(t *testing.T) {
+	valid := SiteImage{FileID: "123"}
+	stale := SiteImage{FileID: "456"}
 	items := []SiteCase{
 		{ID: 1001, Name: "草稿", Screenshots: []SiteImage{valid}},
 		{ID: 1002, Name: "已失效", Published: true, Screenshots: []SiteImage{stale}},
 		{ID: 1003, Name: "可见", Published: true, Screenshots: []SiteImage{stale, valid}, QRCode: stale},
 		{ID: 1004, Name: "扫码", Published: true, Screenshots: []SiteImage{valid}, QRCode: valid},
 	}
-	got := publicCases(items, client)
-	if len(got) != 2 || got[0].Name != "可见" || len(got[0].Screenshots) != 1 || !strings.HasPrefix(got[0].Screenshots[0], "https://gfs.example.com/read/") || got[0].QRCodeURL != nil || got[1].QRCodeURL == nil {
+	got := publicCases(t.Context(), items, fixtureImages{})
+	if len(got) != 2 || got[0].Name != "可见" || len(got[0].Screenshots) != 1 || !strings.HasPrefix(got[0].Screenshots[0], "https://files.example.com/") || got[0].QRCodeURL != nil || got[1].QRCodeURL == nil {
 		t.Fatalf("cases = %+v", got)
 	}
 	body, err := json.Marshal(got)
@@ -133,7 +139,7 @@ func TestPublicCasesFilterInvalidSourcesAndPrivateFields(t *testing.T) {
 	}
 }
 
-// 模拟站点没有品牌图、只有一条上架案例的情况，核对默认查询是否带上当前 GFS 来源。
+// 模拟站点没有品牌图、只有一条上架案例的情况，核对默认查询是否带上当前存储来源。
 type siteReadDB struct {
 	driver.Conn
 	appID, secret, imageOrigin string
@@ -147,12 +153,13 @@ func (d *siteReadDB) Close() error                                 { return nil 
 func (d *siteReadDB) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	switch {
 	case strings.Contains(q, "FROM platform_setting"):
-		return &siteReadRows{{"", "", "", "平台", "", "", "", "", "", "", "示例备案", "", "", "", "", ""}}, nil
-	case strings.Contains(q, "FROM system_config"):
+		return &siteReadRows{{"", "", "", "平台", "", "", "", "", "示例备案", "", "", "", ""}}, nil
+	case strings.Contains(q, "FROM storage_config"):
 		if d.configErr != nil {
 			return nil, d.configErr
 		}
-		return &siteReadRows{{KeyGFSURL, "https://gfs.example.com"}, {KeyGFSAppID, d.appID}, {KeyGFSAppSecret, d.secret}, {KeyGFSPublicReadSecret, d.secret}}, nil
+		cfg, _ := json.Marshal(filestorage.Config{URL: "https://gfs.example.com", AppID: d.appID})
+		return &siteReadRows{{"gfs", cfg, d.secret}}, nil
 	case strings.Contains(q, "EXISTS") && strings.Contains(q, "public_site_case"):
 		match := len(args) == 0 || args[0].Value == d.imageOrigin
 		return &siteReadRows{{match}}, nil
@@ -183,12 +190,12 @@ func TestSiteHasCasesRequiresCurrentGFSOrigin(t *testing.T) {
 	db := sql.OpenDB(source)
 	t.Cleanup(func() { _ = db.Close() })
 	repo := NewRepository(db, box)
-	secret, err := repo.sealGFSSecret("fixture", "https://gfs.example.com")
+	secret, err := box.Seal("fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
 	source.secret = secret
-	client, err := repo.GFSConfig(t.Context())
+	client, err := repo.Storage(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

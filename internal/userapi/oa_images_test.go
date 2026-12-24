@@ -12,7 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
 	"github.com/gin-gonic/gin"
 )
@@ -75,30 +75,24 @@ func TestImageRoutesRequireServiceSignature(t *testing.T) {
 }
 
 func TestOAStorageRequiresBoundWorkspace(t *testing.T) {
-	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"code":0,"data":{"val":"https://media.example.com/wxcp-draft-assets/1/img.png"}}`))
-	}))
-	defer files.Close()
-	client, err := gfs.New(gfs.Config{URL: files.URL, AppID: "app", AppSecret: "secret", PublicReadSecret: "read"})
+	client, err := filestorage.New(nil, nil, nil, cache.NewLocal()).Test(t.Context(), filestorage.Config{
+		Provider: "gfs", URL: "https://files.example.com", AppID: "app", Secret: "secret",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a"}, binding: "bound"}
 	r := gin.New()
-	a := New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, GFS: func(context.Context) (*gfs.Client, error) { return client, nil }}})
+	a := New(Deps{Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Storage: func(context.Context) (*filestorage.Service, error) { return client, nil }}})
 	a.Register(r.Group("/api/v1"))
 	for _, tc := range []struct {
-		tenant, binding, path string
-		code                  int
+		tenant, binding, use string
+		code                 int
 	}{
-		{"1", "bound", "", 200}, {"2", "bound", "", 403}, {"1", "old", "", 403},
-		{"1", "bound", "wxcp-draft-assets/1/{{uuid}}.jpg", 200}, {"1", "bound", "wxcp-draft-assets/2/{{uuid}}.jpg", 400},
+		{"1", "bound", "prepare", 200}, {"2", "bound", "prepare", 403}, {"1", "old", "preview", 403},
+		{"1", "bound", "", 400}, {"1", "bound", "wechat", 400}, {"1", "bound", "other", 400},
 	} {
-		in := map[string]string{"tenant_id": tc.tenant, "appid": "wx_a", "binding": tc.binding, "Origin": client.Origin(), "Path": tc.path}
-		if tc.path == "" {
-			in["FileID"] = "9007199254740993"
-			in["Use"] = "preview"
-		}
+		in := map[string]any{"tenant_id": tc.tenant, "appid": "wx_a", "binding": tc.binding, "use": tc.use, "actor_id": "7", "size": 123, "content_type": "image/png", "name": "cover.png"}
 		body, _ := json.Marshal(in)
 		req := httptest.NewRequest("POST", "/api/v1/internal/oa/storage", bytes.NewReader(body))
 		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, body); err != nil {
@@ -107,8 +101,19 @@ func TestOAStorageRequiresBoundWorkspace(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		var res response
-		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Code != tc.code {
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Code != tc.code || tc.code == 200 && !strings.Contains(string(res.Data), `"ticket":`) {
 			t.Fatalf("bad scope handling: %+v %s", tc, w.Body)
+		}
+	}
+}
+
+func TestOAStorageDistinguishesChangedSourceFromInvalidReceipt(t *testing.T) {
+	for err, want := range map[error]string{filestorage.ErrOrigin: "origin", filestorage.ErrInvalid: "invalid"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		oaStorageError(c, err)
+		if !strings.Contains(w.Body.String(), `"error":"`+want+`"`) {
+			t.Fatalf("%v: %s", err, w.Body)
 		}
 	}
 }

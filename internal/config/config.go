@@ -356,3 +356,6 @@ func envBool(key string, def bool) (bool, error) {
 	}
 	return b, nil
 }
+
+// MigrationOADSN is only needed by the one-off file migration job.
+func MigrationOADSN() string { return os.Getenv("OA_MYSQL_DSN") }

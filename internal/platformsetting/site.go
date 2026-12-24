@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 )
 
 type PublicSite struct {
@@ -45,44 +43,12 @@ type SiteUpdate struct {
 	PoliceNumber       *string `json:"police_number"`
 	PoliceURL          *string `json:"police_url"`
 	PoliceIconFileID   *string `json:"police_icon_file_id"`
-	PoliceIconOrigin   string  `json:"-"`
 	WechatName         *string `json:"wechat_name"`
 	WechatGuide        *string `json:"wechat_guide"`
 	WechatQRCodeFileID *string `json:"wechat_qrcode_file_id"`
-	WechatQRCodeOrigin string  `json:"-"`
 	ConsoleURL         *string `json:"console_url"`
 	PlatformName       *string `json:"platform_name"`
 	IconFileID         *string `json:"icon_file_id"`
-	IconOrigin         string  `json:"-"`
-}
-
-func (r *Repository) GFSConfig(ctx context.Context) (*gfs.Client, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT config_key, config_value FROM system_config WHERE config_key IN (?, ?, ?, ?)`,
-		KeyGFSURL, KeyGFSAppID, KeyGFSAppSecret, KeyGFSPublicReadSecret)
-	if err != nil {
-		return nil, fmt.Errorf("read GFS settings: %w", err)
-	}
-	defer rows.Close() //nolint:errcheck // read-only cursor
-	values := make(map[string]string, 4)
-	for rows.Next() {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return nil, fmt.Errorf("scan GFS settings: %w", err)
-		}
-		values[key] = value
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read GFS settings rows: %w", err)
-	}
-	if values[KeyGFSURL] == "" || values[KeyGFSAppID] == "" || values[KeyGFSAppSecret] == "" || values[KeyGFSPublicReadSecret] == "" {
-		return nil, gfs.ErrNotConfigured
-	}
-	url := values[KeyGFSURL]
-	return gfs.New(gfs.Config{
-		URL: url, AppID: values[KeyGFSAppID],
-		AppSecret:        r.openGFSSecret(values[KeyGFSAppSecret], url),
-		PublicReadSecret: r.openGFSSecret(values[KeyGFSPublicReadSecret], url),
-	})
 }
 
 func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
@@ -91,31 +57,31 @@ func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
 }
 
 func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
-	const q = `SELECT c.config_value, m.config_value, SUBSTRING_INDEX(u.config_value, ',', 1), COALESCE(s.config_value, ''), p.public_site_icon_file_id, p.public_site_icon_origin,
-		p.wechat_name, p.wechat_guide, p.wechat_qrcode_file_id, p.wechat_qrcode_origin,
-		p.icp_number, p.icp_url, p.police_number, p.police_url, p.police_icon_file_id, p.police_icon_origin
+	const q = `SELECT c.config_value, m.config_value, SUBSTRING_INDEX(u.config_value, ',', 1), COALESCE(s.config_value, ''), IFNULL(NULLIF(p.public_site_icon_storage_id,0),''),
+		p.wechat_name, p.wechat_guide, IFNULL(NULLIF(p.wechat_qrcode_storage_id,0),''),
+		p.icp_number, p.icp_url, p.police_number, p.police_url, IFNULL(NULLIF(p.police_icon_storage_id,0),'')
 		FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? JOIN system_config u ON u.config_key=? LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
 	var result SiteSettings
-	var origin, qrOrigin, policeOrigin string
-	err := r.db.QueryRowContext(ctx, q, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPublicOrigins, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PublicURL, &result.PlatformName, &result.IconFileID, &origin,
-		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID, &qrOrigin,
-		&result.ICPNumber, &result.ICPURL, &result.PoliceNumber, &result.PoliceURL, &result.PoliceIconFileID, &policeOrigin)
+	err := r.db.QueryRowContext(ctx, q, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPublicOrigins, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PublicURL, &result.PlatformName, &result.IconFileID,
+		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID,
+		&result.ICPNumber, &result.ICPURL, &result.PoliceNumber, &result.PoliceURL, &result.PoliceIconFileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SiteSettings{}, ErrMissingRow
 	}
 	if err != nil {
 		return SiteSettings{}, fmt.Errorf("read public site settings: %w", err)
 	}
-	client, err := r.GFSConfig(ctx)
+	client, err := r.Storage(ctx)
 	if err != nil {
 		return result, nil
 	}
-	result.IconURL = SiteImage{result.IconFileID, origin}.URL(client)
-	result.WechatQRCodeURL = SiteImage{result.WechatQRCodeFileID, qrOrigin}.URL(client)
-	result.PoliceIconURL = SiteImage{result.PoliceIconFileID, policeOrigin}.URL(client)
-	// 只判断上架案例是否有当前 GFS 来源的截图，默认请求不读取图集。
-	const hasCases = `SELECT EXISTS(SELECT 1 FROM public_site_case
-		WHERE published=1 AND JSON_CONTAINS(screenshots, JSON_OBJECT('origin', ?)))`
+	result.IconURL = SiteImage{FileID: result.IconFileID}.URL(ctx, client)
+	result.WechatQRCodeURL = SiteImage{FileID: result.WechatQRCodeFileID}.URL(ctx, client)
+	result.PoliceIconURL = SiteImage{FileID: result.PoliceIconFileID}.URL(ctx, client)
+	// 只判断上架案例是否有当前存储来源的截图，默认请求不读取图集。
+	const hasCases = `SELECT EXISTS(SELECT 1 FROM public_site_case c
+		JOIN JSON_TABLE(c.storage_screenshots, '$[*]' COLUMNS (file_id BIGINT PATH '$')) refs ON TRUE
+		JOIN storage_file f ON f.id=refs.file_id WHERE c.published=1 AND f.storage_origin=?)`
 	if err := r.db.QueryRowContext(ctx, hasCases, client.Origin()).Scan(&result.HasCases); err != nil {
 		slog.WarnContext(ctx, "读取上架案例状态失败", "err", err)
 	}
@@ -226,32 +192,21 @@ func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
 	}
 	if change.IconFileID != nil || change.WechatName != nil || change.WechatGuide != nil || change.WechatQRCodeFileID != nil || change.HasFilingChange() {
 		var current SiteSettings
-		if err := tx.QueryRowContext(ctx, `SELECT icp_number, icp_url, police_number, police_url, police_icon_file_id
+		if err := tx.QueryRowContext(ctx, `SELECT icp_number, icp_url, police_number, police_url, IFNULL(NULLIF(police_icon_storage_id,0),'')
 			FROM platform_setting WHERE id=? FOR UPDATE`, singletonID).Scan(&current.ICPNumber, &current.ICPURL, &current.PoliceNumber, &current.PoliceURL, &current.PoliceIconFileID); err != nil {
 			return fmt.Errorf("lock public site settings: %w", err)
 		}
 		if err := change.applyFiling(&current); err != nil {
 			return err
 		}
-		var origin, qrOrigin, policeOrigin *string
-		if change.PoliceIconFileID != nil {
-			policeOrigin = &change.PoliceIconOrigin
-		}
-		if change.WechatQRCodeFileID != nil {
-			qrOrigin = &change.WechatQRCodeOrigin
-		}
-		if change.IconFileID != nil {
-			origin = &change.IconOrigin
-		}
 		const q = `UPDATE platform_setting SET
-			public_site_icon_file_id=COALESCE(?, public_site_icon_file_id), public_site_icon_origin=COALESCE(?, public_site_icon_origin),
+			public_site_icon_storage_id=COALESCE(?, public_site_icon_storage_id),
 			wechat_name=COALESCE(?, wechat_name), wechat_guide=COALESCE(?, wechat_guide),
-			wechat_qrcode_file_id=COALESCE(?, wechat_qrcode_file_id), wechat_qrcode_origin=COALESCE(?, wechat_qrcode_origin),
-			icp_number=?, icp_url=?, police_number=?, police_url=?, police_icon_file_id=?, police_icon_origin=COALESCE(?, police_icon_origin),
+			wechat_qrcode_storage_id=COALESCE(?, wechat_qrcode_storage_id),
+			icp_number=?, icp_url=?, police_number=?, police_url=?, police_icon_storage_id=COALESCE(?, police_icon_storage_id),
 			updated_at=NOW(6) WHERE id=?`
-		if _, err := tx.ExecContext(ctx, q, change.IconFileID, origin,
-			change.WechatName, change.WechatGuide, change.WechatQRCodeFileID, qrOrigin,
-			current.ICPNumber, current.ICPURL, current.PoliceNumber, current.PoliceURL, current.PoliceIconFileID, policeOrigin, singletonID); err != nil {
+		if _, err := tx.ExecContext(ctx, q, storageID(change.IconFileID), change.WechatName, change.WechatGuide, storageID(change.WechatQRCodeFileID),
+			current.ICPNumber, current.ICPURL, current.PoliceNumber, current.PoliceURL, storageID(change.PoliceIconFileID), singletonID); err != nil {
 			return fmt.Errorf("write public site settings: %w", err)
 		}
 	}
@@ -265,4 +220,15 @@ func (r *Repository) UpdateSite(ctx context.Context, change SiteUpdate) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// 未提交保持原值，空字符串清除已有图片。
+func storageID(value *string) any {
+	if value == nil {
+		return nil
+	}
+	if *value == "" {
+		return 0
+	}
+	return *value
 }

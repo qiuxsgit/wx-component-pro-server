@@ -15,31 +15,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
-	"strings"
 	"time"
 )
 
 const (
-	uploadExpire      = 60
-	readExpire        = 86400
-	maxSiteImageBytes = 512 * 1024
+	uploadExpire = 60
+	readExpire   = 300
 )
 
 var (
-	ErrNotConfigured    = errors.New("请先完成系统设置中的 GFS 配置")
-	ErrInvalidIcon      = errors.New("请选择通过本次上传提交的 PNG 图标，大小不超过 512 KB")
-	ErrInvalidQRCode    = errors.New("请选择通过本次上传提交的 PNG 或 JPEG 二维码，大小不超过 512 KB")
-	ErrInvalidSiteImage = errors.New("请检查图片用途和格式，大小不能超过 512 KB")
-	ErrUnavailable      = errors.New("GFS 暂时无法读取图片，请稍后重试")
+	ErrNotConfigured = errors.New("请先在文件存储中配置 GFS")
+	ErrInvalidObject = errors.New("GFS 文件无效")
+	ErrUnavailable   = errors.New("GFS 暂时无法读取图片，请稍后重试")
 )
 
 type Config struct {
-	URL              string
-	AppID            string
-	AppSecret        string
-	PublicReadSecret string
+	URL       string
+	AppID     string
+	AppSecret string
 }
 
 type Client struct {
@@ -48,7 +42,7 @@ type Client struct {
 }
 
 func New(cfg Config) (*Client, error) {
-	if cfg.URL == "" || cfg.AppID == "" || cfg.AppSecret == "" || cfg.PublicReadSecret == "" {
+	if cfg.URL == "" || cfg.AppID == "" || cfg.AppSecret == "" {
 		return nil, ErrNotConfigured
 	}
 	return &Client{config: cfg, http: &http.Client{
@@ -77,37 +71,6 @@ type UploadResponse struct {
 	PolicyData PolicyData `json:"policyData"`
 }
 
-// 签发上传策略和绑定文件共用相同的目录和格式限制。
-func siteImageDir(purpose, ext string) string {
-	if ext != ".png" && ext != ".jpg" && (purpose != "case_screenshot" || ext != ".webp") {
-		return ""
-	}
-	switch purpose {
-	case "icon":
-		if ext == ".png" {
-			return "wxcp-site-icons"
-		}
-	case "wechat_qrcode":
-		return "wxcp-site-wechat"
-	case "police_icon":
-		return "wxcp-site-police"
-	case "case_screenshot":
-		return "wxcp-site-case-screenshots"
-	case "case_qrcode":
-		return "wxcp-site-case-qrcode"
-	}
-	return ""
-}
-
-func (c *Client) SiteUploadPolicy(purpose, ticket, format string) (UploadResponse, error) {
-	ext := map[string]string{"png": ".png", "jpeg": ".jpg", "webp": ".webp"}[format]
-	dir := siteImageDir(purpose, ext)
-	if dir == "" {
-		return UploadResponse{}, ErrInvalidSiteImage
-	}
-	return c.UploadPolicy(dir + "/" + ticket + "/{{uuid}}" + ext), nil
-}
-
 // UploadPolicy signs a server-selected GFS object path template for browser upload.
 func (c *Client) UploadPolicy(savePath string) UploadResponse {
 	raw, _ := json.Marshal(struct {
@@ -122,79 +85,43 @@ func (c *Client) UploadPolicy(savePath string) UploadResponse {
 	return UploadResponse{GFSHost: c.config.URL, PolicyData: p}
 }
 
-func (c *Client) ReadURL(fileID int64) string { return c.readURL("/read/", fileID, readExpire, false) }
+func (c *Client) ReadURL(fileID int64) string {
+	return c.readURL("/v2/read/", fileID, time.Now().Unix(), readExpire, false)
+}
 
-func (c *Client) readURL(path string, fileID int64, expire int, internal bool) string {
-	flag := 0
+// Both V2 endpoints sign the exact unpadded policy used in the path.
+func (c *Client) readURL(route string, fileID, timestamp int64, expire int, internal bool) string {
+	raw := fmt.Sprintf(`{"fileId":%d}`, fileID)
 	if internal {
-		flag = 1
+		raw = fmt.Sprintf(`{"fileId":%d,"internalFlag":1}`, fileID)
 	}
-	// This is the GFS read policy's fixed JSON shape. The server signs the base64 bytes as received.
-	raw := fmt.Sprintf(`{"userId":"0","fileId":%d,"imageWidth":0,"imageHeight":0,"internalFlag":%d}`, fileID, flag)
-	policy := base64.StdEncoding.EncodeToString([]byte(raw))
-	ts := time.Now().Unix()
-	secret := c.config.PublicReadSecret
-	signature := md5Hex(fmt.Sprintf("%s_%s_%d_%d_%s", secret, policy, ts, expire, secret))
-	return fmt.Sprintf("%s%s%s?timestamp=%d&expire=%d&signature=%s", c.config.URL, path, policy, ts, expire, signature)
+	policy := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	mac := hmac.New(sha256.New, []byte(md5Hex(c.config.AppSecret)))
+	_, _ = fmt.Fprintf(mac, "%s_%s_%d_%d", c.config.AppID, policy, timestamp, expire) // hash.Hash.Write never returns an error
+	return fmt.Sprintf("%s%s%s?appId=%s&timestamp=%d&expire=%d&signature=%x", c.config.URL, route, policy, url.QueryEscape(c.config.AppID), timestamp, expire, mac.Sum(nil))
 }
 
-// ValidateSiteImage 核对实际对象路径和图片元信息，不能只依赖浏览器传入的文件 ID。
-func (c *Client) ValidateSiteImage(ctx context.Context, fileID int64, ticket, purpose string) error {
-	err := c.validateSiteImage(ctx, fileID, ticket, purpose)
-	if !errors.Is(err, ErrInvalidIcon) {
-		return err
-	}
-	switch purpose {
-	case "icon":
-		return ErrInvalidIcon
-	case "wechat_qrcode", "case_qrcode":
-		return ErrInvalidQRCode
-	default:
-		return ErrInvalidSiteImage
-	}
+type Metadata struct {
+	FileID      int64  `json:"fileId"`
+	Size        int64  `json:"fileSize"`
+	ContentType string `json:"contentType"`
+	Image       struct {
+		Format string      `json:"format"`
+		Width  json.Number `json:"imageWidth"`
+		Height json.Number `json:"imageHeight"`
+	} `json:"imageMetadata"`
 }
 
-func (c *Client) validateSiteImage(ctx context.Context, fileID int64, ticket, purpose string) error {
-	var address struct {
-		Value string `json:"val"`
-	}
-	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire, false), "", &address); err != nil {
-		return err
-	}
-	u, err := url.Parse(address.Value)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return ErrInvalidIcon
-	}
-	ext := path.Ext(u.Path)
-	dir := siteImageDir(purpose, ext)
-	key, found := strings.CutPrefix(u.Path, "/"+dir+"/"+ticket+"/")
-	if dir == "" || !found || len(key) <= len(ext) || strings.Contains(key, "/") {
-		return ErrInvalidIcon
-	}
-	format := strings.TrimPrefix(ext, ".")
-	if format == "jpg" {
-		format = "jpeg"
-	}
-	var image struct {
-		FileID      int64  `json:"fileId"`
-		Size        int64  `json:"fileSize"`
-		ContentType string `json:"contentType"`
-		Image       struct {
-			Format string `json:"format"`
-		} `json:"imageMetadata"`
-	}
+func (c *Client) Metadata(ctx context.Context, fileID int64) (Metadata, error) {
+	var m Metadata
 	endpoint := fmt.Sprintf("%s/alioss/objects/%d/metadata", c.config.URL, fileID)
-	if err := c.get(ctx, endpoint, c.accessToken(), &image); err != nil {
-		return err
+	if err := c.get(ctx, endpoint, c.accessToken(), &m); err != nil {
+		return m, err
 	}
-	// OSS 对 JPEG 返回的格式名可能是 jpg，MIME 仍须为 image/jpeg。
-	if strings.EqualFold(image.Image.Format, "jpg") {
-		image.Image.Format = "jpeg"
+	if m.FileID != fileID {
+		return m, ErrInvalidObject
 	}
-	if image.FileID != fileID || image.Size <= 0 || image.Size > maxSiteImageBytes || image.ContentType != "image/"+format || !strings.EqualFold(image.Image.Format, format) {
-		return ErrInvalidIcon
-	}
-	return nil
+	return m, nil
 }
 
 func (c *Client) get(ctx context.Context, endpoint, accessToken string, data any) error {
@@ -219,7 +146,7 @@ func (c *Client) get(ctx context.Context, endpoint, accessToken string, data any
 		return ErrUnavailable
 	}
 	if *body.Code == 10007 {
-		return ErrInvalidIcon
+		return ErrInvalidObject
 	}
 	if *body.Code != 0 {
 		return ErrUnavailable

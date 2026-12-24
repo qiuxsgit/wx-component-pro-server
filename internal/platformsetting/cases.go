@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/gfs"
 )
 
 var (
@@ -18,18 +16,25 @@ var (
 	ErrCaseOrder    = errors.New("案例列表已发生变化，请刷新后重新排序")
 )
 
-// SiteImage 只持久化文件标识和来源，访问地址随请求重新签发。
+// SiteImage 只持久化文件 ID，Verified 表示本次保存已核实上传票据。
 type SiteImage struct {
-	FileID string `json:"file_id"`
-	Origin string `json:"origin"`
+	FileID   string
+	Verified bool
 }
 
-func (image SiteImage) URL(client *gfs.Client) *string {
+type imageReader interface {
+	URL(context.Context, int64, string, bool) (string, error)
+}
+
+func (image SiteImage) URL(ctx context.Context, client imageReader) *string {
 	id, err := strconv.ParseInt(image.FileID, 10, 64)
-	if err != nil || id <= 0 || client == nil || image.Origin != client.Origin() {
+	if err != nil || id <= 0 || client == nil {
 		return nil
 	}
-	value := client.ReadURL(id)
+	value, err := client.URL(ctx, id, "", false)
+	if err != nil {
+		return nil
+	}
 	return &value
 }
 
@@ -49,15 +54,15 @@ type PublicCase struct {
 	QRCodeURL   *string  `json:"qrcode_url"`
 }
 
-func publicCases(items []SiteCase, client *gfs.Client) []PublicCase {
+func publicCases(ctx context.Context, items []SiteCase, client imageReader) []PublicCase {
 	result := make([]PublicCase, 0, len(items))
 	for _, item := range items {
 		if !item.Published {
 			continue
 		}
-		entry := PublicCase{Name: item.Name, Label: item.Label, Description: item.Description, QRCodeURL: item.QRCode.URL(client)}
+		entry := PublicCase{Name: item.Name, Label: item.Label, Description: item.Description, QRCodeURL: item.QRCode.URL(ctx, client)}
 		for _, image := range item.Screenshots {
-			if u := image.URL(client); u != nil {
+			if u := image.URL(ctx, client); u != nil {
 				entry.Screenshots = append(entry.Screenshots, *u)
 			}
 		}
@@ -73,26 +78,30 @@ func (r *Repository) PublicCases(ctx context.Context) ([]PublicCase, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := r.GFSConfig(ctx)
+	client, err := r.Storage(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return publicCases(items, client), nil
+	return publicCases(ctx, items, client), nil
 }
 
-const caseColumns = `id, name, label, description, screenshots, qrcode_file_id, qrcode_origin, published`
+const caseColumns = `id, name, label, description, storage_screenshots, IFNULL(NULLIF(qrcode_storage_id,0),''), published`
 
 func scanCase(row interface{ Scan(...any) error }) (SiteCase, error) {
 	var item SiteCase
 	var data []byte
-	if err := row.Scan(&item.ID, &item.Name, &item.Label, &item.Description, &data, &item.QRCode.FileID, &item.QRCode.Origin, &item.Published); err != nil {
+	if err := row.Scan(&item.ID, &item.Name, &item.Label, &item.Description, &data, &item.QRCode.FileID, &item.Published); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return item, ErrCaseNotFound
 		}
 		return item, fmt.Errorf("读取客户案例: %w", err)
 	}
-	if err := json.Unmarshal(data, &item.Screenshots); err != nil {
+	var ids []string
+	if err := json.Unmarshal(data, &ids); err != nil {
 		return item, fmt.Errorf("读取案例截图: %w", err)
+	}
+	for _, id := range ids {
+		item.Screenshots = append(item.Screenshots, SiteImage{FileID: id})
 	}
 	return item, nil
 }
@@ -118,7 +127,7 @@ func (r *Repository) ListCases(ctx context.Context, publishedOnly bool) ([]SiteC
 	return items, rows.Err()
 }
 
-// 新上传的文件已通过凭证和 GFS 校验。未携带凭证时只允许沿用本行同用途的文件。
+// 新上传的文件已通过凭证和对象校验。未携带凭证时只允许沿用本行同用途的文件。
 func (item *SiteCase) prepare(previous SiteCase) error {
 	item.Published = previous.Published
 	item.Name = strings.TrimSpace(item.Name)
@@ -134,24 +143,17 @@ func (item *SiteCase) prepare(previous SiteCase) error {
 	case len(item.Screenshots) == 0:
 		return fmt.Errorf("%w: 请至少上传一张案例截图", ErrInvalid)
 	}
-	origins := make(map[string]string, len(previous.Screenshots))
+	existing := make(map[string]bool, len(previous.Screenshots))
 	for _, image := range previous.Screenshots {
-		origins[image.FileID] = image.Origin
+		existing[image.FileID] = true
 	}
-	for i := range item.Screenshots {
-		image := &item.Screenshots[i]
-		if image.Origin == "" {
-			image.Origin = origins[image.FileID]
-		}
-		if image.FileID == "" || image.Origin == "" {
+	for _, image := range item.Screenshots {
+		if image.FileID == "" || !image.Verified && !existing[image.FileID] {
 			return fmt.Errorf("%w: 请重新上传案例截图", ErrInvalid)
 		}
 	}
-	if item.QRCode.FileID != "" && item.QRCode.Origin == "" {
-		if item.QRCode.FileID != previous.QRCode.FileID {
-			return fmt.Errorf("%w: 请重新上传小程序码", ErrInvalid)
-		}
-		item.QRCode = previous.QRCode
+	if item.QRCode.FileID != "" && !item.QRCode.Verified && item.QRCode.FileID != previous.QRCode.FileID {
+		return fmt.Errorf("%w: 请重新上传小程序码", ErrInvalid)
 	}
 	return nil
 }
@@ -178,7 +180,11 @@ func (r *Repository) SaveCase(ctx context.Context, item *SiteCase) error {
 	if err := item.prepare(previous); err != nil {
 		return err
 	}
-	images, err := json.Marshal(item.Screenshots)
+	ids := make([]string, len(item.Screenshots))
+	for i, image := range item.Screenshots {
+		ids[i] = image.FileID
+	}
+	images, err := json.Marshal(ids)
 	if err != nil {
 		return err
 	}
@@ -193,13 +199,13 @@ func (r *Repository) SaveCase(ctx context.Context, item *SiteCase) error {
 		err = r.ids.Insert(ctx, "public_site_case", func(id int64) error {
 			item.ID = id
 			_, err := tx.ExecContext(ctx, `INSERT INTO public_site_case
-				(id,name,label,description,screenshots,qrcode_file_id,qrcode_origin,sort_order)
-				VALUES (?,?,?,?,?,?,?,?)`, id, item.Name, item.Label, item.Description, string(images), item.QRCode.FileID, item.QRCode.Origin, position)
+				(id,name,label,description,storage_screenshots,qrcode_storage_id,sort_order)
+				VALUES (?,?,?,?,?,?,?)`, id, item.Name, item.Label, item.Description, string(images), storageID(&item.QRCode.FileID), position)
 			return err
 		})
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE public_site_case SET name=?,label=?,description=?,screenshots=?,qrcode_file_id=?,qrcode_origin=? WHERE id=?`,
-			item.Name, item.Label, item.Description, string(images), item.QRCode.FileID, item.QRCode.Origin, item.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE public_site_case SET name=?,label=?,description=?,storage_screenshots=?,qrcode_storage_id=? WHERE id=?`,
+			item.Name, item.Label, item.Description, string(images), storageID(&item.QRCode.FileID), item.ID)
 	}
 	if err != nil {
 		return fmt.Errorf("保存客户案例: %w", err)

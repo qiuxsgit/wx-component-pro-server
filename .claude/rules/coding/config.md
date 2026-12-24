@@ -8,6 +8,7 @@
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `PORT` | `8080` | HTTP 监听端口 |
+| `OA_MYSQL_DSN` | (空) | 仅迁移流水线的 `admin-cli migrate-file-storage` 需要，未部署 OA 时使用 `--server-only`。服务进程不注入 |
 | `DB_HOST` | `127.0.0.1` | MySQL 主机 |
 | `DB_PORT` | `3306` | MySQL 端口 |
 | `DB_USER` | `root` | MySQL 用户 |
