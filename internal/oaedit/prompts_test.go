@@ -149,6 +149,20 @@ func TestPromptSnapshotReload(t *testing.T) {
 
 const agentSeedSQL = "sqls/release/v0.0.30.sql"
 
+func pricingSeed() string {
+	data, err := os.ReadFile("../../sqls/release/v0.0.90.sql")
+	if os.IsNotExist(err) {
+		data, err = os.ReadFile("../../sqls/develop/develop.sql")
+	}
+	if err != nil {
+		panic(err)
+	}
+	_, body, _ := strings.Cut(string(data), "-- MCP pricing tools.")
+	_, body, _ = strings.Cut(body, "\n")
+	body, _, _ = strings.Cut(body, "WHERE p.id IS NULL;")
+	return body + "WHERE p.id IS NULL;"
+}
+
 // The test fixture comes from the SQL seed. Runtime code never loads files.
 func defaultPrompts() PromptSnapshot {
 	data, err := os.ReadFile("../../" + agentSeedSQL)
@@ -161,10 +175,20 @@ func defaultPrompts() PromptSnapshot {
 	}
 	_, seed, _ := strings.Cut(string(data), "-- Shared Agent fragments.")
 	seed, _, _ = strings.Cut(seed, "WHERE p.id IS NULL;")
+	seed += "\n" + pricingSeed()
 	for _, match := range regexp.MustCompile(`(?s)SELECT -\d+,'(?:common|output|scene|tool)','[^']+','([^']+)','((?:''|[^'])*)'`).FindAllStringSubmatch(seed, -1) {
 		p.Fragments[match[1]] = strings.ReplaceAll(match[2], "''", "'")
 	}
 	return p
+}
+
+func TestPricingToolSeed(t *testing.T) {
+	fragments := defaultPrompts().Fragments
+	for _, tool := range []string{"list_model_billing", "upsert_model_billing", "list_model_prices", "upsert_model_price", "get_image_model", "set_image_model"} {
+		if fragments["mcp_"+tool] == "" {
+			t.Errorf("missing seed for %s", tool)
+		}
+	}
 }
 
 func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPrompts()) }

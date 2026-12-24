@@ -22,6 +22,12 @@ type AgentConfigs interface {
 }
 
 type ModelCatalog interface {
+	ListModelBilling(context.Context) ([]oaedit.ModelBilling, error)
+	ListPrices(context.Context) ([]oaedit.PriceVersion, error)
+	ImageModelID(context.Context) (*int64, error)
+	SaveModelBillingAudited(context.Context, oaedit.ModelBillingInput, oaedit.ConfigAudit) (oaedit.ModelBilling, error)
+	SavePriceAudited(context.Context, int64, oaedit.PriceInput, oaedit.ConfigAudit) (oaedit.PriceVersion, error)
+	SaveImageModelAudited(context.Context, *int64, oaedit.ConfigAudit) error
 	Providers(context.Context) ([]oaedit.Provider, error)
 	ProviderModels(context.Context, int64) ([]oaedit.UpstreamModel, error)
 }
@@ -320,7 +326,7 @@ func aiConfigTools(agents AgentConfigs, models ModelCatalog) []toolDefinition {
 			return nil, oaedit.ErrProviderNotFound
 		}),
 	)
-	return tools
+	return append(tools, pricingTools(models)...)
 }
 
 type agentConfigView struct {

@@ -442,7 +442,7 @@ func agentBaselineMigrationStatements(t *testing.T, path string) ([]sqlscript.St
 	if !ok {
 		return nil, fmt.Errorf("Agent version migration not found")
 	}
-	return sqlscript.Split([]byte(section + "COMMIT;\n" + columns + fragments + "WHERE p.id IS NULL;"))
+	return sqlscript.Split([]byte(section + "COMMIT;\n" + columns + fragments + "WHERE p.id IS NULL;\n" + pricingSeed()))
 }
 
 func assertSeedPromptIDs(t *testing.T, seed map[int64]documentBaselineResource) {

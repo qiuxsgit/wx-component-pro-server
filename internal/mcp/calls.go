@@ -45,6 +45,18 @@ func toolError(err error) (string, string) {
 		return "SUCCESS", ""
 	case errors.Is(err, errInvalidArguments), errors.Is(err, oaedit.ErrAssetInput), errors.Is(err, oaedit.ErrAgentInput):
 		return "INVALID_ARGUMENT", "请检查工具参数及配置引用"
+	case errors.Is(err, oaedit.ErrPriceInput), errors.Is(err, oaedit.ErrPriceOverlap), errors.Is(err, oaedit.ErrModelPrice):
+		return "INVALID_ARGUMENT", err.Error()
+	case errors.Is(err, oaedit.ErrModelInput):
+		return "INVALID_ARGUMENT", "请检查模型和适配器"
+	case errors.Is(err, oaedit.ErrPriceConflict):
+		return "PRICE_CONFLICT", oaedit.ErrPriceConflict.Error()
+	case errors.Is(err, oaedit.ErrPriceNotFound):
+		return "NOT_FOUND", oaedit.ErrPriceNotFound.Error()
+	case errors.Is(err, oaedit.ErrPriceUnavailable):
+		return "PRICE_UNAVAILABLE", "请检查生图适配器、当前计量方式和有效价格"
+	case errors.Is(err, oaedit.ErrModelKeyRequired), errors.Is(err, oaedit.ErrModelEndpoint):
+		return "MODEL_UNAVAILABLE", "请检查提供商连接和密钥配置"
 	case errors.Is(err, oaedit.ErrPromptConflict), errors.Is(err, oaedit.ErrAgentChanged):
 		return "VERSION_CONFLICT", "配置已变更，请重新读取后再保存"
 	case errors.Is(err, oaedit.ErrAIReferenced):

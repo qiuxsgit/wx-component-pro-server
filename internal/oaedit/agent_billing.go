@@ -42,6 +42,11 @@ func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling,
 }
 
 func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingInput) (ModelBilling, error) {
+	return r.SaveModelBillingAudited(ctx, in, nil)
+}
+
+func (r *ModelRepository) SaveModelBillingAudited(ctx context.Context, in ModelBillingInput, audit ConfigAudit) (ModelBilling, error) {
+	keepName := strings.TrimSpace(in.Name) == ""
 	in.Name, in.Model, in.Markup = strings.TrimSpace(in.Name), strings.TrimSpace(in.Model), strings.TrimSpace(in.Markup)
 	if in.Name == "" {
 		in.Name = in.Model
@@ -73,20 +78,29 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model
 					(name,markup,id,provider_id,model,input_cost,output_cost,legacy_prices_migrated,image_adapter)
 					VALUES (?,?,?,?,?,0,0,1,?)`, in.Name, in.Markup, id, in.ProviderID, in.Model, out.ImageAdapter)
-				return err
+				if err != nil {
+					return err
+				}
+				return recordConfigWrite(tx, audit, id)
 			})
 		}
 		if err != nil {
 			return err
 		}
 		out.ID = selected.ID
+		if keepName {
+			out.Name = selected.Name
+		}
 		if out.ImageAdapter == nil {
 			if err := tx.QueryRowContext(ctx, "SELECT image_adapter FROM oa_model WHERE id=?", selected.ID).Scan(&out.ImageAdapter); err != nil {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=?,image_adapter=? WHERE id=?`, in.Name, in.Markup, out.ImageAdapter, selected.ID)
-		return err
+		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=?,image_adapter=? WHERE id=?`, out.Name, in.Markup, out.ImageAdapter, selected.ID)
+		if err != nil {
+			return err
+		}
+		return recordConfigWrite(tx, audit, out.ID)
 	})
 	return out, err
 }

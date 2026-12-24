@@ -42,6 +42,10 @@ func (r *ModelRepository) ImageModelID(ctx context.Context) (*int64, error) {
 }
 
 func (r *ModelRepository) SaveImageModel(ctx context.Context, modelID *int64) error {
+	return r.SaveImageModelAudited(ctx, modelID, nil)
+}
+
+func (r *ModelRepository) SaveImageModelAudited(ctx context.Context, modelID *int64, audit ConfigAudit) error {
 	return r.aiWrite(ctx, func(tx *sql.Tx) error {
 		if modelID != nil {
 			if _, err := r.readImageModel(ctx, tx, *modelID); err != nil {
@@ -50,7 +54,14 @@ func (r *ModelRepository) SaveImageModel(ctx context.Context, modelID *int64) er
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO oa_model_selection (id,model_id) VALUES (?,?)
 			ON DUPLICATE KEY UPDATE model_id=?`, imageModelSlot, modelID, modelID)
-		return err
+		if err != nil {
+			return err
+		}
+		id := int64(imageModelSlot)
+		if modelID != nil {
+			id = *modelID
+		}
+		return recordConfigWrite(tx, audit, id)
 	})
 }
 
@@ -113,6 +124,13 @@ func (r *ModelRepository) readImageModel(ctx context.Context, tx *sql.Tx, id int
 	}
 	out.ProviderName = provider.Name
 	out.BaseURL = provider.BaseURL
+	if !out.applyImagePrice(price, now) {
+		return out, ErrPriceUnavailable
+	}
+	return r.connectImage(out, provider.key)
+}
+
+func (out *SelectedImageModel) applyImagePrice(price PriceVersion, now time.Time) bool {
 	out.Meter = price.Meter
 	out.Spec = ImageSpec{Width: 1536, Height: 1024, Quality: "medium"}
 	if len(price.ImageLimits) > 0 {
@@ -120,10 +138,7 @@ func (r *ModelRepository) readImageModel(ctx context.Context, tx *sql.Tx, id int
 		out.InputTokens = price.ImageLimits[0].InputTokens
 		out.OutputTokens = price.ImageLimits[0].OutputTokens
 	}
-	if !out.validImageConfig() || !out.hasImagePrice(price, now) {
-		return out, ErrPriceUnavailable
-	}
-	return r.connectImage(out, provider.key)
+	return out.validImageConfig() && out.hasImagePrice(price, now)
 }
 
 // Match the same range of possible charges as the wallet reservation. The
@@ -172,4 +187,28 @@ func (r *ModelRepository) connectImage(out SelectedImageModel, encrypted string)
 
 func (r *ModelRepository) ImageFragments(ctx context.Context) (map[string]string, error) {
 	return ReadFragments(ctx, r.db, "image")
+}
+
+// ImagePriceIssue reports selector eligibility without opening provider credentials.
+func (m ModelBilling) ImagePriceIssue(price *PriceVersion, at time.Time) string {
+	if m.ImageAdapter == nil || !knownImageAdapter(*m.ImageAdapter) {
+		return "adapter_disabled"
+	}
+	if price == nil {
+		return "no_effective_price"
+	}
+	if !price.Enabled {
+		return "price_disabled"
+	}
+	if !price.IsImage() || price.ServiceTier != "" {
+		return "not_image_price"
+	}
+	if price.Meter == ImageToken && !imageAdapters[*m.ImageAdapter].tokens {
+		return "requires_image_count"
+	}
+	model := SelectedImageModel{Adapter: *m.ImageAdapter}
+	if !model.applyImagePrice(*price, at) {
+		return "no_matching_image_spec"
+	}
+	return ""
 }

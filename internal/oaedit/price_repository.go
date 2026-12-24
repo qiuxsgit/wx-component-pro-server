@@ -32,6 +32,10 @@ func (r *ModelRepository) ListPrices(ctx context.Context) ([]PriceVersion, error
 }
 
 func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceInput) (PriceVersion, error) {
+	return r.SavePriceAudited(ctx, id, input, nil)
+}
+
+func (r *ModelRepository) SavePriceAudited(ctx context.Context, id int64, input PriceInput, audit ConfigAudit) (PriceVersion, error) {
 	item := PriceVersion{ID: id, PriceInput: normalizePriceInput(input)}
 	if err := validatePriceInput(item.PriceInput); err != nil {
 		return item, err
@@ -51,11 +55,15 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 		storedLegacyRate(item.OutputCost), windows, item.Enabled, item.Remark, online}
 	err = r.aiWrite(ctx, func(tx *sql.Tx) error {
 		var modelID int64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM oa_model WHERE id=?", item.ModelID).Scan(&modelID); err != nil {
+		var adapter string
+		if err := tx.QueryRowContext(ctx, "SELECT id,image_adapter FROM oa_model WHERE id=?", item.ModelID).Scan(&modelID, &adapter); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrModelNotFound
 			}
 			return err
+		}
+		if item.Meter == ImageToken && adapter != "" && !imageAdapters[adapter].tokens {
+			return ErrPriceInput
 		}
 		if id == 0 {
 			return r.ids.Insert(ctx, "oa_model_price", func(id int64) error {
@@ -63,19 +71,28 @@ func (r *ModelRepository) SavePrice(ctx context.Context, id int64, input PriceIn
 				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model_price
 					(model_id,effective_at,input_miss_cost,input_hit_cost,output_cost,windows,enabled,remark,online_config,id)
 					VALUES (?,?,?,?,?,?,?,?,?,?)`, append(args, id)...)
-				return err
+				if err != nil {
+					return err
+				}
+				return recordConfigWrite(tx, audit, id)
 			})
 		}
 		var existing int64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM oa_model_price WHERE id=?", id).Scan(&existing); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT model_id FROM oa_model_price WHERE id=?", id).Scan(&existing); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrPriceNotFound
 			}
 			return err
 		}
+		if audit != nil && existing != item.ModelID {
+			return ErrPriceNotFound
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE oa_model_price SET model_id=?,effective_at=?,input_miss_cost=?,
 			input_hit_cost=?,output_cost=?,windows=?,enabled=?,remark=?,online_config=? WHERE id=?`, append(args, id)...)
-		return err
+		if err != nil {
+			return err
+		}
+		return recordConfigWrite(tx, audit, item.ID)
 	})
 	return item, priceWriteError(err)
 }
