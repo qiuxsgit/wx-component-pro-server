@@ -54,27 +54,6 @@ func TestPlatformOrigin(t *testing.T) {
 	}
 }
 
-func TestToAPIsCallbackURL(t *testing.T) {
-	for _, tc := range []struct {
-		origin     string
-		configured bool
-		want       string
-	}{
-		{origin: "https://example.com", configured: true, want: "https://example.com/callback/toapis"},
-		{origin: "https://EXAMPLE.com/", configured: true, want: "https://example.com/callback/toapis"},
-		{origin: "http://example.com", configured: true},
-		{origin: "https://example.com/path", configured: true},
-		{origin: "https://user@example.com", configured: true},
-		{origin: "https://example.com?x=1", configured: true},
-		{origin: "https://example.com#fragment", configured: true},
-		{origin: "https://example.com", configured: false},
-	} {
-		if got := ToAPIsCallbackURL(tc.origin, tc.configured); got != tc.want {
-			t.Errorf("ToAPIsCallbackURL(%q, %t) = %q, want %q", tc.origin, tc.configured, got, tc.want)
-		}
-	}
-}
-
 func TestPlatformBaseURLValueIsProductionShape(t *testing.T) {
 	got, err := normalizePlatformBaseURL(context.Background(), "https://EXAMPLE.com/", platformOriginResolver{
 		"example.com": {netip.MustParseAddr("93.184.216.34")},

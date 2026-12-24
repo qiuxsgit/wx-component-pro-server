@@ -57,7 +57,7 @@ func secretSetting(key string) bool {
 func (r *Repository) ListSettings(ctx context.Context) ([]Setting, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT s.config_key, COALESCE(s.config_value, ''), s.remark, COALESCE(gfs.config_value, '')
 		FROM system_config s LEFT JOIN system_config gfs ON gfs.singleton IS NULL AND gfs.config_key=?
-		WHERE s.singleton IS NULL AND s.config_key IS NOT NULL ORDER BY s.config_key`, KeyGFSURL)
+		WHERE s.singleton IS NULL AND s.config_key IS NOT NULL AND s.config_key<>? ORDER BY s.config_key`, KeyGFSURL, KeyToAPIsCallbackURL)
 	if err != nil {
 		return nil, fmt.Errorf("读取系统设置列表: %w", err)
 	}
@@ -77,6 +77,9 @@ func (r *Repository) ListSettings(ctx context.Context) ([]Setting, error) {
 }
 
 func (r *Repository) UpdateSetting(ctx context.Context, key string, value *string, remark string) (Setting, error) {
+	if strings.EqualFold(strings.TrimSpace(key), KeyToAPIsCallbackURL) {
+		return Setting{}, ErrSettingNotFound
+	}
 	if key == KeyPlatformBaseURL && value != nil {
 		normalized, err := normalizePlatformBaseURL(ctx, *value, r.resolver)
 		if err != nil {
@@ -243,16 +246,6 @@ func normalizeSettingValue(key, value string) (string, error) {
 		}
 	case KeyPlatformBaseURL:
 		return value, nil
-	case KeyToAPIsCallbackURL:
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return "", nil
-		}
-		u, err := url.Parse(value)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-			strings.ContainsAny(value, "# \\") || strings.Contains(u.Hostname(), "*") || utf8.RuneCountInString(value) > 1024 {
-			return "", fmt.Errorf("%w: 请输入有效的 ToAPIs HTTPS 回调地址，最多 1024 个字符", ErrInvalid)
-		}
 	case KeyGFSAppID:
 		value = strings.TrimSpace(value)
 	}

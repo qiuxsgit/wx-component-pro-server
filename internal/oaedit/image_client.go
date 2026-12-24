@@ -7,15 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
-	_ "image/jpeg" // Decode sizes reported by actual JPEG content.
-	_ "image/png"  // Decode sizes reported by actual PNG content.
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
-	"strings"
 )
 
-var ErrImageGeneration = errors.New("图片生成失败，请稍后重试")
+var (
+	ErrImageGeneration = errors.New("图片生成失败，请稍后重试")
+	ErrImageDownload   = errors.New("图片结果下载失败")
+)
 
 type GeneratedImage struct {
 	Bytes       []byte
@@ -24,20 +27,23 @@ type GeneratedImage struct {
 	ServiceTier string
 }
 
-const maxImageResponse = 15 << 20
+const (
+	maxImageResponse = 15 << 20
+	maxImageSize     = 10 << 20
+	maxImagePixels   = 40_000_000
+)
 
 func GenerateImage(ctx context.Context, model SelectedImageModel, prompt string) (GeneratedImage, error) {
-	return generateImage(ctx, model.Endpoint, model.Key, model.Model, model.HTTPClient, model.Spec, model.Meter, prompt)
+	result, err := Generate(ctx, model, prompt)
+	return result.GeneratedImage, err
 }
 
-func generateImage(ctx context.Context, endpoint, key, model string, transport *http.Client, spec ImageSpec, meter PriceMeter, prompt string) (result GeneratedImage, err error) {
-	if !spec.Valid() || meter != ImageCount && meter != ImageToken {
-		return result, ErrImageGeneration
-	}
+func generateImage(ctx context.Context, m SelectedImageModel, prompt string) (result ImageResult, err error) {
+	spec := m.Spec
 	input := map[string]any{
-		"model": model, "prompt": prompt, "size": strconv.Itoa(spec.Width) + "x" + strconv.Itoa(spec.Height),
+		"model": m.Model, "prompt": prompt, "size": strconv.Itoa(spec.Width) + "x" + strconv.Itoa(spec.Height),
 	}
-	if strings.HasPrefix(strings.ToLower(model), "doubao-seedream") {
+	if m.Adapter == "seedream" {
 		input["response_format"] = "b64_json"
 		input["sequential_image_generation"] = "disabled"
 		input["watermark"] = false
@@ -52,20 +58,25 @@ func generateImage(ctx context.Context, endpoint, key, model string, transport *
 	if err != nil {
 		return result, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return result, ErrImageGeneration
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Authorization", "Bearer "+m.Key)
 	req.Header.Set("Content-Type", "application/json")
+	transport := m.HTTPClient
 	if transport == nil {
 		transport = http.DefaultClient
 	}
-	client := *transport
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := cloneNoRedirectClient(transport)
 	access := beginExchange(req, raw)
-	defer func() { access.finish(ctx, key, result.RequestID, err) }()
-	resp, err := access.do(&client, req)
+	defer func() {
+		if err != nil && !errors.Is(err, ErrImageRejected) {
+			result.Review = true
+		}
+		access.finish(ctx, m.Key, result.RequestID, err)
+	}()
+	resp, err := access.do(client, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -81,27 +92,51 @@ func generateImage(ctx context.Context, endpoint, key, model string, transport *
 	var reply struct {
 		Data []struct {
 			Base64 string `json:"b64_json"`
+			URL    string `json:"url"`
 		} `json:"data"`
-		Usage *imageProviderUsage `json:"usage"`
+		Usage json.RawMessage `json:"usage"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		access.readRejection(resp)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr == nil && rejectedImageSubmission(resp.StatusCode, body) {
+			return result, ErrImageRejected
+		}
 		return result, ErrImageGeneration
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, maxImageResponse)).Decode(&reply) != nil ||
-		len(reply.Data) != 1 || reply.Data[0].Base64 == "" {
+	if json.NewDecoder(io.LimitReader(resp.Body, maxImageResponse)).Decode(&reply) != nil || len(reply.Data) != 1 {
 		return result, ErrImageGeneration
 	}
-	data, err := base64.StdEncoding.DecodeString(reply.Data[0].Base64)
+	image := reply.Data[0]
+	var actual ImageSpec
+	switch {
+	case image.Base64 != "" && image.URL == "":
+		data, decodeErr := base64.StdEncoding.DecodeString(image.Base64)
+		if decodeErr != nil {
+			return result, ErrImageGeneration
+		}
+		result.Bytes, actual, err = validateImage(data)
+	case image.URL != "" && image.Base64 == "":
+		result.Bytes, actual, err = downloadImage(ctx, m.downloadClient, image.URL)
+	default:
+		return result, ErrImageGeneration
+	}
 	if err != nil {
 		return result, ErrImageGeneration
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || format != "png" && format != "jpeg" {
-		return result, ErrImageGeneration
+	actual.Quality = spec.Quality
+	var usage imageProviderUsage
+	if len(reply.Usage) > 0 && json.Unmarshal(reply.Usage, &usage) != nil ||
+		usage.GeneratedImages != nil && *usage.GeneratedImages != 1 || usage.InputImages != 0 {
+		result.Review = true
 	}
-	result.Bytes = data
-	result.Usage = reply.Usage.meterUsage(meter, ImageSpec{Width: cfg.Width, Height: cfg.Height, Quality: spec.Quality})
+	if m.Meter == ImageCount {
+		result.Usage = singleImageUsage(actual)
+		result.UsageReported = usage.GeneratedImages != nil && !result.Review
+	} else if !result.Review {
+		result.Usage = usage.tokenUsage(m.Adapter, actual)
+		result.Review = result.Usage == nil
+		result.UsageReported = !result.Review
+	}
 	return result, nil
 }
 
@@ -119,20 +154,17 @@ type imageProviderUsage struct {
 	OutputDetails   *imageTokenDetails `json:"output_tokens_details"`
 }
 
-func (u *imageProviderUsage) meterUsage(meter PriceMeter, actual ImageSpec) *ImageUsage {
-	if u == nil {
+func (u imageProviderUsage) tokenUsage(adapter string, actual ImageSpec) *ImageUsage {
+	result := singleImageUsage(actual)
+	if u.InputTokens == nil || *u.InputTokens < 0 || u.OutputTokens == nil || *u.OutputTokens < 1 {
 		return nil
 	}
-	result := ImageUsage{OutputImages: 1, OutputSizes: []ImageSpec{actual}}
-	if meter == ImageCount {
-		if u.GeneratedImages == nil || *u.GeneratedImages != 1 || u.InputImages != 0 {
-			return nil
-		}
-		return &result
+	if adapter == "seedream" && u.InputDetails == nil {
+		u.InputDetails = &imageTokenDetails{TextTokens: *u.InputTokens}
 	}
-	if u.InputDetails == nil || u.InputTokens == nil || u.OutputTokens == nil ||
+	if u.InputDetails == nil ||
 		u.InputDetails.TextTokens < 0 || u.InputDetails.ImageTokens < 0 ||
-		*u.InputTokens != u.InputDetails.TextTokens+u.InputDetails.ImageTokens || *u.OutputTokens < 1 {
+		*u.InputTokens != u.InputDetails.TextTokens+u.InputDetails.ImageTokens {
 		return nil
 	}
 	result.TextInput, result.ImageInput = u.InputDetails.TextTokens, u.InputDetails.ImageTokens
@@ -144,5 +176,50 @@ func (u *imageProviderUsage) meterUsage(meter PriceMeter, actual ImageSpec) *Ima
 		}
 		result.TextOutput, result.ImageOutput = u.OutputDetails.TextTokens, u.OutputDetails.ImageTokens
 	}
-	return &result
+	return result
+}
+
+func downloadImage(ctx context.Context, client *http.Client, resultURL string) ([]byte, ImageSpec, error) {
+	if client == nil {
+		client = newPublicModelClient()
+	}
+	client = cloneNoRedirectClient(client)
+	parsed, err := url.Parse(resultURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ImageSpec{}, ctx.Err()
+		}
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	defer response.Body.Close() //nolint:errcheck // response body is read-only.
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxImageSize+1))
+	if err != nil {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	return validateImage(body)
+}
+
+func validateImage(body []byte) ([]byte, ImageSpec, error) {
+	if len(body) > maxImageSize {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(body))
+	if err != nil || (format != "png" && format != "jpeg") || config.Width <= 0 || config.Height <= 0 || config.Width > maxImagePixels/config.Height {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	if _, _, err := image.Decode(bytes.NewReader(body)); err != nil {
+		return nil, ImageSpec{}, ErrImageDownload
+	}
+	return body, ImageSpec{Width: config.Width, Height: config.Height}, nil
 }

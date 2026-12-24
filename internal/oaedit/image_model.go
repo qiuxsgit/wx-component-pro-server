@@ -18,9 +18,11 @@ type SelectedImageModel struct {
 	Name              string
 	Model             string
 	Markup            string
-	Platform          string
+	Adapter           string
+	Platform          string `json:"-"`
 	BaseURL           string
-	WebhookConfigured bool
+	WebhookConfigured bool `json:"-"`
+	downloadClient    *http.Client
 	Endpoint          string       `json:"-"`
 	Key               string       `json:"-"`
 	HTTPClient        *http.Client `json:"-"`
@@ -42,18 +44,7 @@ func (r *ModelRepository) ImageModelID(ctx context.Context) (*int64, error) {
 func (r *ModelRepository) SaveImageModel(ctx context.Context, modelID *int64) error {
 	return r.aiWrite(ctx, func(tx *sql.Tx) error {
 		if modelID != nil {
-			var providerID int64
-			err := tx.QueryRowContext(ctx, `SELECT provider_id FROM oa_model WHERE id=?`, *modelID).Scan(&providerID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrModelNotFound
-			}
-			if err != nil {
-				return err
-			}
-			if _, err := readProvider(ctx, tx, providerID); err != nil {
-				return err
-			}
-			if _, err := readImagePrice(ctx, tx, *modelID); err != nil {
+			if _, err := r.readImageModel(ctx, tx, *modelID); err != nil {
 				return err
 			}
 		}
@@ -63,8 +54,8 @@ func (r *ModelRepository) SaveImageModel(ctx context.Context, modelID *int64) er
 	})
 }
 
-func readImagePrice(ctx context.Context, reader sqlRowReader, modelID int64) (PriceVersion, error) {
-	price, err := readPriceVersion(ctx, reader, modelID, time.Now())
+func readImagePrice(ctx context.Context, reader sqlRowReader, modelID int64, at time.Time) (PriceVersion, error) {
+	price, err := readPriceVersion(ctx, reader, modelID, at)
 	if err != nil {
 		return PriceVersion{}, err
 	}
@@ -90,28 +81,38 @@ func (r *ModelRepository) ImageModel(ctx context.Context) (SelectedImageModel, e
 		return out, err
 	}
 	defer tx.Rollback() //nolint:errcheck // Read-only snapshot.
-	var providerID int64
-	err = tx.QueryRowContext(ctx, `SELECT m.id,m.name,m.model,m.markup,m.provider_id FROM oa_model_selection s
-		JOIN oa_model m ON m.id=s.model_id WHERE s.id=?`, imageModelSlot).
-		Scan(&out.ID, &out.Name, &out.Model, &out.Markup, &providerID)
+	var id int64
+	err = tx.QueryRowContext(ctx, `SELECT model_id FROM oa_model_selection WHERE id=? AND model_id IS NOT NULL`, imageModelSlot).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, ErrModelNotFound
 	}
 	if err != nil {
 		return out, err
 	}
-	price, err := readImagePrice(ctx, tx, out.ID)
+	return r.readImageModel(ctx, tx, id)
+}
+
+func (r *ModelRepository) readImageModel(ctx context.Context, tx *sql.Tx, id int64) (SelectedImageModel, error) {
+	var out SelectedImageModel
+	err := tx.QueryRowContext(ctx, `SELECT id,name,model,markup,provider_id,image_adapter FROM oa_model WHERE id=?`, id).
+		Scan(&out.ID, &out.Name, &out.Model, &out.Markup, &out.ProviderID, &out.Adapter)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrModelNotFound
+	}
 	if err != nil {
 		return out, err
 	}
-	provider, err := readProvider(ctx, tx, providerID)
+	now := time.Now()
+	price, err := readImagePrice(ctx, tx, out.ID, now)
 	if err != nil {
 		return out, err
 	}
-	out.ProviderID, out.ProviderName = providerID, provider.Name
-	out.Platform = provider.Platform
+	provider, err := readProvider(ctx, tx, out.ProviderID)
+	if err != nil {
+		return out, err
+	}
+	out.ProviderName = provider.Name
 	out.BaseURL = provider.BaseURL
-	out.WebhookConfigured = provider.WebhookSecretConfigured
 	out.Meter = price.Meter
 	out.Spec = ImageSpec{Width: 1536, Height: 1024, Quality: "medium"}
 	if len(price.ImageLimits) > 0 {
@@ -119,18 +120,53 @@ func (r *ModelRepository) ImageModel(ctx context.Context) (SelectedImageModel, e
 		out.InputTokens = price.ImageLimits[0].InputTokens
 		out.OutputTokens = price.ImageLimits[0].OutputTokens
 	}
-	out.Endpoint, err = url.JoinPath(provider.BaseURL, "images/generations")
+	if !out.validImageConfig() || !out.hasImagePrice(price, now) {
+		return out, ErrPriceUnavailable
+	}
+	return r.connectImage(out, provider.key)
+}
+
+// Match the same range of possible charges as the wallet reservation. The
+// provider can report the service tier only once the request has completed.
+func (m SelectedImageModel) hasImagePrice(price PriceVersion, at time.Time) bool {
+	var input, output int64
+	if m.Meter == ImageToken {
+		if m.InputTokens <= 0 || m.OutputTokens <= 0 || m.Spec.Quality == "" {
+			return false
+		}
+		input, output = m.InputTokens, m.OutputTokens
+	}
+	if len(price.Tiers) == 0 {
+		return true
+	}
+	until := at
+	if price.RatedAt == RateFinish {
+		until = at.Add(TotalTimeout)
+	}
+	for _, tier := range price.Tiers {
+		if tier.Pixels.Contains(m.Spec.Pixels()) && tier.ActiveDuring(at, until) &&
+			tier.Input.Contains(tier.Input.Cap(input)) && tier.Output.Contains(tier.Output.Cap(output)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *ModelRepository) connectImage(out SelectedImageModel, encrypted string) (SelectedImageModel, error) {
+	var err error
+	out.Endpoint, err = url.JoinPath(out.BaseURL, "images/generations")
 	if err != nil {
 		return out, ErrModelEndpoint
 	}
+	out.downloadClient = r.publicClient
 	out.HTTPClient, err = r.providerClient(out.Endpoint)
 	if err != nil {
 		return out, err
 	}
-	client := *out.HTTPClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	out.HTTPClient = &client
-	out.Key, err = r.box.Open(provider.key)
+	out.Key, err = r.box.Open(encrypted)
+	if err == nil && out.Key == "" {
+		err = ErrModelKeyRequired
+	}
 	return out, err
 }
 

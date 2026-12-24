@@ -9,10 +9,12 @@ import (
 )
 
 type ModelBillingInput struct {
-	ProviderID int64  `json:"provider_id,string"`
-	Model      string `json:"model"`
-	Name       string `json:"model_name"`
-	Markup     string `json:"markup"`
+	// Omission keeps the existing adapter on markup-only edits. An empty string disables it.
+	ImageAdapter *string `json:"image_adapter"`
+	ProviderID   int64   `json:"provider_id,string"`
+	Model        string  `json:"model"`
+	Name         string  `json:"model_name"`
+	Markup       string  `json:"markup"`
 }
 
 type ModelBilling struct {
@@ -22,7 +24,7 @@ type ModelBilling struct {
 }
 
 func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.provider_id,p.name,m.model,m.name,m.markup
+	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.provider_id,p.name,m.model,m.name,m.markup,m.image_adapter
 		FROM oa_model m JOIN oa_ai_provider p ON p.id=m.provider_id ORDER BY p.name,m.name,m.id`)
 	if err != nil {
 		return nil, err
@@ -31,7 +33,7 @@ func (r *ModelRepository) ListModelBilling(ctx context.Context) ([]ModelBilling,
 	out := []ModelBilling{}
 	for rows.Next() {
 		var item ModelBilling
-		if err := rows.Scan(&item.ID, &item.ProviderID, &item.ProviderName, &item.Model, &item.Name, &item.Markup); err != nil {
+		if err := rows.Scan(&item.ID, &item.ProviderID, &item.ProviderName, &item.Model, &item.Name, &item.Markup, &item.ImageAdapter); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -46,6 +48,9 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 	}
 	in.Name = limitRunes(in.Name, 40)
 	out := ModelBilling{ModelBillingInput: in}
+	if in.ImageAdapter != nil && *in.ImageAdapter != "" && !knownImageAdapter(*in.ImageAdapter) {
+		return out, ErrModelInput
+	}
 	if in.ProviderID == 0 || !validUpstreamModel(in.Model) {
 		return out, ErrModelInput
 	}
@@ -60,11 +65,14 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 		out.ProviderName = p.Name
 		selected, err := readAgentBilling(ctx, tx, in.ProviderID, in.Model)
 		if errors.Is(err, ErrModelNotFound) {
+			if out.ImageAdapter == nil {
+				out.ImageAdapter = new(string)
+			}
 			return r.ids.Insert(ctx, "oa_model", func(id int64) error {
 				out.ID = id
 				_, err := tx.ExecContext(ctx, `INSERT INTO oa_model
-					(name,markup,id,provider_id,model,input_cost,output_cost,legacy_prices_migrated)
-					VALUES (?,?,?,?,?,0,0,1)`, in.Name, in.Markup, id, in.ProviderID, in.Model)
+					(name,markup,id,provider_id,model,input_cost,output_cost,legacy_prices_migrated,image_adapter)
+					VALUES (?,?,?,?,?,0,0,1,?)`, in.Name, in.Markup, id, in.ProviderID, in.Model, out.ImageAdapter)
 				return err
 			})
 		}
@@ -72,7 +80,12 @@ func (r *ModelRepository) SaveModelBilling(ctx context.Context, in ModelBillingI
 			return err
 		}
 		out.ID = selected.ID
-		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=? WHERE id=?`, in.Name, in.Markup, selected.ID)
+		if out.ImageAdapter == nil {
+			if err := tx.QueryRowContext(ctx, "SELECT image_adapter FROM oa_model WHERE id=?", selected.ID).Scan(&out.ImageAdapter); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE oa_model SET name=?,markup=?,image_adapter=? WHERE id=?`, in.Name, in.Markup, out.ImageAdapter, selected.ID)
 		return err
 	})
 	return out, err

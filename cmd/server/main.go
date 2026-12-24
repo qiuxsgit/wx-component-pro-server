@@ -11,8 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gin-gonic/gin"
-
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
@@ -24,6 +22,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
@@ -42,6 +41,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/version"
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
@@ -177,22 +177,23 @@ func run() error {
 	})
 
 	creditService := aicredit.NewService(credits, models)
-	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, models, cfg.Ops.Token != "", auditRecorder, box)
+	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box)
 	if err != nil {
 		return err
 	}
 
 	r := router.New(router.Deps{
-		Logger:        logger,
-		Registry:      registry,
-		Inner:         innerAPI,
-		Admin:         adminAPI,
-		User:          userAPI,
-		PublicSite:    settings,
-		Ops:           newOpsAPI(cfg.Ops, auditRepo, logger, oa),
-		ToAPIsWebhook: newToAPIsWebhook(models, oa),
-		ProjectMCP:    projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
-		MCP:           mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
+		Logger:     logger,
+		Registry:   registry,
+		Inner:      innerAPI,
+		Admin:      adminAPI,
+		User:       userAPI,
+		PublicSite: settings,
+		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger, images),
+
+		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, GFS: settings.GFSConfig}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin),
+		MCP:        mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL),
 	})
 
 	srv := &http.Server{
@@ -201,6 +202,11 @@ func run() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	worker, cancelWorker := context.WithCancel(context.Background())
+	defer cancelWorker()
+	if auth.OAKey != "" {
+		go images.Poll(worker)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		// 版本号由部署脚本用 -ldflags 注入（scripts/deploy-lib.sh 的 stamp_version）。
@@ -267,7 +273,7 @@ func newTokenAuditRecorder(cfg config.AuditConfig, store tokenaudit.Store, logge
 // newOpsAPI 构造 /ops 组；未配 OPS_TOKEN 时返回 nil，router 据此**整组不注册**。
 //
 // 「没配密钥 → 路由压根不存在」比「没配就放行」安全，也比「没配就 500」诚实。
-func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images *oaclient.Client) *opsapi.API {
+func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images *imagejob.Service) *opsapi.API {
 	if cfg.Token == "" {
 		logger.Info("opsapi: 未配置 OPS_TOKEN，/ops 组不注册")
 		return nil

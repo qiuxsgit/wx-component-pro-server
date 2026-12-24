@@ -15,7 +15,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 )
 
 type Client struct {
@@ -141,35 +140,4 @@ func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info
 		return nil, fanErr
 	}
 	return reply, err
-}
-
-type ImageReconcileStats struct {
-	Processed int `json:"processed"`
-	Succeeded int `json:"succeeded"`
-	Failed    int `json:"failed"`
-	Pending   int `json:"pending"`
-	Skipped   int `json:"skipped"`
-}
-
-func (c *Client) Reconcile(ctx context.Context, limit int) (ImageReconcileStats, error) {
-	var result ImageReconcileStats
-	err := c.call(ctx, "reconcile", struct{ Limit int }{limit}, &result)
-	return result, err
-}
-
-func (c *Client) ToAPIsWebhookProvider(ctx context.Context, taskID string) (int64, bool, error) {
-	var out struct {
-		Provider int64
-		Disabled bool
-	}
-	err := c.call(ctx, "image-provider", struct{ TaskID string }{taskID}, &out)
-	return out.Provider, out.Disabled, err
-}
-
-func (c *Client) ReceiveToAPIsWebhook(ctx context.Context, provider int64, event string, task oaedit.ToAPIsImageTask) error {
-	return c.call(ctx, "image-receipt", struct {
-		Provider int64
-		Event    string
-		Task     oaedit.ToAPIsImageTask
-	}{provider, event, task}, &struct{}{})
 }

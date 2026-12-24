@@ -174,3 +174,8 @@ func readPriceVersion(ctx context.Context, reader sqlRowReader, modelID int64, a
 	}
 	return version, nil
 }
+
+// ImagePriceAt uses the job's transaction when no wallet stage was created.
+func ImagePriceAt(ctx context.Context, tx *sql.Tx, modelID int64, at time.Time) (PriceVersion, error) {
+	return readPriceVersion(ctx, tx, modelID, at)
+}

@@ -17,8 +17,9 @@ var assetPath = regexp.MustCompile(`^wxcp-draft-assets/[1-9][0-9]*/\{\{uuid\}\}\
 
 func (a *API) oaStorage(c *gin.Context) {
 	var in struct {
-		Origin, Path string
-		FileID       int64
+		oaScope
+		Origin, Path, Use string
+		FileID            int64 `json:"FileID,string"`
 	}
 	if !a.readOARequest(c, &in) {
 		return
@@ -36,12 +37,28 @@ func (a *API) oaStorage(c *gin.Context) {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
-	switch {
-	case in.Path == "" && in.FileID == 0:
+	if in.Path == "" && in.FileID == 0 && in.Use == "" {
 		httpx.OK(c, gin.H{"origin": client.Origin()})
-	case in.Origin != "" && in.FileID > 0 && in.Path == "":
-		httpx.OK(c, gin.H{"url": client.ObjectURL(in.FileID)})
-	case in.Origin != "" && in.FileID == 0 && assetPath.MatchString(in.Path):
+		return
+	}
+	tenantID, ok := positiveID(in.TenantID)
+	if !ok || in.Binding == "" || in.AppID == "" {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	if _, err := a.oaBinding(c.Request.Context(), tenantID, in.AppID, in.Binding); err != nil {
+		fail(c, err)
+		return
+	}
+	switch {
+	case in.Origin != "" && in.FileID > 0 && in.Path == "" && (in.Use == "preview" || in.Use == "wechat"):
+		address, err := client.DraftURL(c.Request.Context(), tenantID, in.FileID, in.Use == "wechat")
+		if err != nil {
+			httpx.ErrorL(c, 503, "读取文件地址失败")
+			return
+		}
+		httpx.OK(c, gin.H{"url": address})
+	case in.Origin != "" && in.FileID == 0 && in.Use == "" && assetPath.MatchString(in.Path) && strings.HasPrefix(in.Path, "wxcp-draft-assets/"+in.TenantID+"/"):
 		httpx.OK(c, client.UploadPolicy(in.Path))
 	default:
 		httpx.ErrorL(c, http.StatusBadRequest, "无效的文件请求")

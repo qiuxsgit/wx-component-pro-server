@@ -30,18 +30,9 @@ func TestNormalizeSettingValueGFSURL(t *testing.T) {
 	}
 }
 
-func TestNormalizeToAPIsCallbackURL(t *testing.T) {
-	const key = "toapis_callback_url"
-	const callback = "https://open.example.com/callback/toapis"
-	for input, want := range map[string]string{"": "", " " + callback + " ": callback} {
-		if got, err := normalizeSettingValue(key, input); err != nil || got != want {
-			t.Errorf("normalizeSettingValue(%q) = %q, %v", input, got, err)
-		}
-	}
-	for _, input := range []string{"http://example.com/callback", "https://user@example.com/callback", callback + "#fragment", "/callback/toapis"} {
-		if _, err := normalizeSettingValue(key, input); !errors.Is(err, ErrInvalid) {
-			t.Errorf("normalizeSettingValue(%q) = %v, want ErrInvalid", input, err)
-		}
+func TestRetiredCallbackCannotBeEdited(t *testing.T) {
+	if _, err := new(Repository).UpdateSetting(t.Context(), "toapis_callback_url", nil, ""); !errors.Is(err, ErrSettingNotFound) {
+		t.Fatal(err)
 	}
 }
 

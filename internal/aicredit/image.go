@@ -24,6 +24,7 @@ type ImageBegin struct {
 	BeginInput
 	Spec            oaedit.ImageSpec
 	ConfirmedPoints int64
+	ConfirmedQuote  *ImageQuote
 }
 
 type ImageDisposition string
@@ -153,7 +154,7 @@ func (s *Service) beginImageWith(ctx context.Context, in ImageBegin, write func(
 	if err != nil {
 		return Entry{}, err
 	}
-	if quote.Points != in.ConfirmedPoints {
+	if quote.Points != in.ConfirmedPoints || in.ConfirmedQuote != nil && *in.ConfirmedQuote != quote {
 		return Entry{}, ErrQuoteChanged
 	}
 	if err := s.repo.Expire(ctx, in.WorkspaceID); err != nil {
@@ -299,4 +300,47 @@ func (s *Service) ClaimAsyncImage(ctx context.Context, workspaceID, entryID int6
 		entry.Stages[0].AsyncImage = 1
 		return nil
 	})
+}
+
+// ImageUsageSnapshot lets a later worker finish the original usage record,
+// including when workspace charging was disabled at submission.
+type ImageUsageSnapshot struct {
+	ID      int64
+	Started time.Time
+	Version oaedit.PriceVersion
+}
+
+func (s *Service) TrackImage(ctx context.Context, tx *sql.Tx, jobID int64, in ImageBegin, m oaedit.SelectedImageModel, entry Entry) (ImageUsageSnapshot, error) {
+	started := time.Now().UTC()
+	var version oaedit.PriceVersion
+	if entry.ID != 0 {
+		stage := entry.Stages[0]
+		version, started = *stage.PriceVersion, stage.StartedAt
+	} else {
+		var err error
+		version, err = oaedit.ImagePriceAt(ctx, tx, m.ID, started)
+		if err != nil {
+			return ImageUsageSnapshot{}, err
+		}
+	}
+	if in.ConfirmedQuote == nil || version.ID != in.ConfirmedQuote.PriceID {
+		return ImageUsageSnapshot{}, ErrQuoteChanged
+	}
+	id, err := s.repo.startUsageWith(ctx, tx, usageCall{
+		workspaceID: in.WorkspaceID, actorID: in.ActorID, creditID: entry.ID, appID: in.AppID,
+		runKey: ImageRunKey(jobID), operation: in.Operation, round: 1, started: started, deadline: in.Deadline,
+		providerID: m.ProviderID, providerName: m.ProviderName, model: m.Model, markup: m.Markup,
+	})
+	return ImageUsageSnapshot{ID: id, Started: started, Version: version}, err
+}
+
+func ImageRunKey(jobID int64) string { return "image-job-" + strconv.FormatInt(jobID, 10) }
+
+func (s *Service) CompleteImageUsage(ctx context.Context, u ImageUsageSnapshot, m oaedit.SelectedImageModel, in ImageFinish, reported bool) error {
+	if !reported {
+		// Delivery count supports wallet settlement, not an upstream cost estimate.
+		return s.repo.finishUsageRecord(ctx, u.ID, usageReceipt{finished: in.FinishedAt, requestID: in.RequestID, source: "unknown", image: in.Usage})
+	}
+	run := ImageUsageRun{repo: s.repo, id: u.ID, version: u.Version, model: m, pricedAt: u.Started}
+	return run.Finish(ctx, oaedit.GeneratedImage{RequestID: in.RequestID, ServiceTier: in.ServiceTier, Usage: in.Usage}, in.FinishedAt)
 }

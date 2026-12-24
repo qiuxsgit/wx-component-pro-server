@@ -96,3 +96,52 @@ func TestReadObjectUsesSignedAddressAndBoundedBytes(t *testing.T) {
 		t.Fatalf("oversize read returned %v", err)
 	}
 }
+
+func TestResolveURLUsesInternalOSSOnlyForServerRead(t *testing.T) {
+	var internal bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.URL.Path, "/read/url/"))
+		if err != nil || strings.Contains(string(raw), `"internalFlag":1`) != internal {
+			t.Errorf("bad policy %s", raw)
+		}
+		_, _ = fmt.Fprint(w, `{"code":0,"data":{"val":"https://bucket.example.com/pic"}}`)
+	}))
+	defer srv.Close()
+	c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret", PublicReadSecret: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []bool{false, true} {
+		internal = v
+		if url, err := c.ResolveURL(t.Context(), 12, internal); err != nil || url != "https://bucket.example.com/pic" {
+			t.Fatal("unexpected lookup")
+		}
+	}
+}
+
+func TestDraftURLRequiresWorkspaceAndRequestedNetwork(t *testing.T) {
+	const public = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+	const private = "https://bucket.oss-cn-hangzhou-internal.aliyuncs.com"
+	const draft = "/wxcp-draft-assets/12/name.png?signature=temporary"
+	for _, tc := range []struct {
+		address           string
+		internal, allowed bool
+	}{
+		{public + draft, false, true}, {private + draft, true, true}, {private + draft, false, false}, {public + draft, true, false},
+		{public + "/wxcp-draft-assets/123/name.png", false, false}, {public + "/wxcp-site-icons/12/name.png", false, false},
+		{public + "/wxcp-draft-assets/12/../13/name.png", false, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, tc.address)
+		}))
+		c, err := New(Config{URL: srv.URL, AppID: "app", AppSecret: "secret", PublicReadSecret: "read"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.DraftURL(t.Context(), 12, 42, tc.internal)
+		srv.Close()
+		if (err == nil) != tc.allowed || tc.allowed && got != tc.address || !tc.allowed && got != "" {
+			t.Errorf("address %q internal %v err=%v", tc.address, tc.internal, err)
+		}
+	}
+}

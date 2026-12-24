@@ -108,6 +108,7 @@ type Stage struct {
 }
 
 type StageUsage struct {
+	Release     bool               `json:"release,omitempty"`
 	Index       int                `json:"index"`
 	Usage       oaedit.TokenUsage  `json:"usage"`
 	ImageUsage  *oaedit.ImageUsage `json:"image_usage,omitempty"`

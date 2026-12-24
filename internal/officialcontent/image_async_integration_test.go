@@ -18,7 +18,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
@@ -78,14 +78,7 @@ func TestAsyncImagePersistsBeforeSubmission(t *testing.T) {
 	var submitted atomic.Int64
 	const taskID = "tsk_image_before_writeback"
 	const callback = "https://open.example.com/callback/toapis"
-	var previous string
-	if err := db.QueryRow("SELECT config_value FROM system_config WHERE config_key=?", platformsetting.KeyToAPIsCallbackURL).Scan(&previous); err != nil {
-		t.Fatal(err)
-	}
-	const setCallback = "UPDATE system_config SET config_value=? WHERE config_key=?"
-	testdb.Exec(t, db, setCallback, callback, platformsetting.KeyToAPIsCallbackURL)
-	t.Cleanup(func() { testdb.Exec(t, db, setCallback, previous, platformsetting.KeyToAPIsCallbackURL) })
-	jobs.ToAPIsCallback = platformsetting.NewRepository(db, nil).ToAPIsCallback
+	jobs.ToAPIsCallback = func(context.Context, bool) (string, error) { return callback, nil }
 	task := oaedit.ToAPIsImageTask{ID: taskID, State: "completed", BillingStatus: "settled", ResultURL: "https://example.com/result.png", Usage: json.RawMessage(`{"charge_type":"per_request","requests":1}`)}
 	jobs.QueryToAPIs = func(context.Context, int64, string, []byte, string) (oaedit.ToAPIsImageTask, error) {
 		return oaedit.ToAPIsImageTask{}, fmt.Errorf("the verified receipt should win over polling")

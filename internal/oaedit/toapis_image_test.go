@@ -41,7 +41,7 @@ func TestToAPIsImageSubmitAndQuery(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := NewToAPIsImageClient(srv.URL+"/v1", "test-key", srv.Client(), "https://example.com/callback/toapis")
+	client := NewToAPIsImageClient(srv.URL+"/v1", "test-key", srv.Client())
 	task, err := client.Submit(t.Context(), ToAPIsImageRequest{Model: "gpt-image-2", Prompt: "A shopfront", N: 1})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
@@ -49,7 +49,7 @@ func TestToAPIsImageSubmitAndQuery(t *testing.T) {
 	if task.ID != "tsk_img_test" || task.State != "pending" || task.CreatedAt != 1796972559 {
 		t.Fatalf("unexpected submitted task: %+v", task)
 	}
-	if submitted["model"] != "gpt-image-2" || submitted["prompt"] != "A shopfront" || submitted["n"] != float64(1) || submitted["callback_url"] != "https://example.com/callback/toapis" {
+	if submitted["model"] != "gpt-image-2" || submitted["prompt"] != "A shopfront" || submitted["n"] != float64(1) || submitted["callback_url"] != nil {
 		t.Fatalf("unexpected submit payload: %#v", submitted)
 	}
 	if _, ok := submitted["size"]; ok {
@@ -71,7 +71,7 @@ func TestToAPIsImageSubmitAndQuery(t *testing.T) {
 	}
 }
 
-func TestToAPIsImageDoesNotSendCallbackWithoutValidHTTPSURL(t *testing.T) {
+func TestToAPIsImageDoesNotSendLegacyCallback(t *testing.T) {
 	var submitted map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&submitted); err != nil {
@@ -81,12 +81,12 @@ func TestToAPIsImageDoesNotSendCallbackWithoutValidHTTPSURL(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := NewToAPIsImageClient(srv.URL+"/v1", "test-key", srv.Client(), "http://example.com/callback/toapis")
-	if _, err := client.Submit(t.Context(), ToAPIsImageRequest{Model: "gpt-image-2", Prompt: "test", N: 1}); err != nil {
+	client := NewToAPIsImageClient(srv.URL+"/v1", "test-key", srv.Client())
+	if _, err := client.Submit(t.Context(), ToAPIsImageRequest{Model: "gpt-image-2", Prompt: "test", N: 1, CallbackURL: "https://example.com/callback/toapis"}); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
 	if _, ok := submitted["callback_url"]; ok {
-		t.Fatal("invalid callback URL must be omitted")
+		t.Fatal("legacy callback URL must be omitted")
 	}
 }
 

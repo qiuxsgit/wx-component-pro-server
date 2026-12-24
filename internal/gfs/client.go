@@ -122,11 +122,15 @@ func (c *Client) UploadPolicy(savePath string) UploadResponse {
 	return UploadResponse{GFSHost: c.config.URL, PolicyData: p}
 }
 
-func (c *Client) ReadURL(fileID int64) string { return c.readURL("/read/", fileID, readExpire) }
+func (c *Client) ReadURL(fileID int64) string { return c.readURL("/read/", fileID, readExpire, false) }
 
-func (c *Client) readURL(path string, fileID int64, expire int) string {
+func (c *Client) readURL(path string, fileID int64, expire int, internal bool) string {
+	flag := 0
+	if internal {
+		flag = 1
+	}
 	// This is the GFS read policy's fixed JSON shape. The server signs the base64 bytes as received.
-	raw := fmt.Sprintf(`{"userId":"0","fileId":%d,"imageWidth":0,"imageHeight":0,"internalFlag":0}`, fileID)
+	raw := fmt.Sprintf(`{"userId":"0","fileId":%d,"imageWidth":0,"imageHeight":0,"internalFlag":%d}`, fileID, flag)
 	policy := base64.StdEncoding.EncodeToString([]byte(raw))
 	ts := time.Now().Unix()
 	secret := c.config.PublicReadSecret
@@ -154,7 +158,7 @@ func (c *Client) validateSiteImage(ctx context.Context, fileID int64, ticket, pu
 	var address struct {
 		Value string `json:"val"`
 	}
-	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire), "", &address); err != nil {
+	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire, false), "", &address); err != nil {
 		return err
 	}
 	u, err := url.Parse(address.Value)

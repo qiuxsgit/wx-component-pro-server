@@ -124,38 +124,64 @@ func (a *API) reconcileOfficialAICredits(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input struct {
-		Reason string `json:"reason"`
-		Usage  []struct {
-			Index *int `json:"index"`
-			Usage struct {
-				InputHit  *int64 `json:"input_hit"`
-				InputMiss *int64 `json:"input_miss"`
-				Output    *int64 `json:"output"`
-			} `json:"usage"`
-		} `json:"usage"`
-	}
+	var input creditReconciliation
 	if c.ShouldBindJSON(&input) != nil {
 		officialAICreditError(c, aicredit.ErrInput)
 		return
 	}
-	usage := make([]aicredit.StageUsage, 0, len(input.Usage))
-	for _, stage := range input.Usage {
-		counts := stage.Usage
-		if stage.Index == nil || counts.InputHit == nil || counts.InputMiss == nil || counts.Output == nil {
-			officialAICreditError(c, aicredit.ErrInput)
-			return
-		}
-		usage = append(usage, aicredit.StageUsage{Index: *stage.Index, Usage: oaedit.TokenUsage{
-			InputHit: *counts.InputHit, InputMiss: *counts.InputMiss, Output: *counts.Output,
-		}})
+	usage, err := input.stages()
+	if err != nil {
+		officialAICreditError(c, err)
+		return
 	}
 	if err := a.d.OfficialAICredits.Reconcile(c.Request.Context(), workspaceID, id, adminsession.UserID(c), input.Reason, usage); err != nil {
 		officialAICreditError(c, err)
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"tenant_id": workspaceID, "entry_id": id})
+	oplog.SetDetail(c, map[string]any{"tenant_id": workspaceID, "entry_id": id, "release": input.Release})
 	httpx.NoData(c)
+}
+
+type creditReconciliation struct {
+	Release bool   `json:"release"`
+	Reason  string `json:"reason"`
+	Usage   []struct {
+		Index       *int               `json:"index"`
+		ImageUsage  *oaedit.ImageUsage `json:"image_usage"`
+		ServiceTier string             `json:"service_tier"`
+		Usage       *struct {
+			InputHit  *int64 `json:"input_hit"`
+			InputMiss *int64 `json:"input_miss"`
+			Output    *int64 `json:"output"`
+		} `json:"usage"`
+	} `json:"usage"`
+}
+
+func (input creditReconciliation) stages() ([]aicredit.StageUsage, error) {
+	if input.Release {
+		if len(input.Usage) != 0 {
+			return nil, aicredit.ErrInput
+		}
+		return []aicredit.StageUsage{{Release: true}}, nil
+	}
+	usage := make([]aicredit.StageUsage, 0, len(input.Usage))
+	for _, stage := range input.Usage {
+		counts := stage.Usage
+		if stage.Index == nil || (counts == nil) == (stage.ImageUsage == nil) {
+			return nil, aicredit.ErrInput
+		}
+		if stage.ImageUsage != nil {
+			usage = append(usage, aicredit.StageUsage{Index: *stage.Index, ImageUsage: stage.ImageUsage, ServiceTier: stage.ServiceTier})
+			continue
+		}
+		if counts.InputHit == nil || counts.InputMiss == nil || counts.Output == nil {
+			return nil, aicredit.ErrInput
+		}
+		usage = append(usage, aicredit.StageUsage{Index: *stage.Index, Usage: oaedit.TokenUsage{
+			InputHit: *counts.InputHit, InputMiss: *counts.InputMiss, Output: *counts.Output,
+		}})
+	}
+	return usage, nil
 }
 
 func officialAICreditError(c *gin.Context, err error) {
@@ -164,7 +190,7 @@ func officialAICreditError(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, aicredit.ErrDuplicate), errors.Is(err, aicredit.ErrState):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
-	case errors.Is(err, aicredit.ErrInsufficient), errors.Is(err, aicredit.ErrInput), errors.Is(err, aicredit.ErrAmount), errors.Is(err, oaedit.ErrAgentBilling):
+	case errors.Is(err, aicredit.ErrInsufficient), errors.Is(err, aicredit.ErrInput), errors.Is(err, aicredit.ErrAmount), errors.Is(err, oaedit.ErrAgentBilling), errors.Is(err, oaedit.ErrPriceUnavailable):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	default:
 		httpx.Fail(c, http.StatusInternalServerError, "读取或保存 AI 额度失败", err)

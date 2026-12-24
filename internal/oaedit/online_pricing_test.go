@@ -80,3 +80,42 @@ func TestLegacyPriceVersionRemainsEquivalent(t *testing.T) {
 		t.Fatalf("legacy quote = %+v, %v", q, err)
 	}
 }
+
+func TestImageModelPriceCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 10, 18, 59, 59, 0, beijing)
+	model := SelectedImageModel{Adapter: "openai", Spec: ImageSpec{Width: 2, Height: 3, Quality: "medium"}, Meter: ImageCount}
+	evening := PriceTier{Date: "2026-12-10", StartMin: 19 * 60, EndMin: 20 * 60, Pixels: PriceRange{Max: 6}}
+	for _, tc := range []struct {
+		name   string
+		timing PriceTiming
+		tiers  []PriceTier
+		want   bool
+	}{
+		{"flat", RateStart, nil, true},
+		{"below minimum", RateStart, []PriceTier{{Pixels: PriceRange{Min: 6}}}, false},
+		{"above maximum", RateStart, []PriceTier{{Pixels: PriceRange{Max: 5}}}, false},
+		{"second tier only", RateStart, []PriceTier{{Pixels: PriceRange{Max: 5}}, {Pixels: PriceRange{Min: 5, Max: 6}, ServiceTier: "fast"}}, true},
+		{"no chargeable input", RateStart, []PriceTier{{Input: PriceRange{Min: 1}}}, false},
+		{"wrong date", RateStart, []PriceTier{{Date: "2026-12-11"}}, false},
+		{"before start", RateStart, []PriceTier{evening}, false},
+		{"finish during holiday rate", RateFinish, []PriceTier{evening}, true},
+		{"active weekday", RateStart, []PriceTier{{Weekdays: 8, StartMin: 18 * 60, EndMin: 19 * 60}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := PriceVersion{PriceInput: PriceInput{Meter: model.Meter, RatedAt: tc.timing, Tiers: tc.tiers}}
+			if got := model.hasImagePrice(v, start); got != tc.want {
+				t.Fatalf("price coverage=%v want %v", got, tc.want)
+			}
+		})
+	}
+	model.Meter = ImageToken
+	model.InputTokens, model.OutputTokens = 20, 50
+	v := PriceVersion{PriceInput: PriceInput{Meter: ImageToken, Tiers: []PriceTier{{Input: PriceRange{Max: 10}, Output: PriceRange{Min: 40}}}}}
+	if !model.hasImagePrice(v, start) {
+		t.Fatal("valid usage band below cap rejected")
+	}
+	v.Tiers[0].Output.Min = 50
+	if model.hasImagePrice(v, start) {
+		t.Fatal("accepted output band above maximum chargeable usage")
+	}
+}

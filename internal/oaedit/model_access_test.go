@@ -67,7 +67,7 @@ func TestImageAccess(t *testing.T) {
 	defer srv.Close()
 	var logs []ModelAccess
 	ctx := WithModelAccess(t.Context(), ModelAccess{RunKey: "image-7"}, func(_ context.Context, a ModelAccess) error { logs = append(logs, a); return nil })
-	_, _ = generateImage(ctx, srv.URL, "secret", "image", srv.Client(), ImageSpec{Width: 2, Height: 3, Quality: "medium"}, ImageToken, "图")
+	_, _ = Generate(ctx, SelectedImageModel{Adapter: "openai", Model: "image", Key: "secret", Endpoint: srv.URL, HTTPClient: srv.Client(), Spec: ImageSpec{Width: 2, Height: 3, Quality: "medium"}, Meter: ImageToken}, "图")
 	client := NewToAPIsImageClient(srv.URL, "secret", srv.Client())
 	_, _ = client.Submit(ctx, ToAPIsImageRequest{Prompt: "图"})
 	_, _ = client.Query(ctx, "task-1")
@@ -108,5 +108,19 @@ func TestAccessLimitAndTimeout(t *testing.T) {
 	x.finish(ctx, "", "", context.DeadlineExceeded)
 	if got.State != "timeout" || !got.Truncated || len(got.ResponseBody) != maxAccessBody {
 		t.Fatalf("state=%s truncated=%v", got.State, got.Truncated)
+	}
+}
+
+func TestImageJobAccessExcludesPromptAndPayload(t *testing.T) {
+	var got ModelAccess
+	ctx := WithModelAccess(t.Context(), ModelAccess{Operation: "generate_cover"}, func(_ context.Context, a ModelAccess) error { got = a; return nil })
+	req, _ := http.NewRequestWithContext(ctx, "POST", "https://example.com/images/generations", nil)
+	ex := beginExchange(req, []byte(`{"prompt":"private"}`))
+	resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"url":"https://files.example/p?token=secret"}`))}
+	ex.capture(resp)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	ex.finish(ctx, "", "req", nil)
+	if got.HTTPStatus != 200 || got.RequestID != "req" || got.RequestBody != "" || got.ResponseBody != "" {
+		t.Error("image audit must retain only metadata")
 	}
 }

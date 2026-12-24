@@ -60,6 +60,11 @@ type exchange struct {
 	transport error
 }
 
+// Image payloads can contain complete prompts, signed object URLs and large base64 data.
+func (a ModelAccess) imageCall() bool {
+	return a.Operation == "generate_cover" || a.Operation == "generate_image" || a.Operation == "query_image"
+}
+
 func beginExchange(req *http.Request, payload []byte) *exchange {
 	scope, ok := req.Context().Value(accessKey{}).(accessScope)
 	if !ok || scope.save == nil {
@@ -69,7 +74,9 @@ func beginExchange(req *http.Request, payload []byte) *exchange {
 	a.Method = req.Method
 	a.Endpoint = req.URL.Scheme + "://" + req.URL.Host + req.URL.EscapedPath()
 	a.ClientRequestID = req.Header.Get("X-Client-Request-Id")
-	a.RequestBody = string(payload)
+	if !a.imageCall() {
+		a.RequestBody = string(payload)
+	}
 	a.StartedAt = time.Now()
 	return &exchange{accessScope: scope}
 }
@@ -107,6 +114,9 @@ func (x *exchange) capture(res *http.Response) {
 	x.meta.RequestID = res.Header.Get("X-Request-Id")
 	if x.meta.RequestID == "" {
 		x.meta.RequestID = res.Header.Get("X-Tt-Logid")
+	}
+	if x.meta.imageCall() {
+		return
 	}
 	res.Body = struct {
 		io.Reader

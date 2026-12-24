@@ -15,6 +15,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
@@ -28,7 +29,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
-func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, models *oaedit.ModelRepository, imageOps bool, audit tokenaudit.Recorder, box *secretbox.Box) (*userapi.API, error) {
+func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, images *imagejob.Service, audit tokenaudit.Recorder, box *secretbox.Box) (*userapi.API, error) {
 	if cfg.OAKey != "" {
 		if _, redisBacked := mc.(*cache.Redis); !redisBacked {
 			return nil, errors.New("OA 服务间认证需要 Redis 原子防重放")
@@ -68,8 +69,8 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 
 		OfficialAI:          agents.Resolve,
 		OfficialAIAvailable: agents.Available,
-		ImageModels:         models, ImageOpsEnabled: imageOps, ToAPIsCallback: settings.ToAPIsCallback,
-		OfficialAICredits: creditService,
-		WorkspaceCredits:  credits,
+		ImageJobs:           images,
+		OfficialAICredits:   creditService,
+		WorkspaceCredits:    credits,
 	}), nil
 }

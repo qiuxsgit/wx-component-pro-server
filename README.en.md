@@ -94,7 +94,6 @@ Routes are registered in `internal/router/router.go`. Each group has its own res
 | `/api/v1/integration/authorizer-access-token` | Downstream services | Standard envelope | Workspace access key signature |
 | `/api/v1/internal/oa/*` | Official Account service | Service API | Signed requests over the private network only |
 | `/mcp`, `/api/v1/mcp` | Platform and project MCP clients | Streamable HTTP / JSON-RPC | Platform and personal bearer tokens respectively |
-| `POST /callback/toapis` | ToAPIs image jobs | Webhook response | HMAC signature |
 | `/ops/*` | scheduled jobs | same as admin | `X-Ops-Token` header. The whole group is not registered when `OPS_TOKEN` is empty |
 
 The `code:0` envelope of `/inner` is a fixed contract with downstream services. It differs from the admin `code:200` envelope on purpose; do not unify them. Endpoints, parameters and error codes are documented in the workspace's [`docs/integration.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/integration.md). The full admin endpoint table is in [`docs/code-map/server.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/code-map/server.md).

@@ -27,10 +27,16 @@ func (r *Repository) hasUsageRun(ctx context.Context, in RunRequest) (bool, erro
 }
 
 func (r *Repository) startUsage(ctx context.Context, call usageCall) (int64, error) {
+	return r.startUsageWith(ctx, r.db, call)
+}
+
+func (r *Repository) startUsageWith(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, call usageCall) (int64, error) {
 	var id int64
 	err := r.ids.Insert(ctx, "oa_ai_usage", func(next int64) error {
 		id = next
-		_, err := r.db.ExecContext(ctx, `INSERT INTO oa_ai_usage
+		_, err := db.ExecContext(ctx, `INSERT INTO oa_ai_usage
 			(id,tenant_id,actor_id,appid,run_key,round_no,operation,credit_id,agent_id,agent_name,provider_id,provider_name,model,markup,started_at,deadline_at)
 			VALUES (?,?,?,?,?,?,?,NULLIF(?,0),?,?,?,?,?,NULLIF(?,''),?,?)`,
 			id, call.workspaceID, call.actorID, call.appID, call.runKey, call.round, call.operation, call.creditID,

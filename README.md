@@ -94,7 +94,6 @@ wx-component-pro-server/
 | `/api/v1/integration/authorizer-access-token` | 下游服务 | 标准信封 | 工作空间访问密钥签名 |
 | `/api/v1/internal/oa/*` | 公众号服务 | 服务间接口 | 内网签名调用，禁止公网访问 |
 | `/mcp`、`/api/v1/mcp` | 平台与项目 MCP 客户端 | Streamable HTTP / JSON-RPC | 分别校验平台和个人 Bearer 令牌 |
-| `POST /callback/toapis` | ToAPIs 图片任务回执 | Webhook 响应 | HMAC 签名 |
 | `/ops/*` | 定时任务 | 同管理端 | `X-Ops-Token` 请求头。`OPS_TOKEN` 未配置时整组不注册 |
 
 `/inner` 的 `code:0` 信封是对下游的固定契约，与管理端的 `code:200` 刻意不同，不要统一。接口清单、参数与错误码含义见工作区的 [`docs/integration.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/integration.md)，管理端接口全表见 [`docs/code-map/server.md`](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/master/docs/code-map/server.md)。

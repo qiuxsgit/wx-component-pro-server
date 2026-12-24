@@ -42,35 +42,14 @@ func TestRepositoryGetUpdate(t *testing.T) {
 	}
 }
 
-func TestToAPIsCallbackSetting(t *testing.T) {
-	db := testdb.Open(t)
-	repo := platformsetting.NewRepository(db, nil)
-	ctx := t.Context()
-	const key = "toapis_callback_url"
-	var original, remark string
-	if err := db.QueryRow("SELECT config_value,remark FROM system_config WHERE config_key=?", key).Scan(&original, &remark); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		testdb.Exec(t, db, "UPDATE system_config SET config_value=?,remark=? WHERE config_key=?", original, remark, key)
-	})
-	origin, err := repo.PlatformBaseURL(ctx)
+func TestRetiredCallbackHidden(t *testing.T) {
+	rows, err := platformsetting.NewRepository(testdb.Open(t), nil).ListSettings(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"https://open.example.com/callback/toapis", "https://new.example.com/hooks/image", ""} {
-		if _, err := repo.UpdateSetting(ctx, key, &value, remark); err != nil {
-			t.Fatal(err)
-		}
-		want := value
-		if value == "" {
-			want = platformsetting.ToAPIsCallbackURL(origin, true)
-		}
-		if got, err := repo.ToAPIsCallback(ctx, true); err != nil || got != want {
-			t.Fatalf("callback = %q, %v, want %q", got, err, want)
-		}
-		if got, err := repo.ToAPIsCallback(ctx, false); err != nil || got != "" {
-			t.Fatalf("callback without signing key = %q, %v", got, err)
+	for _, r := range rows {
+		if r.Key == "toapis_callback_url" {
+			t.Fatal("retired callback exposed")
 		}
 	}
 }

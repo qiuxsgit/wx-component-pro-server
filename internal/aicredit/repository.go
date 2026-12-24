@@ -346,55 +346,81 @@ func (r *Repository) Reconcile(ctx context.Context, workspaceID, entryID, adminI
 		return ErrInput
 	}
 	return r.changeEntryTx(ctx, workspaceID, entryID, func(tx *sql.Tx, entry *Entry, wallet *Balance) error {
-		if entry.State != Pending {
-			return ErrState
+		if err := reconcileEntry(entry, wallet, adminID, reason, usage); err != nil {
+			return err
 		}
 		for _, verified := range usage {
-			i := verified.Index
-			if i < 0 || i >= len(entry.Stages) || !entry.Stages[i].NeedsReview {
-				return ErrInput
+			// A wallet release does not change the supplier's reported usage.
+			if verified.Release {
+				continue
 			}
-			stage := &entry.Stages[i]
-			stage.Usage = &verified.Usage
-			if verified.ServiceTier != "" {
-				stage.ServiceTier = verified.ServiceTier
-			}
-			if stage.PriceVersion != nil {
-				finished := stage.StartedAt
-				if stage.FinishedAt != nil {
-					finished = *stage.FinishedAt
-				}
-				var err error
-				if stage.ImageSpec != nil {
-					stage.Usage, stage.ImageUsage = nil, verified.ImageUsage
-					if stage.ImageUsage == nil {
-						return ErrInput
-					}
-					stage.Quote, err = imageUsageQuote(*stage.PriceVersion, *stage.ImageSpec, stage.StartedAt, finished, stage.ServiceTier, stage.ImageUsage)
-				} else {
-					stage.Quote, err = actualTextQuote(*stage.PriceVersion, stage.StartedAt, finished,
-						oaedit.UsageResult{Usage: stage.Usage, ServiceTier: stage.ServiceTier})
-				}
-				if err != nil {
-					return err
-				}
-			}
-			stage.NeedsReview = false
-			stage.UsageSource = "reconciled"
-			if err := syncReconciledUsage(ctx, tx, entry, i); err != nil {
+			if err := syncReconciledUsage(ctx, tx, entry, verified.Index); err != nil {
 				return err
 			}
 		}
-		points, err := entryPoints(entry)
-		if err != nil {
-			return err
-		}
-		if len(entry.Stages) == 1 && entry.Stages[0].ImageSpec != nil {
-			points = min(points, entry.Held)
-		}
-		entry.Reason, entry.ReconciledBy = reason, adminID
-		return settle(entry, wallet, points)
+		return nil
 	})
+}
+
+func reconcileEntry(entry *Entry, wallet *Balance, adminID int64, reason string, usage []StageUsage) error {
+	if entry.State != Pending {
+		return ErrState
+	}
+	for _, verified := range usage {
+		i := verified.Index
+		if i < 0 || i >= len(entry.Stages) || !entry.Stages[i].NeedsReview {
+			return ErrInput
+		}
+		stage := &entry.Stages[i]
+		if verified.Release {
+			if len(usage) != 1 || len(entry.Stages) != 1 || stage.ImageSpec == nil || verified.ImageUsage != nil {
+				return ErrInput
+			}
+			stage.NeedsReview = false
+			entry.Reason, entry.ReconciledBy = reason, adminID
+			return settle(entry, wallet, 0)
+		}
+		if (stage.ImageSpec != nil) != (verified.ImageUsage != nil) {
+			return ErrInput
+		}
+		if image := verified.ImageUsage; image != nil {
+			if stage.PriceVersion == nil || image.InputImages != 0 || image.OutputImages != 1 || stage.PriceVersion.Meter == oaedit.ImageToken && image.ImageOutput <= 0 {
+				return ErrInput
+			}
+		}
+		stage.Usage = &verified.Usage
+		if verified.ServiceTier != "" {
+			stage.ServiceTier = verified.ServiceTier
+		}
+		if stage.PriceVersion != nil {
+			finished := stage.StartedAt
+			if stage.FinishedAt != nil {
+				finished = *stage.FinishedAt
+			}
+			var err error
+			if stage.ImageSpec != nil {
+				stage.Usage, stage.ImageUsage = nil, verified.ImageUsage
+				stage.Quote, err = imageUsageQuote(*stage.PriceVersion, *stage.ImageSpec, stage.StartedAt, finished, stage.ServiceTier, stage.ImageUsage)
+			} else {
+				stage.Quote, err = actualTextQuote(*stage.PriceVersion, stage.StartedAt, finished,
+					oaedit.UsageResult{Usage: stage.Usage, ServiceTier: stage.ServiceTier})
+			}
+			if err != nil {
+				return err
+			}
+		}
+		stage.NeedsReview = false
+		stage.UsageSource = "reconciled"
+	}
+	points, err := entryPoints(entry)
+	if err != nil {
+		return err
+	}
+	if len(entry.Stages) == 1 && entry.Stages[0].ImageSpec != nil {
+		points = min(points, entry.Held)
+	}
+	entry.Reason, entry.ReconciledBy = reason, adminID
+	return settle(entry, wallet, points)
 }
 
 // List exposes a workspace's credit activity with a stable version order.

@@ -27,33 +27,25 @@ var (
 )
 
 type ProviderInput struct {
-	Name               string  `json:"name"`
-	BaseURL            string  `json:"base_url"`
-	Protocol           string  `json:"protocol"`
-	APIKey             string  `json:"api_key"`
-	Platform           *string `json:"platform"`
-	WebhookSecret      *string `json:"webhook_secret"`
-	ClearWebhookSecret bool    `json:"clear_webhook_secret"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	Protocol string `json:"protocol"`
+	APIKey   string `json:"api_key"`
 }
 
 type Provider struct {
-	ID                      int64  `json:"id,string"`
-	Name                    string `json:"name"`
-	BaseURL                 string `json:"base_url"`
-	Protocol                string `json:"protocol"`
-	Platform                string `json:"platform"`
-	KeyConfigured           bool   `json:"key_configured"`
-	WebhookSecretConfigured bool   `json:"webhook_secret_configured"`
-	References              int    `json:"references"`
+	ID            int64  `json:"id,string"`
+	Name          string `json:"name"`
+	BaseURL       string `json:"base_url"`
+	Protocol      string `json:"protocol"`
+	KeyConfigured bool   `json:"key_configured"`
+	References    int    `json:"references"`
 }
 
 type providerConnection struct {
 	Provider
-	key                   string
-	legacyEndpoint        string
-	webhookSecret         string
-	previousWebhookSecret string
-	previousUntil         sql.NullTime
+	key            string
+	legacyEndpoint string
 }
 
 type UpstreamModel struct {
@@ -73,27 +65,18 @@ func validUpstreamModel(model string) bool {
 
 func readProvider(ctx context.Context, reader sqlRowReader, id int64) (providerConnection, error) {
 	var p providerConnection
-	var platform, webhookSecret, previousSecret sql.NullString
 	err := reader.QueryRowContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc,p.legacy_endpoint,p.key_enc<>'',
-		COALESCE(p.platform,''),COALESCE(p.webhook_secret_enc,''),COALESCE(p.webhook_previous_secret_enc,''),p.webhook_previous_until,
 		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id)+(SELECT COUNT(*) FROM oa_model_selection s
 		JOIN oa_model m ON m.id=s.model_id WHERE s.id=? AND m.provider_id=p.id) FROM oa_ai_provider p WHERE p.id=?`, imageModelSlot, id).
-		Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.key, &p.legacyEndpoint, &p.KeyConfigured, &platform, &webhookSecret, &previousSecret, &p.previousUntil, &p.References)
+		Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.key, &p.legacyEndpoint, &p.KeyConfigured, &p.References)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrProviderNotFound
 	}
-	if err != nil {
-		return p, err
-	}
-	p.Platform = platform.String
-	p.webhookSecret = webhookSecret.String
-	p.previousWebhookSecret = previousSecret.String
-	p.WebhookSecretConfigured = p.webhookSecret != ""
-	return p, nil
+	return p, err
 }
 
 func (r *ModelRepository) Providers(ctx context.Context) ([]Provider, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc<>'',COALESCE(p.platform,''),COALESCE(p.webhook_secret_enc,'')<>'',
+	rows, err := r.db.QueryContext(ctx, `SELECT p.id,p.name,p.base_url,p.protocol,p.key_enc<>'',
 		(SELECT COUNT(*) FROM oa_ai_agent a WHERE a.provider_id=p.id)+(SELECT COUNT(*) FROM oa_model_selection s
 		JOIN oa_model m ON m.id=s.model_id WHERE s.id=? AND m.provider_id=p.id) FROM oa_ai_provider p ORDER BY p.name,p.id`, imageModelSlot)
 	if err != nil {
@@ -103,7 +86,7 @@ func (r *ModelRepository) Providers(ctx context.Context) ([]Provider, error) {
 	list := []Provider{}
 	for rows.Next() {
 		var p Provider
-		if err := rows.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.KeyConfigured, &p.Platform, &p.WebhookSecretConfigured, &p.References); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Protocol, &p.KeyConfigured, &p.References); err != nil {
 			return nil, err
 		}
 		list = append(list, p)
@@ -116,23 +99,9 @@ func (r *ModelRepository) SaveProvider(ctx context.Context, id int64, in Provide
 	if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || p.Protocol != openAIProtocol || p.BaseURL == "" || len(p.BaseURL) > 1024 {
 		return p, ErrProviderInput
 	}
-	if in.WebhookSecret != nil && strings.TrimSpace(*in.WebhookSecret) != "" && in.ClearWebhookSecret {
-		return p, ErrProviderInput
-	}
-	if in.Platform != nil && *in.Platform != "" && *in.Platform != "toapis" {
-		return p, ErrProviderInput
-	}
 	old, err := readProvider(ctx, r.db, id)
 	if id != 0 && err != nil {
 		return p, err
-	}
-	if id != 0 && in.Platform == nil {
-		p.Platform = old.Platform
-	} else if in.Platform != nil {
-		p.Platform = *in.Platform
-	}
-	if p.Platform != "toapis" && in.WebhookSecret != nil && strings.TrimSpace(*in.WebhookSecret) != "" {
-		return p, ErrProviderInput
 	}
 	if id == 0 || p.BaseURL != strings.TrimRight(old.BaseURL, "/") {
 		base, _, err := parseModelEndpoint(p.BaseURL, r.trustedEndpoint)
@@ -153,13 +122,6 @@ func (r *ModelRepository) SaveProvider(ctx context.Context, id int64, in Provide
 			return p, err
 		}
 	}
-	var webhookCiphertext string
-	if in.WebhookSecret != nil && strings.TrimSpace(*in.WebhookSecret) != "" {
-		webhookCiphertext, err = r.box.Seal(*in.WebhookSecret)
-		if err != nil {
-			return p, err
-		}
-	}
 	err = r.aiWrite(ctx, func(tx *sql.Tx) error {
 		if id == 0 {
 			if ciphertext == "" {
@@ -167,8 +129,8 @@ func (r *ModelRepository) SaveProvider(ctx context.Context, id int64, in Provide
 			}
 			return r.ids.Insert(ctx, "oa_ai_provider", func(id int64) error {
 				p.ID = id
-				_, err := tx.ExecContext(ctx, `INSERT INTO oa_ai_provider (id,name,base_url,protocol,key_enc,platform,webhook_secret_enc) VALUES (?,?,?,?,?,?,?)`,
-					p.ID, p.Name, p.BaseURL, p.Protocol, ciphertext, p.Platform, webhookCiphertext)
+				_, err := tx.ExecContext(ctx, `INSERT INTO oa_ai_provider (id,name,base_url,protocol,key_enc) VALUES (?,?,?,?,?)`,
+					p.ID, p.Name, p.BaseURL, p.Protocol, ciphertext)
 				return err
 			})
 		}
@@ -189,37 +151,15 @@ func (r *ModelRepository) SaveProvider(ctx context.Context, id int64, in Provide
 		if ciphertext == "" {
 			ciphertext = current.key
 		}
-		var previousSecret string
-		var previousUntil any
-		switch {
-		case p.Platform != "toapis" || in.ClearWebhookSecret:
-			webhookCiphertext = ""
-			previousSecret = ""
-		case webhookCiphertext != "":
-			previousSecret = current.webhookSecret
-			if current.webhookSecret != "" {
-				previousUntil = time.Now().Add(24 * time.Hour)
-			}
-		default:
-			webhookCiphertext = current.webhookSecret
-			previousSecret = current.previousWebhookSecret
-			if current.previousUntil.Valid {
-				previousUntil = current.previousUntil.Time
-			}
-		}
 		p.References = current.References
-		p.WebhookSecretConfigured = webhookCiphertext != ""
-		_, err = tx.ExecContext(ctx, `UPDATE oa_ai_provider SET name=?,base_url=?,protocol=?,key_enc=?,legacy_endpoint=?,platform=?,webhook_secret_enc=?,webhook_previous_secret_enc=?,webhook_previous_until=? WHERE id=?`,
-			p.Name, p.BaseURL, p.Protocol, ciphertext, legacy, p.Platform, webhookCiphertext, previousSecret, previousUntil, p.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE oa_ai_provider SET name=?,base_url=?,protocol=?,key_enc=?,legacy_endpoint=? WHERE id=?`,
+			p.Name, p.BaseURL, p.Protocol, ciphertext, legacy, p.ID)
 		return err
 	})
 	if database.IsDuplicateKey(err, "uk_oa_ai_provider_name") {
 		err = ErrProviderName
 	}
 	p.KeyConfigured = ciphertext != ""
-	if id == 0 {
-		p.WebhookSecretConfigured = webhookCiphertext != ""
-	}
 	return p, err
 }
 

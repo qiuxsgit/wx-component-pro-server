@@ -3,34 +3,22 @@ package oaedit
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
-
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/publicnetwork"
 )
 
 const (
 	toAPIsImagePath = "/images/generations"
-	maxToAPIsImage  = 10 << 20
-	maxToAPIsPixels = 40_000_000
 	maxToAPIsReply  = 1 << 20
 )
 
 var (
 	ErrToAPIsSubmissionRejected = errors.New("图片生成请求被上游拒绝")
 	ErrToAPIsSubmissionUnknown  = errors.New("图片生成提交结果不明")
-	ErrToAPIsImageDownload      = errors.New("图片结果下载失败")
 	ErrToAPIsTaskID             = errors.New("图片生成任务 ID 无效")
 )
 
@@ -38,7 +26,7 @@ type ToAPIsImageRequest struct {
 	Model       string `json:"model"`
 	Prompt      string `json:"prompt"`
 	N           int    `json:"n"`
-	CallbackURL string `json:"callback_url,omitempty"`
+	CallbackURL string `json:"-"`
 }
 
 type ToAPIsImageTask struct {
@@ -81,38 +69,23 @@ type ToAPIsImageClient struct {
 	key            string
 	apiClient      *http.Client
 	downloadClient *http.Client
-	callbackURL    string
 }
 
 // NewToAPIsImageClient creates a client for the asynchronous ToAPIs image API.
-// The optional callback URL is included only when it is a valid HTTPS URL.
-func NewToAPIsImageClient(baseURL, key string, client *http.Client, callbackURL ...string) *ToAPIsImageClient {
+func NewToAPIsImageClient(baseURL, key string, client *http.Client) *ToAPIsImageClient {
 	if client == nil {
-		client = newToAPIsPublicClient()
+		client = newPublicModelClient()
 	}
 	apiClient := cloneNoRedirectClient(client)
-	downloadClient := newToAPIsPublicClient()
-	downloadClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	configuredCallback := ""
-	if len(callbackURL) > 0 && validToAPIsCallbackURL(callbackURL[0]) {
-		configuredCallback = callbackURL[0]
-	}
 	return &ToAPIsImageClient{
-		baseURL:        strings.TrimRight(baseURL, "/"),
-		key:            key,
-		apiClient:      apiClient,
-		downloadClient: downloadClient,
-		callbackURL:    configuredCallback,
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		key:       key,
+		apiClient: apiClient,
 	}
 }
 
 func (c *ToAPIsImageClient) Submit(ctx context.Context, in ToAPIsImageRequest) (result ToAPIsImageTask, err error) {
 	in.N = 1
-	if in.CallbackURL == "" {
-		in.CallbackURL = c.callbackURL
-	} else if !validToAPIsCallbackURL(in.CallbackURL) {
-		in.CallbackURL = ""
-	}
 	body, err := json.Marshal(in)
 	if err != nil {
 		return ToAPIsImageTask{}, &ToAPIsSubmissionError{Class: ErrToAPIsSubmissionUnknown}
@@ -135,32 +108,6 @@ func (c *ToAPIsImageClient) Submit(ctx context.Context, in ToAPIsImageRequest) (
 	defer response.Body.Close() //nolint:errcheck // response body is read-only.
 	return decodeToAPIsTaskResponse(response, false)
 }
-
-// QueryToAPIsImage uses the provider only while its saved connection still matches the attempt.
-func (r *ModelRepository) QueryToAPIsImage(ctx context.Context, providerID int64, base string, digest []byte, taskID string) (ToAPIsImageTask, error) {
-	p, err := readProvider(ctx, r.db, providerID)
-	if err != nil {
-		return ToAPIsImageTask{}, err
-	}
-	if p.Platform != "toapis" || p.BaseURL != base {
-		return ToAPIsImageTask{}, ErrToAPIsConnectionChanged
-	}
-	key, err := r.box.Open(p.key)
-	if err != nil {
-		return ToAPIsImageTask{}, err
-	}
-	hash := sha256.Sum256([]byte(key))
-	if subtle.ConstantTimeCompare(hash[:], digest) != 1 {
-		return ToAPIsImageTask{}, ErrToAPIsConnectionChanged
-	}
-	client, err := r.providerClient(p.BaseURL)
-	if err != nil {
-		return ToAPIsImageTask{}, err
-	}
-	return NewToAPIsImageClient(p.BaseURL, key, client).Query(ctx, taskID)
-}
-
-var ErrToAPIsConnectionChanged = errors.New("ToAPIs 连接已变更，原图片任务需要核对")
 
 func (c *ToAPIsImageClient) Query(ctx context.Context, taskID string) (result ToAPIsImageTask, err error) {
 	if !validToAPIsTaskID(taskID) {
@@ -187,43 +134,14 @@ func (c *ToAPIsImageClient) Query(ctx context.Context, taskID string) (result To
 		return ToAPIsImageTask{}, err
 	}
 	if task.ID != taskID {
-		return ToAPIsImageTask{}, fmt.Errorf("task ID mismatch: 图片生成任务 ID 与请求不一致")
+		return ToAPIsImageTask{}, fmt.Errorf("task ID mismatch: %w", ErrToAPIsTaskID)
 	}
 	return task, nil
 }
 
 func (c *ToAPIsImageClient) Download(ctx context.Context, resultURL string) ([]byte, error) {
-	parsed, err := url.Parse(resultURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-		return nil, ErrToAPIsImageDownload
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, ErrToAPIsImageDownload
-	}
-	response, err := c.downloadClient.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, ErrToAPIsImageDownload
-	}
-	defer response.Body.Close() //nolint:errcheck // response body is read-only.
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, ErrToAPIsImageDownload
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxToAPIsImage+1))
-	if err != nil || len(body) > maxToAPIsImage {
-		return nil, ErrToAPIsImageDownload
-	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(body))
-	if err != nil || (format != "png" && format != "jpeg") || config.Width <= 0 || config.Height <= 0 || config.Width > maxToAPIsPixels/config.Height {
-		return nil, ErrToAPIsImageDownload
-	}
-	if _, _, err := image.Decode(bytes.NewReader(body)); err != nil {
-		return nil, ErrToAPIsImageDownload
-	}
-	return body, nil
+	data, _, err := downloadImage(ctx, c.downloadClient, resultURL)
+	return data, err
 }
 
 func decodeToAPIsTaskResponse(response *http.Response, query bool) (ToAPIsImageTask, error) {
@@ -235,7 +153,7 @@ func decodeToAPIsTaskResponse(response *http.Response, query bool) (ToAPIsImageT
 		return ToAPIsImageTask{}, &ToAPIsSubmissionError{StatusCode: response.StatusCode, Class: ErrToAPIsSubmissionUnknown}
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		if response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError && structuredToAPIsError(body) {
+		if !query && rejectedImageSubmission(response.StatusCode, body) {
 			return ToAPIsImageTask{}, &ToAPIsSubmissionError{StatusCode: response.StatusCode, Class: ErrToAPIsSubmissionRejected}
 		}
 		if query {
@@ -290,19 +208,10 @@ func (r toAPIsTaskResponse) task() ToAPIsImageTask {
 func firstToAPIsResultURL(data []struct {
 	URL string `json:"url"`
 }) string {
-	if len(data) == 0 {
+	if len(data) != 1 {
 		return ""
 	}
 	return data[0].URL
-}
-
-func structuredToAPIsError(body []byte) bool {
-	var response struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	return json.Unmarshal(body, &response) == nil && strings.TrimSpace(response.Error.Code) != ""
 }
 
 func validToAPIsTaskID(value string) bool {
@@ -318,18 +227,8 @@ func validToAPIsTaskID(value string) bool {
 	return true
 }
 
-func validToAPIsCallbackURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil && parsed.Fragment == ""
-}
-
 func cloneNoRedirectClient(client *http.Client) *http.Client {
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &clone
-}
-
-func newToAPIsPublicClient() *http.Client {
-	dialer := &net.Dialer{Control: publicnetwork.CheckSocket}
-	return &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext}}
 }

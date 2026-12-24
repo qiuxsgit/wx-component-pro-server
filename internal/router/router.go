@@ -55,10 +55,10 @@ type Deps struct {
 	// User 为空时不注册 /api/v1。
 	User *userapi.API
 
-	PublicSite    PublicSiteReader
-	ToAPIsWebhook http.Handler
-	ProjectMCP    http.Handler
-	MCP           http.Handler
+	PublicSite PublicSiteReader
+
+	ProjectMCP http.Handler
+	MCP        http.Handler
 
 	// Ops 为空时不注册 /ops。
 	//
@@ -147,9 +147,6 @@ func New(d Deps) *gin.Engine {
 		d.Ops.Register(r.Group("/ops"))
 	}
 
-	if d.ToAPIsWebhook != nil {
-		r.POST(platformsetting.ToAPIsCallbackPath, gin.WrapH(d.ToAPIsWebhook))
-	}
 	if d.ProjectMCP != nil {
 		r.Any("/api/v1/mcp", gin.WrapH(d.ProjectMCP))
 	}

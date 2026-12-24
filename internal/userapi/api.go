@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
-
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
@@ -19,6 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -27,6 +26,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"github.com/gin-gonic/gin"
 )
 
 type AccountStore interface {
@@ -84,9 +84,7 @@ type Deps struct {
 
 	OfficialAI          func(context.Context, oaedit.AgentRole) (oaedit.AgentRuntime, error)
 	OfficialAIAvailable func(context.Context) (bool, error)
-	ImageModels         *oaedit.ModelRepository
-	ToAPIsCallback      func(context.Context, bool) (string, error)
-	ImageOpsEnabled     bool
+	ImageJobs           *imagejob.Service
 	OfficialAICredits   *aicredit.Service
 	WorkspaceCredits    WorkspaceCreditReader
 }

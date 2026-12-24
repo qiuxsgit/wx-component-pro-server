@@ -3,10 +3,8 @@
 package oaedit
 
 import (
+	"crypto/sha256"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -15,102 +13,77 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
-func TestProviderWebhookSecretLifecycle(t *testing.T) {
+func TestImageModelSelectionAndReconnect(t *testing.T) {
 	db := testdb.Open(t)
 	ctx := t.Context()
 	box, err := secretbox.New(strings.Repeat("02", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[]}`)
-	}))
-	t.Cleanup(upstream.Close)
-	repo := NewModelRepository(db, testdb.IDGen(t, db, "oa_ai_provider"), box, upstream.URL, nil, "")
-	platform := "toapis"
-	firstSecret := "first-secret"
-	first, err := repo.SaveProvider(ctx, 0, ProviderInput{Name: "ToAPIs secret lifecycle", BaseURL: upstream.URL + "/v1", Protocol: openAIProtocol, APIKey: "api-key", Platform: &platform, WebhookSecret: &firstSecret})
+	const base = "http://127.0.0.1:42672"
+	repo := NewModelRepository(db, testdb.IDGen(t, db, "oa_ai_provider", "oa_model", "oa_model_price"), box, base, nil, "")
+	input := ProviderInput{Name: "image-only", BaseURL: base, Protocol: openAIProtocol, APIKey: "secret"}
+	p, err := repo.SaveProvider(ctx, 0, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM oa_ai_provider WHERE id=?`, first.ID) })
-	if !first.WebhookSecretConfigured || first.Platform != "toapis" {
-		t.Fatalf("created provider = %+v", first)
-	}
-	second, err := repo.SaveProvider(ctx, first.ID, ProviderInput{Name: first.Name, BaseURL: first.BaseURL, Protocol: openAIProtocol, Platform: &platform})
+	previous, err := repo.ImageModelID(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.WebhookSecretConfigured {
-		t.Fatal("empty webhook secret did not preserve current secret")
-	}
-	rotatedSecret := "rotated-secret"
-	third, err := repo.SaveProvider(ctx, first.ID, ProviderInput{Name: first.Name, BaseURL: first.BaseURL, Protocol: openAIProtocol, Platform: &platform, WebhookSecret: &rotatedSecret})
+	t.Cleanup(func() {
+		testdb.Exec(t, db, "UPDATE oa_model_selection SET model_id=? WHERE id=?", previous, imageModelSlot)
+		testdb.Exec(t, db, "DELETE FROM oa_model_price WHERE model_id IN (SELECT id FROM oa_model WHERE provider_id=?)", p.ID)
+		testdb.Exec(t, db, "DELETE FROM oa_model WHERE provider_id=?", p.ID)
+		testdb.Exec(t, db, "DELETE FROM oa_ai_provider WHERE id=?", p.ID)
+	})
+	in := ModelBillingInput{ProviderID: p.ID, Model: "custom-image", Markup: "1"}
+	model, err := repo.SaveModelBilling(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !third.WebhookSecretConfigured {
-		t.Fatal("rotated webhook secret was not configured")
-	}
-	var previousUntil time.Time
-	if err := db.QueryRowContext(ctx, `SELECT webhook_previous_until FROM oa_ai_provider WHERE id=?`, first.ID).Scan(&previousUntil); err != nil {
-		t.Fatal(err)
-	}
-	if previousUntil.Before(time.Now().Add(23 * time.Hour)) {
-		t.Fatalf("rotation previous expiry = %v, want about 24 hours", previousUntil)
-	}
-	if _, err := repo.SaveProvider(ctx, first.ID, ProviderInput{Name: first.Name, BaseURL: first.BaseURL, Protocol: openAIProtocol, Platform: &platform}); err != nil {
-		t.Fatal(err)
-	}
-	var preservedUntil time.Time
-	if err := db.QueryRowContext(ctx, `SELECT webhook_previous_until FROM oa_ai_provider WHERE id=?`, first.ID).Scan(&preservedUntil); err != nil {
-		t.Fatal(err)
-	}
-	if !preservedUntil.Equal(previousUntil) {
-		t.Fatalf("omitted secret changed previous expiry from %v to %v", previousUntil, preservedUntil)
-	}
-	cleared, err := repo.SaveProvider(ctx, first.ID, ProviderInput{Name: first.Name, BaseURL: first.BaseURL, Protocol: openAIProtocol, Platform: &platform, ClearWebhookSecret: true})
+	_, err = repo.SavePrice(ctx, 0, PriceInput{ModelID: model.ID, EffectiveAt: time.Now().Add(-time.Minute), Enabled: true, Meter: ImageCount, PriceRates: PriceRates{OutputImageCost: "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cleared.WebhookSecretConfigured {
-		t.Fatal("cleared webhook secret remains configured")
+	if err := repo.SaveImageModel(ctx, &model.ID); err == nil {
+		t.Fatal("selected model with disabled adapter")
 	}
-	plainPlatform := ""
-	plain, err := repo.SaveProvider(ctx, first.ID, ProviderInput{Name: first.Name, BaseURL: first.BaseURL, Protocol: openAIProtocol, Platform: &plainPlatform})
-	if err != nil {
+	adapter := "toapis"
+	in.ImageAdapter = &adapter
+	if _, err := repo.SaveModelBilling(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if plain.Platform != "" || plain.WebhookSecretConfigured {
-		t.Fatalf("switching to ordinary platform retained ToAPIs secret: %+v", plain)
-	}
-}
-
-func TestOrdinaryProviderDiscardsWebhookSecret(t *testing.T) {
-	db := testdb.Open(t)
-	ctx := t.Context()
-	box, err := secretbox.New(strings.Repeat("03", 32))
-	if err != nil {
+	in.ImageAdapter = nil
+	in.Markup = "2"
+	if _, err := repo.SaveModelBilling(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[]}`)
-	}))
-	t.Cleanup(upstream.Close)
-	repo := NewModelRepository(db, testdb.IDGen(t, db, "oa_ai_provider"), box, upstream.URL, nil, "")
-	secret := "should-not-store"
-	provider, err := repo.SaveProvider(ctx, 0, ProviderInput{Name: "ordinary webhook ignored", BaseURL: upstream.URL + "/v1", Protocol: openAIProtocol, APIKey: "api-key", WebhookSecret: &secret})
-	if !errors.Is(err, ErrProviderInput) {
-		t.Fatalf("ordinary provider with webhook secret error = %v, want ErrProviderInput", err)
-	}
-	if provider.ID != 0 {
-		t.Fatalf("rejected provider received ID %d", provider.ID)
-	}
-	var count int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oa_ai_provider WHERE name=?`, "ordinary webhook ignored").Scan(&count); err != nil {
+	if err := repo.SaveImageModel(ctx, &model.ID); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatalf("ordinary provider with webhook secret inserted %d row(s)", count)
+	m, err := repo.ImageModel(ctx)
+	if err != nil || m.Adapter != "toapis" || m.Key != "secret" {
+		t.Fatalf("selection failed %v", err)
+	}
+	if err := repo.SaveImageModel(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(m.Key))
+	m.Key = ""
+	if original, err := repo.ReconnectImage(ctx, m, digest[:]); err != nil || original.Key != "secret" || original.Adapter != "toapis" {
+		t.Fatalf("reconnect after disabling %v", err)
+	}
+	changed := m
+	changed.BaseURL += "/other"
+	if _, err := repo.ReconnectImage(ctx, changed, digest[:]); !errors.Is(err, ErrImageConnectionChanged) {
+		t.Fatalf("reused new URL %v", err)
+	}
+	input.APIKey = "rotated"
+	if _, err := repo.SaveProvider(ctx, p.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ReconnectImage(ctx, m, digest[:]); !errors.Is(err, ErrImageConnectionChanged) {
+		t.Fatalf("reused rotated key %v", err)
 	}
 }

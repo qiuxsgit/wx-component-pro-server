@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -70,23 +71,11 @@ func (c *Client) UploadObject(ctx context.Context, savePath, name string, data [
 
 // ReadObject resolves and reads the signed object address on the server side.
 func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
-	var address struct {
-		Value string `json:"val"`
+	address, err := c.ResolveURL(ctx, fileID, false)
+	if err != nil {
+		return nil, err
 	}
-	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire), "", &address); err != nil {
-		return nil, ErrObjectUnavailable
-	}
-	object, err := url.Parse(address.Value)
-	if err != nil || object.Host == "" || object.User != nil {
-		return nil, ErrObjectUnavailable
-	}
-	if object.Scheme != "https" {
-		origin, err := url.Parse(c.config.URL)
-		if err != nil || object.Scheme != "http" || origin.Scheme != "http" || object.Host != origin.Host {
-			return nil, ErrObjectUnavailable
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, object.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, ErrObjectUnavailable
 	}
@@ -105,5 +94,46 @@ func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte
 	return data, nil
 }
 
-// ObjectURL returns a short-lived signed lookup for the trusted storage client.
-func (c *Client) ObjectURL(id int64) string { return c.readURL("/read/url/", id, uploadExpire) }
+// ResolveURL asks GFS to sign the final object URL for the intended reader.
+func (c *Client) ResolveURL(ctx context.Context, fileID int64, internal bool) (string, error) {
+	var address struct {
+		Value string `json:"val"`
+	}
+	if err := c.get(ctx, c.readURL("/read/url/", fileID, uploadExpire, internal), "", &address); err != nil {
+		return "", ErrObjectUnavailable
+	}
+	object, err := url.Parse(address.Value)
+	if err != nil || object.Host == "" || object.User != nil {
+		return "", ErrObjectUnavailable
+	}
+	if object.Scheme != "https" {
+		origin, err := url.Parse(c.config.URL)
+		if err != nil || object.Scheme != "http" || origin.Scheme != "http" || object.Host != origin.Host {
+			return "", ErrObjectUnavailable
+		}
+	}
+	return object.String(), nil
+}
+
+// DraftURL only releases objects in the authorized workspace's draft directory.
+// GFS chooses the endpoint. Reject an unintended public download or private preview.
+func (c *Client) DraftURL(ctx context.Context, tenantID, fileID int64, internal bool) (string, error) {
+	address, err := c.ResolveURL(ctx, fileID, internal)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" {
+		return "", ErrObjectUnavailable
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasSuffix(host, "-internal.aliyuncs.com") != internal {
+		return "", ErrObjectUnavailable
+	}
+	prefix := "/wxcp-draft-assets/" + strconv.FormatInt(tenantID, 10) + "/"
+	name, ok := strings.CutPrefix(u.Path, prefix)
+	if !ok || name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
+		return "", ErrObjectUnavailable
+	}
+	return address, nil
+}
