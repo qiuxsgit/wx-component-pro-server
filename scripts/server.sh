@@ -184,6 +184,7 @@ cmd_start() {
   if pid="$(running_pid)"; then
     log "already running (pid $pid)"
     load_env
+    probe_health || die "running process failed health check; refusing to restore LB traffic"
     lb_restore
     report_init_hint
     return 0

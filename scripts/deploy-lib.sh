@@ -185,7 +185,6 @@ REMOTE
 
 sync_env_file() {
   local host="$1"
-  guard_master_key "$host" "$wxc_env_file" || return $?
 
   log "[$host] syncing .env (${wxc_config_version:-未标版本})"
   # rsync 先写临时文件再 rename，server.sh 不会读到写了一半的 .env。
@@ -200,7 +199,6 @@ sync_env_file() {
 sync_config_dir() {
   local host="$1" dir="${wxc_config_dir%/}" name
   [[ ${#CONFIG_DIR_FILES[@]} -gt 0 ]] || check_config_dir
-  guard_master_key "$host" "$dir/.env" || return $?
 
   local -a srcs=()
   for name in "${CONFIG_DIR_FILES[@]}"; do
@@ -286,6 +284,18 @@ deploy_to_host() {
     "mkdir -p '$wxc_deploy_path/bin' '$wxc_deploy_path/scripts' '$wxc_deploy_path/logs' '$wxc_deploy_path/run' '$wxc_deploy_path/data'" || return $?
 
   if [[ "$only_admin" != "1" ]]; then
+    # Check the incoming key before taking a healthy instance out of rotation.
+    if [[ -n "${wxc_config_dir:-}" ]]; then
+      guard_master_key "$host" "${wxc_config_dir%/}/.env" || return $?
+    elif [[ -n "${wxc_env_file:-}" ]]; then
+      guard_master_key "$host" "$wxc_env_file" || return $?
+    fi
+    log "[$host] draining and stopping before rsync"
+    # On a first install there is no control script or running service yet.
+    # shellcheck disable=SC2086
+    ssh $SSH_OPTS "$host" \
+      "cd '$wxc_deploy_path' && if [ -f scripts/server.sh ]; then bash scripts/server.sh stop; else test ! -s run/server.pid; fi" || return $?
+
     log "[$host] syncing server binary"
     # shellcheck disable=SC2086
     rsync -avz --chmod=F755 -e "ssh $SSH_OPTS" \
@@ -313,10 +323,10 @@ deploy_to_host() {
       log "[$host] 未提供 wxc_env_file / wxc_config_dir → 沿用目标机上现有的配置"
     fi
 
-    log "[$host] restarting service"
+    log "[$host] starting service and checking health"
     # shellcheck disable=SC2086
     ssh $SSH_OPTS "$host" \
-      "bash '$wxc_deploy_path/scripts/server.sh' restart" || return $?
+      "cd '$wxc_deploy_path' && bash scripts/server.sh start && bash scripts/server.sh status" || return $?
 
     # 只有 server 真的重启成功才记录 revision —— 否则下次的 SQL 比对基准会错。
     # shellcheck disable=SC2086
@@ -333,22 +343,12 @@ deploy_to_host() {
   fi
 }
 
-# --- 多台扇出 -----------------------------------------------------------------
-# 逐台部署；单台失败不中断其它台，结尾按失败数 die。需先调 parse_hosts。
+# 先确认当前实例已健康回流，再摘下一台。
 deploy_all() {
   local host
-  declare -a FAILED=()
   for host in "${TARGETS[@]}"; do
-    if deploy_to_host "$host"; then
-      log "[$host] deploy complete"
-    else
-      log "ERROR: [$host] deploy failed" >&2
-      FAILED+=("$host")
-    fi
+    deploy_to_host "$host" || die "[$host] deploy failed; remaining hosts left untouched"
+    log "[$host] deploy complete"
   done
-
-  if [[ ${#FAILED[@]} -gt 0 ]]; then
-    die "deploy failed on ${#FAILED[@]}/${#TARGETS[@]} host(s): ${FAILED[*]}"
-  fi
   log "deploy complete on all ${#TARGETS[@]} host(s)"
 }
