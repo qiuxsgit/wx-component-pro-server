@@ -22,6 +22,7 @@ import (
 type Token struct {
 	Grants      []string   `json:"grants"`
 	AppIDs      []string   `json:"appids"`
+	AllAppIDs   bool       `json:"all_appids"`
 	ID          int64      `json:"id,string"`
 	Name        string     `json:"name"`
 	Fingerprint string     `json:"fingerprint"`
@@ -37,6 +38,11 @@ func (t Token) Allows(id int64, write bool) bool {
 		return false
 	}
 	return t.All || slices.Contains(t.ProjectIDs, strconv.FormatInt(id, 10))
+}
+
+// AllowsAppID checks the token scope only. Membership is checked by the account query.
+func (t Token) AllowsAppID(app string) bool {
+	return app != "" && app != "*" && (t.AllAppIDs || slices.Contains(t.AppIDs, app))
 }
 
 const tokenOwner = `member_id=(SELECT id FROM tenant_member WHERE tenant_id=? AND account_id=?)`
@@ -69,7 +75,11 @@ func loadTokenGrants(ctx context.Context, tx *sql.Tx, tokens []Token) error {
 					t.ProjectIDs = append(t.ProjectIDs, r.Key)
 				}
 			case "authorizer":
-				t.AppIDs = append(t.AppIDs, r.Key)
+				if r.Key == "*" {
+					t.AllAppIDs = true
+				} else {
+					t.AppIDs = append(t.AppIDs, r.Key)
+				}
 			}
 		}
 	}
@@ -110,8 +120,12 @@ func (s *Store) SaveToken(ctx context.Context, a Actor, t *Token) (string, error
 		return "", ErrInput
 	}
 	resources := make([]mcpgrant.Resource, 0, len(t.AppIDs)+len(t.ProjectIDs))
-	for _, app := range t.AppIDs {
-		resources = append(resources, mcpgrant.Resource{Type: "authorizer", Key: app})
+	if t.AllAppIDs {
+		resources = append(resources, mcpgrant.Resource{Type: "authorizer", Key: "*"})
+	} else {
+		for _, app := range t.AppIDs {
+			resources = append(resources, mcpgrant.Resource{Type: "authorizer", Key: app})
+		}
 	}
 	if slices.Contains(t.Grants, "project.read") {
 		if t.All {

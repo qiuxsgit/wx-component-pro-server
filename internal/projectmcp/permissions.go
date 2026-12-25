@@ -92,14 +92,15 @@ func grantFor(name string) string {
 }
 
 func ValidToken(t project.Token) bool {
-	if t.Grants == nil {
+	if t.Grants == nil || t.AllAppIDs && len(t.AppIDs) > 0 {
 		return false
 	}
 	for _, app := range t.AppIDs {
-		if strings.TrimSpace(app) == "" || len(app) > 32 {
+		if app == "*" || strings.TrimSpace(app) == "" || len(app) > 32 {
 			return false
 		}
 	}
+	needsAccounts := false
 	for _, g := range t.Grants {
 		if len(actions[g]) == 0 {
 			return false
@@ -109,13 +110,13 @@ func ValidToken(t project.Token) bool {
 				return false
 			}
 		}
-		if (strings.HasPrefix(g, "oa.") || strings.HasPrefix(g, "mp.") || strings.HasPrefix(g, "account.") || g == "project.link") && len(t.AppIDs) == 0 {
-			return false
+		if strings.HasPrefix(g, "oa.") || strings.HasPrefix(g, "mp.") || strings.HasPrefix(g, "account.") || g == "project.link" {
+			needsAccounts = true
 		}
-
 	}
-	return true
+	return needsAccounts == (t.AllAppIDs || len(t.AppIDs) > 0)
 }
+
 func (a access) has(key tenantperm.Key) bool {
 	return a.role == tenantperm.RoleOwner || slices.Contains(a.keys, key)
 }
@@ -152,7 +153,7 @@ func (a access) allowed(name string, t target) bool {
 	case "workspace.read", "credits.read", "team.read":
 		return true
 	}
-	if t.AppID == "" || !slices.Contains(a.token.AppIDs, t.AppID) {
+	if !a.token.AllowsAppID(t.AppID) {
 		return false
 	}
 	switch grant {
@@ -264,7 +265,7 @@ func loadAccess(ctx context.Context, s *project.Store, i project.Identity, oa bo
 			return a, err
 		}
 	}
-	if len(i.AppIDs) == 0 {
+	if !i.AllAppIDs && len(i.AppIDs) == 0 {
 		return a, nil
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT a.appid,a.nick_name,a.account_type,a.auth_status,a.func_ids,a.service_type=2,
@@ -282,7 +283,7 @@ func loadAccess(ctx context.Context, s *project.Store, i project.Identity, oa bo
 		if err = rows.Scan(&t.AppID, &t.Name, &t.Kind, &t.Status, &funcs, &t.ServiceAccount, &t.Verified, &bound); err != nil {
 			return a, err
 		}
-		if !slices.Contains(i.AppIDs, t.AppID) {
+		if !i.AllowsAppID(t.AppID) {
 			continue
 		}
 		if bound != nil {

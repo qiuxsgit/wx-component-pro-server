@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,38 @@ func TestProjectRegistrationDoesNotReadMemberAndAccountLists(t *testing.T) {
 	a, err := loadAccess(t.Context(), &project.Store{DB: db}, i, false)
 	if err != nil || !a.visible("list_projects") {
 		t.Fatal(err)
+	}
+	if err = m.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAllAppIDsFollowsCurrentMemberAssignments(t *testing.T) {
+	db, m, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	s := &project.Store{DB: db}
+	i := project.Identity{Actor: project.Actor{TenantID: 1, UserID: 2}, Token: project.Token{Grants: []string{"oa.read", "oa.edit", "mp.read"}, AllAppIDs: true}}
+	for _, apps := range [][]string{{"wxA"}, {"wxA", "wxB"}, {"wxB"}, nil} {
+		m.ExpectQuery("SELECT m.tenant_id, m.account_id").WillReturnRows(sqlmock.NewRows(strings.Fields("tenant_id account_id phone role created_at")).AddRow(1, 2, "13800001234", 3, time.Now()))
+		m.ExpectQuery("SELECT permission_key").WillReturnRows(sqlmock.NewRows([]string{"key"}))
+		rows := sqlmock.NewRows(strings.Fields("appid nick_name kind status funcs service verified bound"))
+		for _, id := range apps {
+			rows.AddRow(id, id, 1, 1, "[11]", true, true, time.UnixMicro(5))
+		}
+		m.ExpectQuery("SELECT a.appid,.*member_authorizer").WithArgs(1, 3, 2).WillReturnRows(rows)
+		a, err := loadAccess(t.Context(), s, i, true)
+		if err != nil || len(a.accounts) != len(apps) || a.visible("get_platform_draft") != (len(apps) > 0) || a.visible("update_platform_article") || a.visible("list_mp_versions") {
+			t.Fatal(apps, a, err)
+		}
+		for _, id := range []string{"wxA", "wxB", "other"} {
+			acct, _ := a.account(id)
+			if a.allowed("get_platform_draft", acct) != slices.Contains(apps, id) {
+				t.Fatal("unexpected account", id, apps)
+			}
+		}
 	}
 	if err = m.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

@@ -9,10 +9,10 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 )
 
-func retainUnmanaged(current, next, allowed []string) []string {
+func retainUnmanaged(current, next []string, token project.Token) []string {
 	result := []string{}
 	for _, app := range current {
-		if !slices.Contains(allowed, app) {
+		if !token.AllowsAppID(app) {
 			result = append(result, app)
 		}
 	}
@@ -68,7 +68,7 @@ func projectChange(ctx context.Context, s *project.Store, i project.Identity, na
 		if in.Apps == nil {
 			return nil, project.ErrInput
 		}
-		p.AppIDs = retainUnmanaged(p.AppIDs, in.Apps, i.AppIDs)
+		p.AppIDs = retainUnmanaged(p.AppIDs, in.Apps, i.Token)
 		err = s.Save(ctx, i.Actor, &p)
 	case "assign_project_members":
 		if in.Members == nil {

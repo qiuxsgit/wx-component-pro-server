@@ -103,3 +103,27 @@ func TestExpiredMPAuthorizationOnlyAllowsLocalHistory(t *testing.T) {
 		t.Fatal("active account unavailable")
 	}
 }
+
+func TestAllAppIDsRequireExplicitOptIn(t *testing.T) {
+	k := project.Token{Grants: []string{"oa.read"}, AllAppIDs: true}
+	if !ValidToken(k) {
+		t.Fatal("all accounts requires no explicit list")
+	}
+	k.AppIDs = []string{"wxA"}
+	if ValidToken(k) {
+		t.Fatal("conflicting scopes")
+	}
+	k.AllAppIDs = false
+	if !ValidToken(k) {
+		t.Fatal("existing explicit account")
+	}
+	k.AppIDs = []string{"*"}
+	if ValidToken(k) {
+		t.Fatal("raw wildcard in explicit list")
+	}
+	k.All = true
+	k.AppIDs = nil
+	if ValidToken(k) {
+		t.Fatal("project scope expanded to accounts")
+	}
+}

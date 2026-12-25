@@ -55,8 +55,15 @@ func TestNoProjectEscalation(t *testing.T) {
 	if !ValidToken(a.token) || !a.visible("create_project") || a.visible("list_projects") {
 		t.Fatal("creating a project must not require read access to other projects")
 	}
-	got := retainUnmanaged([]string{"other", "old"}, []string{"new"}, []string{"old", "new"})
+	got := retainUnmanaged([]string{"other", "old"}, []string{"new"}, project.Token{AppIDs: []string{"old", "new"}})
 	if strings.Join(got, ",") != "other,new" {
+		t.Fatal(got)
+	}
+}
+
+func TestRelinkAllAccessibleAccounts(t *testing.T) {
+	got := retainUnmanaged([]string{"old", "other"}, []string{"new"}, project.Token{AllAppIDs: true})
+	if !slices.Equal(got, []string{"new"}) {
 		t.Fatal(got)
 	}
 }
