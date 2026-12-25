@@ -27,7 +27,8 @@ func TestImageGenerationMeteringFixtures(t *testing.T) {
 	}{
 		{"Seedream count", "seedream", "custom-deployment-id", `{"generated_images":1,"output_tokens":7}`, ImageCount, func(t *testing.T, body map[string]any) {
 			t.Helper()
-			if body["response_format"] != "b64_json" || body["sequential_image_generation"] != "disabled" || body["size"] != "2x3" {
+			_, hasGroupMode := body["sequential_image_generation"]
+			if hasGroupMode || body["response_format"] != "b64_json" || body["watermark"] != false || body["size"] != "2x3" {
 				t.Fatalf("wrong Seedream single image payload: %#v", body)
 			}
 		}},

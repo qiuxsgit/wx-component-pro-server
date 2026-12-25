@@ -13,6 +13,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 )
 
 var originalGrants = []string{"ai.read", "ai.write", "ai.delete", "pricing.read", "pricing.write", "image.read", "image.write"}
@@ -292,8 +294,46 @@ func TestLegacyGrantListShowsOriginalToolsOnly(t *testing.T) {
 	}
 }
 
+type imageAccessCatalog struct{ ModelCatalog }
+
+func (imageAccessCatalog) ModelAccessDetail(_ context.Context, id int64) (oaedit.AccessPayload, error) {
+	return oaedit.AccessPayload{RequestBody: fmt.Sprintf("prompt-%d", id), Failure: "InvalidParameter", ResponseBody: "private-image"}, nil
+}
+
+func TestImageAccessDetail(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // SQL mock.
+	for _, d := range platformTools(nil, imageAccessCatalog{}, db, nil) {
+		if d.name != "get_image_access_detail" {
+			continue
+		}
+		if d.allowed([]string{readCosts, readImage, readAI}) || !d.allowed([]string{"image.access.read"}) {
+			t.Fatal("image prompts need a separate grant")
+		}
+		query := "FROM oa_ai_model_access WHERE id=.*operation IN \\('generate_cover','generate_image','query_image'\\)"
+		mock.ExpectQuery(query).WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"request_id"}).AddRow("ark-req"))
+		data, err := d.run(t.Context(), json.RawMessage(`{"id":"10"}`), nil)
+		got := fmt.Sprint(data)
+		if err != nil || !strings.Contains(got, "prompt-10") || !strings.Contains(got, "ark-req") || !strings.Contains(got, "InvalidParameter") || strings.Contains(got, "private-image") {
+			t.Fatalf("image record: %v %v", data, err)
+		}
+		mock.ExpectQuery(query).WithArgs(int64(4)).WillReturnRows(sqlmock.NewRows([]string{"request_id"}))
+		if _, err = d.run(t.Context(), json.RawMessage(`{"id":"4"}`), nil); err == nil {
+			t.Fatal("text access allowed")
+		}
+		if err = mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("missing image detail tool")
+}
+
 func TestPlatformP1P2Grants(t *testing.T) {
-	if n := len(PlatformPermissions()); n != 30 {
-		t.Fatalf("expected 16 previous and 14 distinct approval permissions, got %d", n)
+	if n := len(PlatformPermissions()); n != 31 {
+		t.Fatalf("expected 17 general and 14 approval permissions, got %d", n)
 	}
 }

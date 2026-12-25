@@ -48,11 +48,29 @@ func (a *Agent) chat(ctx context.Context, req Request, emit func(Event) error) e
 	}
 	return chatResult(text.String(), req, emit)
 }
+
+// DeepSeek 偶尔在完整回复后多写一个 }。只恢复普通回复，不能据此执行操作。
+func recoverChatReply(body string, emit func(Event) error) error {
+	candidate, ok := strings.CutSuffix(strings.TrimSpace(body), "}")
+	var result map[string]string
+	if !ok || json.Unmarshal([]byte(candidate), &result) != nil || result["type"] != "reply" {
+		return &StageError{"chat", "invalid_output"}
+	}
+	return emitChatText(result, emit)
+}
+
+func emitChatText(result map[string]string, emit func(Event) error) error {
+	if len(result) != 2 || strings.TrimSpace(result["text"]) == "" {
+		return &StageError{"chat", "invalid_output"}
+	}
+	return emit(Event{Type: result["type"], Text: result["text"]})
+}
+
 func chatResult(body string, req Request, emit func(Event) error) error {
 	var raw map[string]any
 	invalid := &StageError{"chat", "invalid_output"}
 	if err := json.Unmarshal([]byte(body), &raw); err != nil {
-		return invalid
+		return recoverChatReply(body, emit)
 	}
 	if raw["type"] == "delete_text" {
 		var edit ChatDeleteText
@@ -80,10 +98,7 @@ func chatResult(body string, req Request, emit func(Event) error) error {
 	case "settings":
 		return chatSettings(req, result, emit)
 	case "reply", "clarify":
-		if len(result) != 2 || strings.TrimSpace(result["text"]) == "" {
-			return invalid
-		}
-		return emit(Event{Type: result["type"], Text: result["text"]})
+		return emitChatText(result, emit)
 	case "action":
 		if len(result) != 3 || !slices.Contains(req.Skills, result["skill"]) || strings.TrimSpace(result["instruction"]) == "" {
 			return invalid

@@ -231,7 +231,7 @@ func (a *Agent) assistantChat(ctx context.Context, req Request, emit func(Event)
 		if json.Unmarshal([]byte(body), &result) != nil {
 			call, ok := recoverProjectTool(body)
 			if !ok {
-				return invalid
+				return recoverChatReply(body, emit)
 			}
 			result.Type, result.ToolCall = "tool", call
 		}

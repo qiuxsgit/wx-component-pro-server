@@ -2,12 +2,14 @@ package oaedit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -60,7 +62,7 @@ type exchange struct {
 	transport error
 }
 
-// Image payloads can contain complete prompts, signed object URLs and large base64 data.
+// Image results can contain signed URLs and large Base64 payloads.
 func (a ModelAccess) imageCall() bool {
 	return a.Operation == "generate_cover" || a.Operation == "generate_image" || a.Operation == "query_image"
 }
@@ -74,9 +76,7 @@ func beginExchange(req *http.Request, payload []byte) *exchange {
 	a.Method = req.Method
 	a.Endpoint = req.URL.Scheme + "://" + req.URL.Host + req.URL.EscapedPath()
 	a.ClientRequestID = req.Header.Get("X-Client-Request-Id")
-	if !a.imageCall() {
-		a.RequestBody = string(payload)
-	}
+	a.RequestBody = string(payload)
 	a.StartedAt = time.Now()
 	return &exchange{accessScope: scope}
 }
@@ -115,7 +115,7 @@ func (x *exchange) capture(res *http.Response) {
 	if x.meta.RequestID == "" {
 		x.meta.RequestID = res.Header.Get("X-Tt-Logid")
 	}
-	if x.meta.imageCall() {
+	if x.meta.imageCall() && res.StatusCode < http.StatusBadRequest {
 		return
 	}
 	res.Body = struct {
@@ -155,7 +155,13 @@ func (x *exchange) finish(ctx context.Context, key, requestID string, err error)
 	if a.RequestID == "" {
 		a.RequestID = requestID
 	}
-	a.ResponseBody = x.body.String()
+	if a.imageCall() {
+		if detail := imageErrorDetail(x.body.String()); detail != "" {
+			a.Failure += " · " + detail
+		}
+	} else {
+		a.ResponseBody = x.body.String()
+	}
 	if a.HTTPStatus >= 300 && len(a.ResponseBody) > 1<<20 {
 		a.ResponseBody = a.ResponseBody[:1<<20]
 		a.Truncated = true
@@ -173,4 +179,19 @@ func (x *exchange) finish(ctx context.Context, key, requestID string, err error)
 	if err := x.save(store, a); err != nil {
 		slog.WarnContext(store, "写入模型访问记录失败", "run_key", a.RunKey, "round", a.Round, "err", err)
 	}
+}
+
+var imageErrorPrivate = regexp.MustCompile(`(?i)https?://\S+|data:image/\S+|[a-z0-9+/]{128,}={0,2}`)
+
+// Only retain diagnostic fields. The rest of an error response may still contain images.
+func imageErrorDetail(body string) string {
+	var reply struct {
+		Error struct{ Code, Param, Message string }
+	}
+	if body == "" || json.Unmarshal([]byte(body), &reply) != nil {
+		return ""
+	}
+	e := reply.Error
+	detail := strings.TrimSpace(strings.Join([]string{e.Code, e.Param, e.Message}, " "))
+	return imageErrorPrivate.ReplaceAllString(detail, "[REDACTED]")
 }

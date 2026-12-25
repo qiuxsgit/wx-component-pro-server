@@ -170,7 +170,8 @@ func managementSeed() string {
 	if err != nil {
 		panic(err)
 	}
-	for _, file := range append([]string{"../../sqls/develop/develop.sql"}, files...) {
+	var seeds []string
+	for _, file := range append(files, "../../sqls/develop/develop.sql") {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			panic(err)
@@ -181,9 +182,12 @@ func managementSeed() string {
 		}
 		_, body, _ = strings.Cut(body, "\n")
 		body, _, _ = strings.Cut(body, "WHERE p.id IS NULL;")
-		return body + "WHERE p.id IS NULL;"
+		seeds = append(seeds, body+"WHERE p.id IS NULL;")
 	}
-	panic("MCP seed missing")
+	if len(seeds) == 0 {
+		panic("MCP seed missing")
+	}
+	return strings.Join(seeds, "\n")
 }
 
 // The test fixture comes from the SQL seed. Runtime code never loads files.
@@ -218,7 +222,7 @@ func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPro
 
 func TestManagementToolSeed(t *testing.T) {
 	fragments := defaultPrompts().Fragments
-	for _, name := range []string{"project_update_platform_article", "project_push_platform_draft", "mcp_get_platform_status", "mcp_list_mcp_call_logs"} {
+	for _, name := range []string{"project_update_platform_article", "project_push_platform_draft", "mcp_get_platform_status", "mcp_list_mcp_call_logs", "mcp_get_image_access_detail"} {
 		if fragments[name] == "" {
 			t.Errorf("missing %s", name)
 		}

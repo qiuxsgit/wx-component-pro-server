@@ -44,8 +44,8 @@ func generateImage(ctx context.Context, m SelectedImageModel, prompt string) (re
 		"model": m.Model, "prompt": prompt, "size": strconv.Itoa(spec.Width) + "x" + strconv.Itoa(spec.Height),
 	}
 	if m.Adapter == "seedream" {
+		// Seedream 5.x 不支持组图参数，4.0 省略时默认生成单图。
 		input["response_format"] = "b64_json"
-		input["sequential_image_generation"] = "disabled"
 		input["watermark"] = false
 	} else {
 		input["n"] = 1

@@ -22,6 +22,7 @@ type AgentConfigs interface {
 }
 
 type ModelCatalog interface {
+	ModelAccessDetail(context.Context, int64) (oaedit.AccessPayload, error)
 	ListModelBilling(context.Context) ([]oaedit.ModelBilling, error)
 	ListPrices(context.Context) ([]oaedit.PriceVersion, error)
 	ImageModelID(context.Context) (*int64, error)

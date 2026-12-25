@@ -32,7 +32,7 @@ func platformTools(agents AgentConfigs, models ModelCatalog, db *sql.DB, service
 	d := diagnostics{db: db, wx: wxopen.NewClient(), sms: services.SMS}
 	defs := aiConfigTools(agents, models)
 	defs = append(defs, d.platform()...)
-	defs = append(defs, d.costs()...)
+	defs = append(defs, d.costs(models)...)
 	defs = append(defs, d.prompts()...)
 	return append(defs, approvalTools(services.Cache)...)
 }

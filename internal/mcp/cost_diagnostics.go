@@ -16,7 +16,7 @@ func (q filters) usageArgs() []any {
 	return []any{q.from.UnixMilli(), q.until.UnixMilli(), q.tenantID, q.tenantID, q.runKey, q.runKey}
 }
 
-func (d diagnostics) costs() []toolDefinition {
+func (d diagnostics) costs(models ModelCatalog) []toolDefinition {
 	return []toolDefinition{
 		diagnostic("get_credit_settings", readCosts, "", "", func(ctx context.Context, _ filters) (any, error) {
 			return d.one(ctx, "SELECT enabled,point_value FROM oa_credit_config WHERE id=-1")
@@ -51,6 +51,19 @@ func (d diagnostics) costs() []toolDefinition {
 			return d.page(ctx, q, true, `SELECT CAST(id AS CHAR) AS id,CAST(tenant_id AS CHAR) AS tenant_id,appid,run_key,round_no,operation,
    agent_name,provider_name,model,started_at,duration_ms,http_status,state,client_request_id FROM oa_ai_model_access`+usageWhere+
 				" ORDER BY started_at DESC,id DESC", q.usageArgs()...)
+		}),
+		diagnostic("get_image_access_detail", readImageAccess, "id", "", func(ctx context.Context, q filters) (any, error) {
+			meta, err := d.one(ctx, `SELECT CAST(id AS CHAR) AS id,run_key,operation,model,http_status,request_id,state
+   FROM oa_ai_model_access WHERE id=? AND operation IN ('generate_cover','generate_image','query_image')`, q.id)
+			if err != nil {
+				return nil, err
+			}
+			detail, err := models.ModelAccessDetail(ctx, q.id)
+			if err != nil {
+				return nil, err
+			}
+			detail.ResponseBody = "" // Historical records may include a signed result URL or image.
+			return map[string]any{"record": meta, "detail": detail}, nil
 		}),
 		diagnostic("list_unsettled_ai_jobs", readCosts, "", "tenant_id "+paging, func(ctx context.Context, q filters) (any, error) {
 			return d.page(ctx, q, false, ledgerSelect+` WHERE (?=0 OR tenant_id=?) AND state IN ('pending','running') ORDER BY deadline_at,id`, q.tenantID, q.tenantID)

@@ -111,7 +111,7 @@ func TestAccessLimitAndTimeout(t *testing.T) {
 	}
 }
 
-func TestImageJobAccessExcludesPromptAndPayload(t *testing.T) {
+func TestImageJobAccessKeepsRequestWithoutImageResult(t *testing.T) {
 	var got ModelAccess
 	ctx := WithModelAccess(t.Context(), ModelAccess{Operation: "generate_cover"}, func(_ context.Context, a ModelAccess) error { got = a; return nil })
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://example.com/images/generations", nil)
@@ -120,7 +120,30 @@ func TestImageJobAccessExcludesPromptAndPayload(t *testing.T) {
 	ex.capture(resp)
 	_, _ = io.Copy(io.Discard, resp.Body)
 	ex.finish(ctx, "", "req", nil)
-	if got.HTTPStatus != 200 || got.RequestID != "req" || got.RequestBody != "" || got.ResponseBody != "" {
-		t.Error("image audit must retain only metadata")
+	if got.HTTPStatus != 200 || got.RequestID != "req" || got.RequestBody != `{"prompt":"private"}` || got.ResponseBody != "" {
+		t.Error("expected the image request but no signed result")
+	}
+}
+
+func TestImageJobRejectionDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Tt-Logid", "ark-req")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":"InvalidParameter","message":"unsupported mode api-secret https://example.org/img?sig=private","param":"mode"},"data":[{"b64_json":"private"}]}`)
+	}))
+	defer srv.Close()
+	var got ModelAccess
+	ctx := WithModelAccess(t.Context(), ModelAccess{Operation: "generate_image"}, func(_ context.Context, a ModelAccess) error { got = a; return nil })
+	model := SelectedImageModel{Adapter: "seedream", Model: "flash", Key: "api-secret", Endpoint: srv.URL, HTTPClient: srv.Client(), Spec: ImageSpec{Width: 1536, Height: 1024}, Meter: ImageCount}
+	_, err := Generate(ctx, model, "画一张插画")
+	if !errors.Is(err, ErrImageRejected) || got.HTTPStatus != 400 || got.RequestID != "ark-req" || got.State != "failed" {
+		t.Fatalf("unexpected rejection: %v %+v", err, got)
+	}
+	if !strings.Contains(got.RequestBody, "画一张插画") || !strings.Contains(got.RequestBody, "1536x1024") ||
+		!strings.Contains(got.Failure, "InvalidParameter") || !strings.Contains(got.Failure, "unsupported mode") {
+		t.Fatalf("missing request or error: %+v", got)
+	}
+	if got.ResponseBody != "" || strings.Contains(got.Failure+got.RequestBody, "private") || strings.Contains(got.Failure+got.RequestBody, "api-secret") {
+		t.Error("image data, signed URL or key logged")
 	}
 }

@@ -9,6 +9,7 @@ const (
 	readPricing          = "pricing.read"
 	writePricing         = "pricing.write"
 	readImage            = "image.read"
+	readImageAccess      = "image.access.read"
 	writeImage           = "image.write"
 	readAgentDiagnostics = "ai.diagnose"
 	readStatus           = "platform.read"
@@ -82,6 +83,7 @@ func permissionOptions() []PermissionOption {
 		{Group: "AI 与费用", Label: "查看模型定价与倍率", Key: readPricing},
 		{Group: "AI 与费用", Label: "修改模型定价与倍率", Key: writePricing},
 		{Group: "AI 与费用", Label: "查看全局生图模型", Key: readImage},
+		{Group: "AI 与费用", Label: "查看生图请求详情（含完整提示词）", Key: readImageAccess},
 		{Group: "AI 与费用", Label: "切换全局生图模型", Key: writeImage},
 		{Group: "AI 与费用", Label: "查看点数与成本", Key: readCosts},
 		{Group: "系统管理", Label: "查看系统配置", Key: readSystem},

@@ -38,6 +38,45 @@ func TestChat(t *testing.T) {
 	}
 }
 
+func TestChatExtraClosingBrace(t *testing.T) {
+	const reply = `{"type":"reply","text":"保留正文里的 }。\n下一行"}`
+	for _, mode := range []string{"chat", "assistant"} {
+		t.Run(mode, func(t *testing.T) {
+			req := Request{Operation: "chat", Instruction: "给个建议", Skills: []string{"write"}}
+			tools := new(assistantFixture)
+			if mode == "assistant" {
+				req.Assistant, req.Tools = &AssistantInput{}, tools
+			}
+			for _, out := range []string{
+				reply, reply + "}", reply + "}}", reply + reply + "}",
+				`{"type":"reply","text":" "}}`, `{"type":"reply","text":"建议","extra":"x"}}`,
+				`{"type":"clarify","text":"方向？"}}`,
+				`{"type":"action","skill":"write","instruction":"写稿"}}`,
+				`{"type":"tool","name":"list_files","project_id":"1"}}`,
+			} {
+				model := modelFunc(func(_ context.Context, _, _ string, emit func(string) error) error { return emit(out) })
+				var events []Event
+				err := NewAgent(model).Run(t.Context(), req, func(e Event) error {
+					if e.Type != "stage" {
+						events = append(events, e)
+					}
+					return nil
+				})
+				if out == reply || out == reply+"}" {
+					if err != nil || len(events) != 1 || events[0].Type != "reply" || events[0].Text != "保留正文里的 }。\n下一行" {
+						t.Errorf("%s: events=%v err=%v", out, events, err)
+					}
+					continue
+				}
+				var failure *StageError
+				if !errors.As(err, &failure) || failure.Code != "invalid_output" || len(events) != 0 || len(tools.calls) != 0 {
+					t.Errorf("%s: events=%v calls=%v err=%v", out, events, tools.calls, err)
+				}
+			}
+		})
+	}
+}
+
 func TestChatInvalidResult(t *testing.T) {
 	for _, out := range []string{
 		`{"type":"action","skill":"image","instruction":"画图"}`, `{"type":"action","skill":"publish","instruction":"发布"}`,
