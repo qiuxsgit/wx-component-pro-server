@@ -194,3 +194,23 @@ func TestFilingSubjectKeepsFreshPeople(t *testing.T) {
 		t.Fatal("discarded new people")
 	}
 }
+
+func TestFilingRemovedLegalPersonStaysRequired(t *testing.T) {
+	a := application{Refs: map[string]string{"legal_person": "1", "subject_authorization": "2", "applet_authorization": "3", "subject_front": "4"}, VerifyTaskID: "task"}
+	a.Media = map[string]string{"subject_authorization": "first", "applet_authorization": "second", "subject_front": "front"}
+	a.VerifiedTask = "task"
+	a.Form.ICPSubject.PrincipalInfo.Name = "负责人"
+	a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "独立法人", CertificateNumber: "123456"}
+	a.removeSlot("legal_person")
+	if p := a.Form.ICPSubject.LegalPersonInfo; p == nil || *p != (wxopen.FilingLegalPerson{}) {
+		t.Fatal("removed legal person must remain blank, not default to principal")
+	}
+	if a.VerifyTaskID != "" || a.VerifiedTask != "" || len(a.Refs) != 1 || len(a.Media) != 1 || a.Refs["subject_front"] != "4" || a.Media["subject_front"] != "front" {
+		t.Fatal("expected both authorization letters and verification to be cleared, but unrelated proof kept")
+	}
+	next := a.draft(Scope{Manage: true}).Form
+	next.ICPSubject.LegalPersonInfo = nil
+	if err := a.edit(next); err != nil || a.Form.ICPSubject.LegalPersonInfo != nil {
+		t.Fatal("explicitly choosing the principal as legal person failed", err)
+	}
+}

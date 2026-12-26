@@ -359,3 +359,33 @@ func TestDeleteMaterialOSSExpiry(t *testing.T) {
 		t.Fatal("cleanup incomplete", err)
 	}
 }
+
+func TestDeleteMaterialLegalPerson(t *testing.T) {
+	_, r, s := filingDB(t)
+	ctx := t.Context()
+	in := mpfiling.DraftInput{Kind: "combined", Step: 4}
+	in.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "独立法人", CertificateNumber: "12345678"}
+	in.Form.ICPSubject.PrincipalInfo.Name = "负责人"
+	d, err := r.SaveDraft(ctx, s, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseInt(d.Refs["legal_person"], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := mpfiling.NewMaterialLibrary(r, nil)
+	owner := s
+	owner.AppID, owner.Ownership = "", ""
+	if err = lib.DeleteMaterial(ctx, owner, id); err != nil {
+		t.Fatal(err)
+	}
+	current, err := r.GetDraft(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := current.Form.ICPSubject.LegalPersonInfo
+	if p == nil || *p != (wxopen.FilingLegalPerson{}) || current.Refs["legal_person"] != "" || current.Revision <= d.Revision {
+		t.Fatal("legal person deletion did not leave a required blank profile")
+	}
+}

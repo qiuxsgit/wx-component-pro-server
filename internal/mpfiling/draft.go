@@ -426,7 +426,13 @@ func (a *application) removeSlot(slot string) {
 	if slot == "subject" {
 		a.clearSubjectLinks(a.Form, &a.Form)
 	}
-	if profileCategory(slot) != "" {
+	if slot == "legal_person" {
+		// nil 表示法人就是主体负责人。删除独立资料后应等待补填，不能代替办理人作此选择。
+		a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{}
+		a.unbind("subject_authorization")
+		a.unbind("applet_authorization")
+		a.clearVerification()
+	} else if profileCategory(slot) != "" {
 		a.useProfile(slot, slot, wxopen.CombinedData{})
 	}
 	if strings.HasPrefix(slot, "applet_") || strings.HasPrefix(slot, "subject_") || slot == "license" {
