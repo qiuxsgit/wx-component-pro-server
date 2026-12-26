@@ -41,8 +41,9 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 		"POST /commit":                   tenantperm.MPCodeCommit,
 		"DELETE /ownership":              tenantperm.AuthorizerUnbind, "GET ": PermMember, "GET /funcinfo": PermMember, "GET /slots": PermMember,
 		"GET /versions": PermMember, "GET /audits": PermMember, "GET /history-versions": PermMember,
-		"GET /qrcode":     PermMember,
-		"GET /privacy":    PermMember,
+		"GET /qrcode":   PermMember,
+		"GET /privacy":  PermMember,
+		"POST /privacy": "mp.privacy.manage", "POST /privacy/file": "mp.privacy.manage",
 		"GET /categories": PermMember, "GET /categories/options": PermMember, "GET /categories/audit": PermMember,
 		"POST /categories/add": "mp.category.manage", "POST /categories/modify": "mp.category.manage",
 		"POST /categories/delete": "mp.category.manage", "POST /categories/file": "mp.category.manage",
@@ -57,7 +58,7 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 			continue
 		}
 		key := r.Method + " " + strings.TrimPrefix(r.Path, prefix)
-		if strings.Contains(r.Path, "/privacy") && key != "GET /privacy" || strings.HasSuffix(r.Path, "/domain") {
+		if strings.HasSuffix(r.Path, "/domain") {
 			t.Errorf("provider settings exposed to tenant: %s", key)
 		}
 		if perm, ok := required[key]; ok {

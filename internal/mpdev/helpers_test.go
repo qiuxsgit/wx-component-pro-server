@@ -149,6 +149,7 @@ type fakeWx struct {
 	history       []wxopen.HistoryVersion
 	historyErr    error
 	privacy       *wxopen.PrivacySetting
+	readbackErr   error
 	setPrivacyIn  []wxopen.PrivacySettingItem
 	setPrivacySDK json.RawMessage
 	qrcode        []byte
@@ -235,6 +236,9 @@ func (f *fakeWx) GetEffectiveDomain(context.Context, string) (*wxopen.Domains, e
 }
 
 func (f *fakeWx) GetPrivacySettingForVersion(context.Context, string, int) (*wxopen.PrivacySetting, error) {
+	if f.setPrivacyIn != nil && f.readbackErr != nil {
+		return nil, f.readbackErr
+	}
 	if f.privacy != nil {
 		return f.privacy, nil
 	}

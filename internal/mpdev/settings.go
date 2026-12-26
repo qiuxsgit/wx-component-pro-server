@@ -2,8 +2,10 @@ package mpdev
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -105,6 +107,11 @@ func (s *Service) UploadPrivacyFile(ctx context.Context, appID, filename string,
 	return s.d.Wx.UploadPrivacyFile(ctx, token, filename, file)
 }
 
+var (
+	ErrPrivacyReadback = errors.New("微信已接收隐私指引，暂时无法读取最新配置")
+	ErrPrivacyItems    = errors.New("请检查隐私条目，信息类型不能重复，微信检测到的类型和每项用途都必须填写")
+)
+
 // SetPrivacy 写隐私协议配置。
 //
 // [重要] 微信的 setprivacysetting 是**全量覆盖**：setting_list 漏传等于删除。
@@ -124,6 +131,20 @@ func (s *Service) SetPrivacy(
 	}
 	if items == nil {
 		items = append([]wxopen.PrivacySettingItem{}, cur.SettingList...)
+	} else {
+		seen := make(map[string]bool, len(items))
+		for _, item := range items {
+			key := strings.TrimSpace(item.PrivacyKey)
+			if key == "" || seen[key] || strings.TrimSpace(item.PrivacyText) == "" {
+				return nil, ErrPrivacyItems
+			}
+			seen[key] = true
+		}
+		for _, key := range cur.PrivacyList {
+			if !seen[key] {
+				return nil, ErrPrivacyItems
+			}
+		}
 	}
 
 	if err := s.d.Wx.SetPrivacySetting(ctx, token, owner, items, cur.SDKPrivacy); err != nil {
@@ -135,7 +156,7 @@ func (s *Service) SetPrivacy(
 	// 直接把入参回显会让界面显示的与微信侧存的不一致。
 	ps, err := s.d.Wx.GetPrivacySettingForVersion(ctx, token, wxopen.PrivacyDevelopment)
 	if err != nil {
-		return nil, fmt.Errorf("mpdev.SetPrivacy 回读: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrPrivacyReadback, err)
 	}
 	return ps, nil
 }

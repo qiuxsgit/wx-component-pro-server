@@ -1,8 +1,10 @@
 package adminapi
 
 import (
+	"errors"
 	"net/http"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -547,9 +549,21 @@ func (a *API) mpGetPrivacy(c *gin.Context) {
 	httpx.OK(c, privacyJSON(p))
 }
 
+func (a *API) privacyWriteAllowed(c *gin.Context, action string) bool {
+	if a.recheckOwnership == nil {
+		return true
+	}
+	oplog.SetDetail(c, map[string]any{"action": action})
+	if c.GetHeader("X-Workspace-Request") != "1" {
+		httpx.ErrorL(c, http.StatusBadRequest, "请从工作台提交隐私指引修改")
+		return false
+	}
+	return true
+}
+
 func (a *API) mpUploadPrivacyFile(c *gin.Context) {
 	svc, appID, ok := a.mpService(c)
-	if !ok || !a.allowAuthorizerWrite(c) {
+	if !ok || !a.privacyWriteAllowed(c, "upload") {
 		return
 	}
 	const maxFileBytes = 100 * 1024
@@ -565,6 +579,9 @@ func (a *API) mpUploadPrivacyFile(c *gin.Context) {
 		httpx.ErrorL(c, http.StatusBadRequest, "请选择非空且不超过 100 KB 的 TXT 文件")
 		return
 	}
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
 	id, err := svc.UploadPrivacyFile(c.Request.Context(), appID, header.Filename, file)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
@@ -573,9 +590,11 @@ func (a *API) mpUploadPrivacyFile(c *gin.Context) {
 	httpx.OK(c, gin.H{"ext_file_media_id": id})
 }
 
+var privacyPeriod = regexp.MustCompile(`^[1-9][0-9]*天$`)
+
 func (a *API) mpSetPrivacy(c *gin.Context) {
 	svc, appID, ok := a.mpService(c)
-	if !ok {
+	if !ok || !a.privacyWriteAllowed(c, "save") {
 		return
 	}
 	var req struct {
@@ -600,6 +619,19 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		return
 	}
 
+	if a.recheckOwnership != nil {
+		o := &req.OwnerSetting
+		if strings.TrimSpace(o.ContactEmail+o.ContactPhone+o.ContactQQ+o.ContactWeixin) == "" || strings.TrimSpace(o.NoticeMethod) == "" {
+			httpx.ErrorL(c, http.StatusBadRequest, "请填写至少一种联系方式和通知方式")
+			return
+		}
+		o.StoreExpire = strings.TrimSpace(o.StoreExpire)
+		if o.StoreExpire != "" && !privacyPeriod.MatchString(o.StoreExpire) {
+			httpx.ErrorL(c, http.StatusBadRequest, "保存期限请填写正整数天数，例如 30天，或留空")
+			return
+		}
+	}
+
 	var items []wxopen.PrivacySettingItem
 	if req.SettingList != nil {
 		items = make([]wxopen.PrivacySettingItem, 0, len(req.SettingList))
@@ -622,6 +654,14 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		NoticeMethod:         req.OwnerSetting.NoticeMethod,
 		StoreExpireTimestamp: req.OwnerSetting.StoreExpire,
 	}, items)
+	if errors.Is(err, mpdev.ErrPrivacyItems) {
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if a.recheckOwnership != nil && errors.Is(err, mpdev.ErrPrivacyReadback) {
+		httpx.OK(c, gin.H{"readback_failed": true})
+		return
+	}
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return

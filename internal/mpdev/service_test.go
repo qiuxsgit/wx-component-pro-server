@@ -480,3 +480,32 @@ func TestCommitSaveFailureIsNotRetryable(t *testing.T) {
 	_, err := svc.Commit(t.Context(), testAppID, mpdev.CommitInput{TemplateID: 99})
 	mustErrIs(t, err, mpdev.ErrCommitSave)
 }
+
+func TestSetPrivacyExplicitItems(t *testing.T) {
+	for _, tc := range []struct {
+		detected []string
+		items    []wxopen.PrivacySettingItem
+		valid    bool
+	}{
+		{nil, []wxopen.PrivacySettingItem{}, true},
+		{[]string{"Album"}, []wxopen.PrivacySettingItem{{PrivacyKey: "Album", PrivacyText: "保存图片"}}, true},
+		{[]string{"Album"}, []wxopen.PrivacySettingItem{}, false},
+		{nil, []wxopen.PrivacySettingItem{{PrivacyKey: "Album", PrivacyText: " "}}, false},
+		{nil, []wxopen.PrivacySettingItem{{PrivacyKey: "Album", PrivacyText: "保存"}, {PrivacyKey: "Album", PrivacyText: "上传"}}, false},
+	} {
+		wx := &fakeWx{privacy: &wxopen.PrivacySetting{PrivacyList: tc.detected, SDKPrivacy: []byte("[]")}}
+		svc := newService(t, wx, &fakeVersions{})
+		_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, tc.items)
+		if (err == nil) != tc.valid || (wx.setPrivacyIn != nil) != tc.valid || tc.valid && string(wx.setPrivacySDK) != "[]" {
+			t.Errorf("%+v err=%v items=%v sdk=%s", tc, err, wx.setPrivacyIn, wx.setPrivacySDK)
+		}
+	}
+}
+
+func TestSetPrivacyReadbackFailure(t *testing.T) {
+	wx := &fakeWx{readbackErr: context.DeadlineExceeded}
+	svc := newService(t, wx, &fakeVersions{})
+	_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, nil)
+	mustErrIs(t, err, mpdev.ErrPrivacyReadback)
+	mustErrIs(t, err, context.DeadlineExceeded)
+}

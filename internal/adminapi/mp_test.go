@@ -443,3 +443,59 @@ func TestMPCategoryFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspacePrivacyWrites(t *testing.T) {
+	fake := &fakeMPDev{}
+	a := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{initialized: true, mpdev: fake}, Logger: slog.Default()})
+	allowed := true
+	h := a.TenantAuthorizers().WithWriteChecks(func(c *gin.Context) bool {
+		if !allowed {
+			httpx.ErrorL(c, 403, "账号已移出工作空间")
+		}
+		return allowed
+	}, nil)
+	r := gin.New()
+	for _, route := range h.Routes("member", nil) {
+		if route.Method == "POST" && strings.HasPrefix(route.Path, "/privacy") {
+			r.POST("/:appid"+route.Path, route.Handler)
+		}
+	}
+	for _, tc := range []struct {
+		header string
+		owns   bool
+		want   int
+	}{{"", true, 400}, {"1", false, 403}, {"1", true, 200}} {
+		allowed = tc.owns
+		for _, path := range []string{"/privacy", "/privacy/file"} {
+			var body bytes.Buffer
+			contentType := "application/json"
+			if path == "/privacy" {
+				body.WriteString(`{"owner_setting":{"contact_qq":"123","notice_method":"公告"},"setting_list":[]}`)
+			} else {
+				form := multipart.NewWriter(&body)
+				part, err := form.CreateFormFile("file", "extra.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := part.Write(make([]byte, 100*1024)); err != nil {
+					t.Fatal(err)
+				}
+				if err := form.Close(); err != nil {
+					t.Fatal(err)
+				}
+				contentType = form.FormDataContentType()
+			}
+			req := httptest.NewRequest("POST", "/"+mpAppID+path, &body)
+			req.Header.Set("X-Workspace-Request", tc.header)
+			req.Header.Set("Content-Type", contentType)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if e := decode(t, w); e.Code != tc.want {
+				t.Fatalf("%s %+v got %+v", path, tc, e)
+			}
+		}
+		if (fake.lastPrivacy != nil) != (tc.want == 200) {
+			t.Fatalf("unexpected write: %+v", tc)
+		}
+	}
+}

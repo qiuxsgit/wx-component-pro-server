@@ -43,6 +43,8 @@ func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Cont
 		{"GET", "/history-versions", member, a.mpHistoryVersions},
 		{"GET", "/qrcode", member, a.mpQRCode},
 		{"GET", "/privacy", member, a.mpGetPrivacy},
+		{"POST", "/privacy", tenantperm.MPPrivacyManage, a.mpSetPrivacy},
+		{"POST", "/privacy/file", tenantperm.MPPrivacyManage, a.mpUploadPrivacyFile},
 		{"GET", "/endpoint", tenantperm.DispatchManage, func(c *gin.Context) { id := tenantID(c); a.getEndpointFor(c, &id) }},
 		{"POST", "/audit", tenantperm.MPAudit, func(c *gin.Context) { a.mpSubmitAudit(c, h.canRelease) }},
 		{"PUT", "/versions/:id/auto-release", tenantperm.MPRelease, a.mpSetAutoRelease},

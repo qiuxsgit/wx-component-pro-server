@@ -70,6 +70,7 @@ const (
 	AccessKeyManage         Key = "access_key.manage"
 	OplogView               Key = "oplog.view"
 	MPCodeCommit            Key = "mp.code.commit"
+	MPPrivacyManage         Key = "mp.privacy.manage"
 	MPProfileManage         Key = "mp.profile.manage"
 	MPCategoryManage        Key = "mp.category.manage"
 	MPAudit                 Key = "mp.audit"
@@ -129,6 +130,7 @@ var catalog = []Permission{
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},
 	{MPProfileManage, "管理小程序基本信息", RoleUser, true, false},
+	{MPPrivacyManage, "管理小程序隐私保护指引", RoleUser, true, false},
 	{MPCategoryManage, "管理小程序服务类目和资质", RoleUser, true, false},
 	{MPAudit, "提审、撤回审核、与微信校准", RoleUser, true, true},
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
