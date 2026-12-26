@@ -211,3 +211,48 @@ func TestOwnershipLifecycle(t *testing.T) {
 		t.Fatal("deleted tenant", err)
 	}
 }
+
+func TestReclaimFiling(t *testing.T) {
+	db := testdb.Open(t)
+	ctx := t.Context()
+	r := authorizer.NewRepository(db, testdb.IDGen(t, db, "authorizer"))
+	const app = "filing_reclaim"
+	a, b := int64(-63112), int64(-63113)
+	for _, tid := range []int64{a, b} {
+		testdb.Exec(t, db, "INSERT INTO tenant(id,name,owner_account_id,created_at,updated_at) VALUES (?,'filing',1,NOW(6),NOW(6))", tid)
+		t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM tenant WHERE id=?", tid) })
+	}
+	testdb.Exec(t, db, "INSERT INTO authorizer(id,appid,account_type,tenant_id,tenant_bound_at,unauthorized_at,created_at,updated_at) VALUES (?, ?,2,?,NOW(6)-INTERVAL 2 DAY,NOW(6)-INTERVAL 1 DAY,NOW(6),NOW(6))", a, app, a)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM authorizer WHERE appid=?", app) })
+	testdb.Exec(t, db, "INSERT INTO member_authorizer(id,tenant_id,account_id,authorizer_appid,created_at,updated_at) VALUES(?,?,1,?,NOW(6),NOW(6))", a, a, app)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM member_authorizer WHERE authorizer_appid=?", app) })
+	var bound time.Time
+	if err := db.QueryRow("SELECT tenant_bound_at FROM authorizer WHERE appid=?", app).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "INSERT INTO mp_filing_application(id,tenant_id,appid,active_appid,ownership,kind,state) VALUES (?,?,?,?,?,'combined','pending')", a, a, app, app, bound.UnixMicro())
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM mp_filing_application WHERE appid=?", app) })
+	for _, fn := range []func(context.Context, string, *int64) (authorizer.OwnershipChange, error){r.ClaimOwnership, r.ClaimOwnershipForPlatform, r.MoveOwnership} {
+		if ch, err := fn(ctx, app, &b); !errors.Is(err, authorizer.ErrFilingActive) || ch.Previous != nil {
+			t.Fatalf("cross-tenant claim leaked owner or succeeded: %+v %v", ch, err)
+		}
+	}
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET sending=1,state='submitting' WHERE id=?", a)
+	if _, err := r.ClaimOwnership(ctx, app, &a); err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	var assignments int
+	if err := db.QueryRow("SELECT tenant_bound_at,ownership,(SELECT COUNT(*) FROM member_authorizer WHERE authorizer_appid=?) FROM authorizer JOIN mp_filing_application ON active_appid=authorizer.appid WHERE authorizer.appid=?", app, app).Scan(&bound, &got, &assignments); err != nil || got != bound.UnixMicro() || assignments != 0 {
+		t.Fatalf("reclaim: %d %s %d %v", got, bound, assignments, err)
+	}
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET state='draft',sending=0,snapshot_enc='old' WHERE id=?", a)
+	testdb.Exec(t, db, "UPDATE authorizer SET unauthorized_at=tenant_bound_at+INTERVAL 1 MICROSECOND WHERE appid=?", app)
+	if _, err := r.ClaimOwnershipForPlatform(ctx, app, &b); err != nil {
+		t.Fatal(err)
+	}
+	var cleared bool
+	if err := db.QueryRow("SELECT active_appid IS NULL AND snapshot_enc IS NULL AND state='discarded' FROM mp_filing_application WHERE id=?", a).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("old draft retained: %v", err)
+	}
+}

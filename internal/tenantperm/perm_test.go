@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 31 {
-		t.Errorf("清单有 %d 项，want 31", len(seen))
+	if len(seen) != 34 {
+		t.Errorf("清单有 %d 项，want 34", len(seen))
 	}
 }
 
@@ -153,5 +153,24 @@ func TestOAOptInPermissions(t *testing.T) {
 		if !ok || p.DefaultAdmin || p.DefaultUser || !tenantperm.Grantable(key, tenantperm.RoleAdmin) || !tenantperm.Grantable(key, tenantperm.RoleUser) {
 			t.Errorf("expected opt-in for both roles: %s", key)
 		}
+	}
+}
+
+func TestFilingPermissions(t *testing.T) {
+	for _, key := range []tenantperm.Key{tenantperm.MPFilingManage, tenantperm.MPMaterialView, tenantperm.MPMaterialDelete} {
+		p, ok := tenantperm.Lookup(key)
+		if !ok || p.DefaultAdmin || p.DefaultUser || !tenantperm.Grantable(key, tenantperm.RoleAdmin) || tenantperm.Grantable(key, tenantperm.RoleUser) != (key != tenantperm.MPMaterialDelete) {
+			t.Errorf("unexpected opt-in permission %+v", p)
+		}
+	}
+	both := []tenantperm.Key{tenantperm.MPMaterialView, tenantperm.MPMaterialDelete}
+	if _, err := tenantperm.Normalize(tenantperm.RoleAdmin, both); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tenantperm.Normalize(tenantperm.RoleUser, both); !errors.Is(err, tenantperm.ErrNotGrantable) {
+		t.Fatalf("user can delete: %v", err)
+	}
+	if _, err := tenantperm.Normalize(tenantperm.RoleAdmin, both[1:]); !errors.Is(err, tenantperm.ErrNotGrantable) {
+		t.Fatalf("delete without view: %v", err)
 	}
 }

@@ -1,0 +1,110 @@
+package mpfiling
+
+import (
+	"testing"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+func TestDraftIdentityChange(t *testing.T) {
+	old := wxopen.FilingPrincipal{Name: "甲", Mobile: "13800000000", CertificateType: 1, CertificateNumber: "1234567890", CertificateValidityDateEnd: "20301231"}
+	for _, field := range []string{"name", "type", "number", "mobile", "address"} {
+		t.Run(field, func(t *testing.T) {
+			a := application{VerifyTaskID: "verify", Refs: map[string]string{"applet_principal": "42", "applet_front": "43", "applet_back": "44", "subject_front": "45"}}
+			a.Form.ICPApplets.PrincipalInfo = old
+			a.SMSVerified = true
+			next := a.Form
+			p := &next.ICPApplets.PrincipalInfo
+			p.CertificateNumber = mask(p.CertificateNumber)
+			p.Mobile = mask(p.Mobile)
+			switch field {
+			case "name":
+				p.Name = "乙"
+			case "type":
+				p.CertificateType = 2
+			case "number":
+				p.CertificateNumber = "0987654321"
+			case "mobile":
+				p.Mobile = "13900000000"
+			case "address":
+				next.ICPSubject.BaseInfo.Address = "新地址"
+			}
+			if err := a.edit(next); err != nil {
+				t.Fatal(err)
+			}
+			got := a.Form.ICPApplets.PrincipalInfo
+			if field == "address" {
+				if got != old || a.VerifyTaskID != "verify" || a.Refs["applet_front"] != "43" || !a.SMSVerified {
+					t.Fatal("unrelated edit changed identity")
+				}
+				return
+			}
+			if a.SMSVerified || a.Refs["applet_principal"] != "" || a.Refs["subject_front"] != "45" {
+				t.Fatal("identity reuse or sms not invalidated")
+			}
+			if field == "mobile" {
+				if got.Mobile != p.Mobile || a.Refs["applet_front"] != "43" {
+					t.Fatal("mobile replacement")
+				}
+				return
+			}
+			if got.Mobile == old.Mobile || a.VerifyTaskID != "" || a.Refs["applet_front"] != "" || a.Refs["applet_back"] != "" || got.CertificateNumber == old.CertificateNumber || got.CertificateValidityDateEnd != "" {
+				t.Fatal("old identity survived")
+			}
+		})
+	}
+}
+
+func TestDraftMaskedFields(t *testing.T) {
+	var a application
+	a.Form.ICPSubject.PrincipalInfo.Mobile = "13800000000"
+	a.Form.ICPSubject.PrincipalInfo.CertificateNumber = "ABC123456789"
+	a.Form.AuthData.InvoiceInfo = &wxopen.AuthInvoice{VAT: &wxopen.AuthVATInvoice{BankAccount: "100089123456"}}
+	d := a.draft(Scope{Manage: true})
+	if d.Form.AuthData.InvoiceInfo.VAT.BankAccount == "100089123456" || a.Form.AuthData.InvoiceInfo.VAT.BankAccount != "100089123456" {
+		t.Fatal("mask or copy")
+	}
+	if err := a.edit(d.Form); err != nil || a.Form.AuthData.InvoiceInfo.VAT.BankAccount != "100089123456" {
+		t.Fatal("masked round trip", err)
+	}
+	for _, mobile := range []string{"138****0001", "1380", "*****"} {
+		d.Form.ICPSubject.PrincipalInfo.Mobile = mobile
+		if err := a.edit(d.Form); err == nil {
+			t.Errorf("accepted %q", mobile)
+		}
+	}
+}
+
+func TestFilingTerminalSnapshot(t *testing.T) {
+	for _, state := range []string{"passed", "failed", "closed", "pending", "unknown", "refill", "auth_passed_icp_pending"} {
+		a := application{State: state, Reason: "核实已结束", Refs: map[string]string{"license": "1"}, VerifyTaskID: "face"}
+		a.PayURL = "private"
+		terminal, err := a.prepareSave(Scope{Platform: true})
+		want := state == "passed" || state == "failed" || state == "closed"
+		if err != nil || terminal != want || (a.Refs == nil) != want || (a.VerifyTaskID == "") != want || (a.PayURL == "") != want {
+			t.Fatalf("state %s terminal=%v err=%v", state, terminal, err)
+		}
+	}
+	a := application{State: "closed"}
+	if _, err := a.prepareSave(Scope{Platform: true}); err == nil {
+		t.Fatal("no confirmation basis")
+	}
+	a.Reason = "核实已结束"
+	if _, err := a.prepareSave(Scope{}); err == nil {
+		t.Fatal("non-platform closure")
+	}
+}
+
+func TestFilingIdentityAttachments(t *testing.T) {
+	a := application{Refs: map[string]string{"applet_front:1": "123", "subject_front:1": "124"}}
+	a.Media = map[string]string{"applet_front:1": "media"}
+	a.Form.ICPApplets.PrincipalInfo.Name = "甲"
+	next := a.Form
+	next.ICPApplets.PrincipalInfo.Name = "乙"
+	if err := a.edit(next); err != nil {
+		t.Fatal(err)
+	}
+	if a.Refs["applet_front:1"] != "" || a.Media["applet_front:1"] != "" || a.Refs["subject_front:1"] == "" {
+		t.Fatal("attachment survived identity change")
+	}
+}

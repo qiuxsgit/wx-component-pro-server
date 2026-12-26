@@ -36,3 +36,56 @@ CREATE TABLE IF NOT EXISTS open_account_binding (
   UNIQUE KEY uk_open_binding_current (appid,active),
   KEY idx_open_binding_tenant (tenant_id,active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 账号同一时间只有一份在办申请（包括草稿）。终态释放 active_appid，清除敏感快照与引用。
+CREATE TABLE IF NOT EXISTS mp_filing_application (
+  id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  ownership VARCHAR(32) NOT NULL COMMENT 'tenant_bound_at UnixMicro',
+  active_appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  kind VARCHAR(24) NOT NULL,
+  state VARCHAR(32) NOT NULL DEFAULT 'draft',
+  step TINYINT NOT NULL DEFAULT 1,
+  revision BIGINT NOT NULL DEFAULT 1,
+  snapshot_enc MEDIUMTEXT NULL COMMENT '加密表单、微信材料标识、核验及支付链接',
+  material_refs JSON NULL COMMENT '资料位到资料 ID 的映射',
+  sending TINYINT NOT NULL DEFAULT 0 COMMENT '占用本申请引用的全部资料，发送期间不允许改引用或删除',
+  task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  verify_task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  procedure_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  order_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  reason VARCHAR(512) NOT NULL DEFAULT '' COMMENT '仅脱敏结果或平台核实依据',
+  updated_by VARCHAR(128) NOT NULL DEFAULT '',
+  actor_id BIGINT NOT NULL DEFAULT 0,
+  platform TINYINT NOT NULL DEFAULT 0,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_filing_active (active_appid),
+  KEY idx_filing_history (tenant_id,appid,ownership,updated_at),
+  KEY idx_filing_task (appid,task_id),
+  KEY idx_filing_verify (appid,verify_task_id),
+  KEY idx_filing_procedure (appid,procedure_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mp_filing_material (
+  id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  category VARCHAR(32) NOT NULL COMMENT 'subject、person、file',
+  purpose VARCHAR(64) NOT NULL,
+  file_id BIGINT NULL,
+  source_id BIGINT NULL COMMENT '来源申请',
+  source_slot VARCHAR(64) NOT NULL DEFAULT '',
+  source_revision BIGINT NOT NULL DEFAULT 0,
+  content_enc MEDIUMTEXT NULL COMMENT '加密资料及原件元数据',
+  state VARCHAR(24) NOT NULL DEFAULT 'active' COMMENT 'active、deleting、deleted',
+  actor_id BIGINT NOT NULL DEFAULT 0,
+  platform TINYINT NOT NULL DEFAULT 0,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_filing_file (tenant_id,category,file_id),
+  UNIQUE KEY uk_filing_source (tenant_id,source_id,source_slot,source_revision),
+  KEY idx_filing_material_list (tenant_id,state,category,updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

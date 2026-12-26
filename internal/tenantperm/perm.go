@@ -74,6 +74,9 @@ const (
 	MPPrivacyManage         Key = "mp.privacy.manage"
 	MPProfileManage         Key = "mp.profile.manage"
 	MPCategoryManage        Key = "mp.category.manage"
+	MPFilingManage          Key = "mp.filing.manage"
+	MPMaterialView          Key = "mp.material.view"
+	MPMaterialDelete        Key = "mp.material.delete"
 	MPAudit                 Key = "mp.audit"
 	MPRelease               Key = "mp.release"
 	DispatchManage          Key = "dispatch.manage"
@@ -134,6 +137,9 @@ var catalog = []Permission{
 	{MPProfileManage, "管理小程序基本信息", RoleUser, true, false},
 	{MPPrivacyManage, "管理小程序隐私保护指引", RoleUser, true, false},
 	{MPCategoryManage, "管理小程序服务类目和资质", RoleUser, true, false},
+	{MPFilingManage, "办理小程序认证和备案", RoleUser, false, false},
+	{MPMaterialView, "查看和复用认证备案资料", RoleUser, false, false},
+	{MPMaterialDelete, "删除认证备案资料", RoleAdmin, false, false},
 	{MPAudit, "提审、撤回审核、与微信校准", RoleUser, true, true},
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
@@ -213,6 +219,9 @@ func Normalize(r Role, keys []Key) ([]Key, error) {
 			return nil, fmt.Errorf("%w: %s 不能授予 %s", ErrNotGrantable, k, r)
 		}
 		want[k] = true
+	}
+	if want[MPMaterialDelete] && !want[MPMaterialView] {
+		return nil, fmt.Errorf("%w: 删除认证备案资料需同时授予查看权限", ErrNotGrantable)
 	}
 	out := make([]Key, 0, len(want))
 	for _, p := range catalog {

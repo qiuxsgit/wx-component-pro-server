@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
@@ -11,6 +12,7 @@ import (
 )
 
 var (
+	ErrFilingActive   = errors.New("该账号存在未结束的认证或备案业务")
 	ErrOwnedByOther   = errors.New("授权方已被其他租户管理")
 	ErrTenantDisabled = errors.New("租户已停用")
 )
@@ -79,7 +81,7 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	var authStatus, accountType int8
 	readOwner := func() error {
 		return tx.QueryRowContext(ctx, `SELECT tenant_id, COALESCE(unauthorized_at > tenant_bound_at, FALSE),auth_status,account_type,tenant_bound_at
-			FROM authorizer WHERE appid=? FOR UPDATE`, appID).Scan(&change.Previous, &stale, &authStatus, &accountType, &previousBoundAt)
+			FROM authorizer WHERE appid=? AND CAST(appid AS BINARY)=? FOR UPDATE`, appID, appID).Scan(&change.Previous, &stale, &authStatus, &accountType, &previousBoundAt)
 	}
 	err = readOwner()
 	if errors.Is(err, sql.ErrNoRows) && (action == claim || action == platformClaim) {
@@ -113,14 +115,17 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 			change.Current = change.Previous
 			return change, tx.Commit()
 		}
-		if change.Previous != nil && !same && !stale {
-			return change, ErrOwnedByOther
-		}
 	case unbind:
 		if !same {
 			return change, ErrNotFound
 		}
 		change.Current = nil
+	}
+	if err := guardFiling(ctx, tx, appID, change, previousBoundAt, stale, authStatus); err != nil {
+		return OwnershipChange{}, err
+	}
+	if (action == claim || action == platformClaim) && change.Previous != nil && !same && !stale {
+		return change, ErrOwnedByOther
 	}
 	now := time.Now()
 	var boundAt *time.Time
@@ -139,6 +144,19 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	if err != nil {
 		return change, err
 	}
+	if same && stale && change.Current != nil {
+		// 以数据库实际存下的微秒时间作为新版本，旧成员分配不自动恢复。
+		var rebound time.Time
+		if err = tx.QueryRowContext(ctx, `SELECT tenant_bound_at FROM authorizer WHERE appid=? AND tenant_id=? AND (unauthorized_at IS NULL OR unauthorized_at<=tenant_bound_at)`, appID, *tid).Scan(&rebound); err != nil {
+			return OwnershipChange{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE mp_filing_application SET ownership=?,revision=revision+1,updated_at=NOW(6) WHERE active_appid=? AND tenant_id=?`, strconv.FormatInt(rebound.UnixMicro(), 10), appID, *tid); err != nil {
+			return change, err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM member_authorizer WHERE authorizer_appid=?", appID); err != nil {
+			return change, err
+		}
+	}
 	if change.Previous != nil && (change.Current == nil || !same) {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM project_authorizer WHERE appid=?", appID); err != nil {
 			return change, err
@@ -154,4 +172,33 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 		}
 	}
 	return change, tx.Commit()
+}
+
+// 与提交事务共用授权方行锁，再读该账号唯一在办申请。只有未发起的草稿可以随迁移失效。
+func guardFiling(ctx context.Context, tx *sql.Tx, appid string, change OwnershipChange, bound *time.Time, stale bool, authStatus int8) error {
+	var tid int64
+	var state, ownership string
+	var sending bool
+	err := tx.QueryRowContext(ctx, `SELECT tenant_id,ownership,state,sending FROM mp_filing_application WHERE active_appid=? FOR UPDATE`, appid).Scan(&tid, &ownership, &state, &sending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if change.Previous == nil || tid != *change.Previous || bound == nil || ownership != strconv.FormatInt(bound.UnixMicro(), 10) {
+		return ErrFilingActive
+	}
+	if change.Current != nil && *change.Current == tid {
+		if stale && authStatus != AuthStatusAuthorized {
+			return ErrFilingActive
+		}
+		return nil
+	}
+	if state != "draft" || sending {
+		return ErrFilingActive
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE mp_filing_application SET active_appid=NULL,state='discarded',snapshot_enc=NULL,material_refs=NULL,
+ revision=revision+1,updated_at=NOW(6) WHERE active_appid=?`, appid)
+	return err
 }
