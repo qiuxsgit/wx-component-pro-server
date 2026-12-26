@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,6 +35,8 @@ func (h TenantAuthorizers) draftTarget(c *gin.Context) (MPDevService, string, bo
 		httpx.ErrorS(c, httpx.SubNotFound, "授权方不存在")
 	case err != nil:
 		httpx.Fail(c, http.StatusInternalServerError, "读取目标小程序失败", err)
+	case p.AuthStatus != authorizer.AuthStatusAuthorized:
+		httpx.ErrorS(c, httpx.SubNeedReauth, "目标小程序授权已失效，请重新授权")
 	case p.AccountType != 2:
 		upstreamerr.MPFail(c, mpdev.ErrNotMiniProgram)
 	default:
@@ -105,6 +108,15 @@ func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck fu
 		httpx.ErrorL(c, http.StatusBadRequest, "请填写有效版本号和草稿信息")
 		return
 	}
+	req.UserVersion = strings.TrimSpace(req.UserVersion)
+	if utf8.RuneCountInString(req.UserVersion) > 64 {
+		httpx.ErrorL(c, http.StatusBadRequest, "版本号不能超过 64 个字符")
+		return
+	}
+	if utf8.RuneCountInString(req.UserDesc) > 512 {
+		httpx.ErrorL(c, http.StatusBadRequest, "版本说明不能超过 512 个字符")
+		return
+	}
 	ext := map[string]json.RawMessage{}
 	if req.ExtJSON != "" && (json.Unmarshal([]byte(req.ExtJSON), &ext) != nil || ext == nil) {
 		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置必须是 JSON 对象")
@@ -114,6 +126,10 @@ func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck fu
 	encoded, err := json.Marshal(ext)
 	if err != nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置无效")
+		return
+	}
+	if len(encoded) > 65535 {
+		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置含目标 AppID 不能超过 65535 字节")
 		return
 	}
 	item, _ := h.api.importTemplate(c, req.templateDraftInput, 0, &tid)
@@ -144,7 +160,7 @@ func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck fu
 		return
 	}
 	_, err = svc.Commit(ctx, appID, mpdev.CommitInput{
-		TemplateID: id, UserVersion: strings.TrimSpace(req.UserVersion),
+		TemplateID: id, UserVersion: req.UserVersion,
 		UserDesc: req.UserDesc, ExtJSON: string(encoded),
 	})
 	status, message := "committed", "体验版已提交"

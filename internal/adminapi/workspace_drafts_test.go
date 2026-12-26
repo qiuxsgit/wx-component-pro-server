@@ -3,6 +3,7 @@ package adminapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -23,7 +24,26 @@ import (
 
 const draftBody = `{"draft_id":"0","draft_created_at":55,"project_id":"3","user_version":"edited","user_desc":"new","ext_json":"{\"extAppid\":\"forged\",\"ext\":{\"n\":42}}"}`
 
-func draftFixture(t *testing.T, recheck func(*gin.Context) bool) (*gin.Engine, sqlmock.Sqlmock, *fakeMPDev) {
+type draftSpy struct {
+	*fakeMPDev
+	draftCalls int
+}
+
+func (s *draftSpy) Drafts(ctx context.Context) ([]wxopen.TemplateDraft, error) {
+	s.draftCalls++
+	return s.fakeMPDev.Drafts(ctx)
+}
+
+type draftRegistry struct {
+	*fakeRegistry
+	svc *draftSpy
+}
+
+func (r draftRegistry) MPDev(context.Context) (adminapi.MPDevService, error) {
+	return r.svc, nil
+}
+
+func draftFixture(t *testing.T, recheck func(*gin.Context) bool) (*gin.Engine, sqlmock.Sqlmock, *draftSpy) {
 	t.Helper()
 	db, m, err := sqlmock.New()
 	if err != nil {
@@ -39,12 +59,16 @@ func draftFixture(t *testing.T, recheck func(*gin.Context) bool) (*gin.Engine, s
 		}
 	})
 	svc := &fakeMPDev{drafts: []wxopen.TemplateDraft{{DraftID: 0, CreateTime: 55, SourceMiniprogramAppID: "source", UserVersion: "original"}, {DraftID: 1, CreateTime: 55, SourceMiniprogramAppID: "hidden"}, {DraftID: 2, CreateTime: 55}}}
-	reg := &fakeRegistry{initialized: true, mpdev: svc, authorizers: &fakeAuthorizers{profiles: []*authorizer.Profile{{AppID: "target", AccountType: 2}}}}
+	spy := &draftSpy{fakeMPDev: svc}
+	reg := draftRegistry{fakeRegistry: &fakeRegistry{initialized: true, authorizers: &fakeAuthorizers{profiles: []*authorizer.Profile{
+		{AppID: "target", AccountType: 2, AuthStatus: authorizer.AuthStatusAuthorized},
+		{AppID: "revoked", AccountType: 2, AuthStatus: authorizer.AuthStatusUnauthorized},
+	}}}, svc: spy}
 	h := adminapi.New(adminapi.Deps{Registry: reg, TemplatePolicies: mpdev.NewTemplateProjectRepository(db, idgen.New(cache.NewLocal(), 1, 1)), Logger: slog.Default()}).TenantAuthorizers()
 	r := gin.New()
 	r.GET("/:appid/drafts", func(c *gin.Context) { h.TemplateDrafts(c, 7) })
 	r.POST("/:appid/submit", func(c *gin.Context) { h.ImportAndCommit(c, 7, recheck) })
-	return r, m, svc
+	return r, m, spy
 }
 
 func projectRows() *sqlmock.Rows {
@@ -199,5 +223,43 @@ func TestWorkspaceImportConcurrentAndUnknown(t *testing.T) {
 				t.Fatalf("%+v", e)
 			}
 		})
+	}
+}
+
+func TestWorkspaceDraftsRejectRevokedTarget(t *testing.T) {
+	r, _, svc := draftFixture(t, nil)
+	for _, e := range []envelope{
+		decode(t, do(r, "GET", "/revoked/drafts", "")),
+		decode(t, do(r, "POST", "/revoked/submit", draftBody)),
+	} {
+		if e.SubCode != httpx.SubNeedReauth || svc.draftCalls != 0 || svc.addCalls != 0 {
+			t.Errorf("response=%+v drafts=%d adds=%d", e, svc.draftCalls, svc.addCalls)
+		}
+	}
+}
+
+func TestWorkspaceImportStorageLimits(t *testing.T) {
+	r, m, svc := draftFixture(t, func(*gin.Context) bool { return true })
+	version, desc := strings.Repeat("版", 64), strings.Repeat("新", 512)
+	padding := strings.Repeat("x", 65535-len(`{"extAppid":"target","x":"中"}`))
+	body := func(v, d, p string) string {
+		return fmt.Sprintf(`{"draft_id":"0","draft_created_at":55,"project_id":"3","user_version":" %s ","user_desc":"%s","ext_json":"{\"x\":\"中%s\"}"}`, v, d, p)
+	}
+	for _, tc := range []struct{ input, message string }{
+		{body(version+"a", desc, padding), "版本号不能超过 64 个字符"},
+		{body(version, desc+"a", padding), "版本说明不能超过 512 个字符"},
+		{body(version, desc, padding+"a"), "扩展配置含目标 AppID 不能超过 65535 字节"},
+	} {
+		e := decode(t, do(r, "POST", "/target/submit", tc.input))
+		if e.Code != 400 || e.Message != tc.message || svc.draftCalls != 0 || svc.addCalls != 0 {
+			t.Errorf("want %s, got %+v", tc.message, e)
+		}
+	}
+	expectDraftProject(m)
+	m.ExpectQuery("FROM template_import WHERE draft_id").WithArgs(0, 55, 0).WillReturnRows(importRows().AddRow(1, 0, 55, 0, 3, "original", "source", "[]", 1, 99, time.Now()))
+	expectBinding(m, 3)
+	e := decode(t, do(r, "POST", "/target/submit", body(version, desc, padding)))
+	if e.Code != 200 || svc.lastCommit.UserVersion != version || svc.lastCommit.UserDesc != desc || len(svc.lastCommit.ExtJSON) != 65535 {
+		t.Fatalf("boundary: %+v", e)
 	}
 }
