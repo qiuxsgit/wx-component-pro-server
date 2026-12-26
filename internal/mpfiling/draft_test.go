@@ -172,3 +172,25 @@ func TestFilingRemoveSubject(t *testing.T) {
 		t.Fatal("removed subject retained identity")
 	}
 }
+
+func TestFilingSubjectKeepsFreshPeople(t *testing.T) {
+	var a application
+	a.Form.ICPSubject.BaseInfo.Name = "初始"
+	a.Form.ICPSubject.PrincipalInfo = wxopen.FilingPrincipal{Name: "旧负责人", CertificateNumber: "12345678", Mobile: "13800000000"}
+	next := a.draft(Scope{Manage: true}).Form
+	next.ICPSubject.OrganizeInfo.CertificateNumber = "NEW"
+	next.ICPSubject.PrincipalInfo.Name = "新负责人"
+	next.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "新法人", CertificateNumber: "23456789"}
+	next.ICPApplets.PrincipalInfo = wxopen.FilingPrincipal{Name: "首次填写", Mobile: "13900000000", CertificateNumber: "99887766"}
+	next.AuthData.ContactInfo = wxopen.AuthContact{Name: "新联系人", Mobile: "13600000000"}
+	if err := a.edit(next); err != nil {
+		t.Fatal(err)
+	}
+	p := a.Form.ICPSubject.PrincipalInfo
+	if p.Name != "新负责人" || p.CertificateNumber != "" || p.Mobile != "" {
+		t.Fatal("lost new name or kept old masked values")
+	}
+	if a.Form.ICPSubject.LegalPersonInfo == nil || *a.Form.ICPSubject.LegalPersonInfo != *next.ICPSubject.LegalPersonInfo || a.Form.ICPApplets.PrincipalInfo != next.ICPApplets.PrincipalInfo || a.Form.AuthData.ContactInfo != next.AuthData.ContactInfo {
+		t.Fatal("discarded new people")
+	}
+}

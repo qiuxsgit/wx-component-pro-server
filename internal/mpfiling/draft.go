@@ -117,6 +117,10 @@ func (a *application) changePrincipal(role string, old wxopen.FilingPrincipal, p
 	if !hadProof && before == len(a.Refs) && (old.Name == "" || old.Name == p.Name) && (old.CertificateType == 0 || old.CertificateType == p.CertificateType) {
 		return
 	}
+	clearInheritedProof(old, p)
+}
+
+func clearInheritedProof(old wxopen.FilingPrincipal, p *wxopen.FilingPrincipal) {
 	if old.Mobile == p.Mobile {
 		p.Mobile = ""
 	}
@@ -137,12 +141,36 @@ func (a *application) changePrincipal(role string, old wxopen.FilingPrincipal, p
 	}
 }
 
-// 只清本申请中的人员及证明，独立资料留在原工作空间。
-func (a *application) clearSubjectLinks(f *wxopen.CombinedData) {
-	f.ICPSubject.LegalPersonInfo = nil
-	f.ICPSubject.PrincipalInfo = wxopen.FilingPrincipal{}
-	f.ICPApplets.PrincipalInfo = wxopen.FilingPrincipal{}
-	f.AuthData.ContactInfo = wxopen.AuthContact{}
+// 主体变更只清除沿用的人员和证明。同次录入的新人员应随表单保存。
+func (a *application) clearSubjectLinks(old wxopen.CombinedData, f *wxopen.CombinedData) {
+	clearPerson := func(before wxopen.FilingPrincipal, p *wxopen.FilingPrincipal) {
+		if before.Name == p.Name && before.CertificateNumber == p.CertificateNumber {
+			p.Name = ""
+			if before.CertificateType == p.CertificateType {
+				p.CertificateType = 0
+			}
+		}
+		clearInheritedProof(before, p)
+	}
+	clearPerson(old.ICPSubject.PrincipalInfo, &f.ICPSubject.PrincipalInfo)
+	clearPerson(old.ICPApplets.PrincipalInfo, &f.ICPApplets.PrincipalInfo)
+	if before, after := old.ICPSubject.LegalPersonInfo, f.ICPSubject.LegalPersonInfo; before != nil && after != nil {
+		if *before == *after {
+			f.ICPSubject.LegalPersonInfo = nil
+		} else if before.CertificateNumber == after.CertificateNumber {
+			after.CertificateNumber = ""
+		}
+	}
+	contact := &f.AuthData.ContactInfo
+	if old.AuthData.ContactInfo.Name == contact.Name {
+		contact.Name = ""
+	}
+	if old.AuthData.ContactInfo.Email == contact.Email {
+		contact.Email = ""
+	}
+	if old.AuthData.ContactInfo.Mobile == contact.Mobile {
+		contact.Mobile = ""
+	}
 	for _, slot := range []string{
 		"license", "legal_person", "contact", "holding_photo",
 		"subject_principal", "subject_front", "subject_back", "subject_authorization",
@@ -191,9 +219,7 @@ func (a *application) edit(next wxopen.CombinedData) error {
 			if before.CertificateNumber == after.CertificateNumber {
 				after.CertificateNumber = ""
 			}
-			if old.ICPSubject != (wxopen.FilingSubject{}) || old.ICPApplets.PrincipalInfo != (wxopen.FilingPrincipal{}) || old.AuthData.ContactInfo != (wxopen.AuthContact{}) || len(a.Refs) > 0 {
-				a.clearSubjectLinks(&next)
-			}
+			a.clearSubjectLinks(old, &next)
 		}
 	}
 	if old.AuthData.ContactInfo != next.AuthData.ContactInfo {
@@ -243,13 +269,15 @@ func (r *Repository) SaveDraft(ctx context.Context, s Scope, in DraftInput) (Dra
 		if !a.editable() {
 			return ErrConflict
 		}
+		previous := a.Form
 		if err := a.edit(in.Form); err != nil {
 			return err
 		}
 		a.Step = in.Step
 		// 先移除原主体，再按资料 ID 加锁，保证同次显式选择的人员不会因排序被清掉。
 		if id := in.Reuse["subject"]; id != "" && id != a.Refs["subject"] {
-			a.removeSlot("subject")
+			a.unbind("subject")
+			a.clearSubjectLinks(previous, &a.Form)
 		}
 		for _, slot := range in.Remove {
 			if _, ok := in.Reuse[slot]; ok {
@@ -394,7 +422,7 @@ func (a *application) useProfile(slot, from string, profile wxopen.CombinedData)
 func (a *application) removeSlot(slot string) {
 	a.unbind(slot)
 	if slot == "subject" {
-		a.clearSubjectLinks(&a.Form)
+		a.clearSubjectLinks(a.Form, &a.Form)
 	}
 	if profileCategory(slot) != "" {
 		a.useProfile(slot, slot, wxopen.CombinedData{})

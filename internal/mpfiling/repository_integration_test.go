@@ -309,3 +309,26 @@ func TestFilingPartialIdentitySave(t *testing.T) {
 		t.Fatal("partial identity retained verification", err)
 	}
 }
+
+func TestFilingSubjectAutosave(t *testing.T) {
+	_, r, s := filingDB(t)
+	ctx := t.Context()
+	in := mpfiling.DraftInput{Kind: "combined", Step: 1}
+	in.Form.ICPSubject.BaseInfo.Name = "主体名称"
+	d, err := r.SaveDraft(ctx, s, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ID, in.Revision, in.Form = d.ID, d.Revision, d.Form
+	in.Form.ICPSubject.OrganizeInfo.CertificateNumber = "NEW123"
+	in.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "法人", CertificateNumber: "987654321"}
+	in.Form.ICPSubject.PrincipalInfo = wxopen.FilingPrincipal{Name: "负责人", Mobile: "13800000000", CertificateNumber: "12345678"}
+	d, err = r.SaveDraft(ctx, s, in)
+	if err != nil || d.Refs["legal_person"] == "" {
+		t.Fatal("new legal person was not saved", err)
+	}
+	d, err = r.GetDraft(ctx, s)
+	if err != nil || d.Form.ICPSubject.LegalPersonInfo == nil || d.Form.ICPSubject.LegalPersonInfo.CertificateNumber != "****4321" || d.Form.ICPSubject.PrincipalInfo.CertificateNumber != "****5678" || d.Form.ICPSubject.PrincipalInfo.Name != "负责人" {
+		t.Fatal("new personnel missing after reload", err)
+	}
+}
