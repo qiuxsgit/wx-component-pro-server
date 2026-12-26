@@ -579,10 +579,12 @@ func (a *API) mpUploadPrivacyFile(c *gin.Context) {
 		httpx.ErrorL(c, http.StatusBadRequest, "请选择非空且不超过 100 KB 的 TXT 文件")
 		return
 	}
-	if !a.allowAuthorizerWrite(c) {
-		return
+	id, err := svc.UploadPrivacyFile(c.Request.Context(), appID, header.Filename, file, func() bool {
+		return a.allowAuthorizerWrite(c)
+	})
+	if errors.Is(err, mpdev.ErrPrivacyWriteDenied) {
+		return // 复核已返回错误信封。
 	}
-	id, err := svc.UploadPrivacyFile(c.Request.Context(), appID, header.Filename, file)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return
@@ -642,9 +644,6 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		}
 	}
 
-	if !a.allowAuthorizerWrite(c) {
-		return
-	}
 	p, err := svc.SetPrivacy(c.Request.Context(), appID, wxopen.PrivacyOwnerSetting{
 		ContactEmail:         req.OwnerSetting.ContactEmail,
 		ContactPhone:         req.OwnerSetting.ContactPhone,
@@ -653,7 +652,10 @@ func (a *API) mpSetPrivacy(c *gin.Context) {
 		ExtFileMediaID:       req.OwnerSetting.ExtFileMediaID,
 		NoticeMethod:         req.OwnerSetting.NoticeMethod,
 		StoreExpireTimestamp: req.OwnerSetting.StoreExpire,
-	}, items)
+	}, items, func() bool { return a.allowAuthorizerWrite(c) })
+	if errors.Is(err, mpdev.ErrPrivacyWriteDenied) {
+		return // 复核已返回错误信封。
+	}
 	if errors.Is(err, mpdev.ErrPrivacyItems) {
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 		return

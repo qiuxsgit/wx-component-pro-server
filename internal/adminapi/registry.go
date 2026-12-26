@@ -101,9 +101,9 @@ type MPDevService interface {
 	Domains(ctx context.Context, appID string) (*mpdev.DomainSettings, error)
 	SetDomains(ctx context.Context, appID, action string, d wxopen.Domains) (*wxopen.Domains, error)
 	Privacy(ctx context.Context, appID string, version int) (*wxopen.PrivacySetting, error)
-	UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader) (string, error)
+	UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader, canWrite func() bool) (string, error)
 	SetPrivacy(ctx context.Context, appID string, owner wxopen.PrivacyOwnerSetting,
-		items []wxopen.PrivacySettingItem) (*wxopen.PrivacySetting, error)
+		items []wxopen.PrivacySettingItem, canWrite func() bool) (*wxopen.PrivacySetting, error)
 	Drafts(ctx context.Context) ([]wxopen.TemplateDraft, error)
 	Templates(ctx context.Context, templateType int) ([]wxopen.Template, error)
 	AddTemplate(ctx context.Context, draftID int64, templateType int) error

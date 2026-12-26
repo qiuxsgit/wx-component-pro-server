@@ -430,7 +430,7 @@ func TestSetPrivacyKeepsExistingSettingList(t *testing.T) {
 	svc := newService(t, wx, &fakeVersions{})
 
 	_, err := svc.SetPrivacy(context.Background(), testAppID,
-		wxopen.PrivacyOwnerSetting{ContactEmail: "ops@example.com"}, nil)
+		wxopen.PrivacyOwnerSetting{ContactEmail: "ops@example.com"}, nil, func() bool { return true })
 	if err != nil {
 		t.Fatalf("SetPrivacy() error = %v", err)
 	}
@@ -495,7 +495,7 @@ func TestSetPrivacyExplicitItems(t *testing.T) {
 	} {
 		wx := &fakeWx{privacy: &wxopen.PrivacySetting{PrivacyList: tc.detected, SDKPrivacy: []byte("[]")}}
 		svc := newService(t, wx, &fakeVersions{})
-		_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, tc.items)
+		_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, tc.items, func() bool { return true })
 		if (err == nil) != tc.valid || (wx.setPrivacyIn != nil) != tc.valid || tc.valid && string(wx.setPrivacySDK) != "[]" {
 			t.Errorf("%+v err=%v items=%v sdk=%s", tc, err, wx.setPrivacyIn, wx.setPrivacySDK)
 		}
@@ -505,7 +505,27 @@ func TestSetPrivacyExplicitItems(t *testing.T) {
 func TestSetPrivacyReadbackFailure(t *testing.T) {
 	wx := &fakeWx{readbackErr: context.DeadlineExceeded}
 	svc := newService(t, wx, &fakeVersions{})
-	_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, nil)
+	_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, nil, func() bool { return true })
 	mustErrIs(t, err, mpdev.ErrPrivacyReadback)
 	mustErrIs(t, err, context.DeadlineExceeded)
+}
+
+func TestSetPrivacySendsValidatedValues(t *testing.T) {
+	wx := &fakeWx{privacy: &wxopen.PrivacySetting{PrivacyList: []string{"Album"}}}
+	svc := newService(t, wx, &fakeVersions{})
+	items := []wxopen.PrivacySettingItem{{PrivacyKey: " Album ", PrivacyText: " 保存图片 "}}
+	_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, items, func() bool { return true })
+	if err != nil || len(wx.setPrivacyIn) != 1 || wx.setPrivacyIn[0].PrivacyKey != "Album" || wx.setPrivacyIn[0].PrivacyText != "保存图片" {
+		t.Fatalf("sent items = %+v, err = %v", wx.setPrivacyIn, err)
+	}
+}
+
+func TestSetPrivacyRechecksOwnershipAfterRead(t *testing.T) {
+	wx := &fakeWx{}
+	svc := newService(t, wx, &fakeVersions{})
+	allowed := func() bool { return wx.privacyReads == 0 }
+	_, err := svc.SetPrivacy(t.Context(), testAppID, wxopen.PrivacyOwnerSetting{}, nil, allowed)
+	if !errors.Is(err, mpdev.ErrPrivacyWriteDenied) || wx.privacyReads != 1 || wx.setPrivacyIn != nil {
+		t.Fatalf("reads=%d write=%v err=%v", wx.privacyReads, wx.setPrivacyIn, err)
+	}
 }

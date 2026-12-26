@@ -746,13 +746,19 @@ func (f *fakeMPDev) Privacy(_ context.Context, _ string, version int) (*wxopen.P
 	return &wxopen.PrivacySetting{}, nil
 }
 
-func (f *fakeMPDev) UploadPrivacyFile(context.Context, string, string, io.Reader) (string, error) {
+func (f *fakeMPDev) UploadPrivacyFile(_ context.Context, _, _ string, _ io.Reader, canWrite func() bool) (string, error) {
+	if !canWrite() {
+		return "", mpdev.ErrPrivacyWriteDenied
+	}
 	return "file-1", nil
 }
 
 func (f *fakeMPDev) SetPrivacy(
-	_ context.Context, _ string, _ wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem,
+	_ context.Context, _ string, _ wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem, canWrite func() bool,
 ) (*wxopen.PrivacySetting, error) {
+	if !canWrite() {
+		return nil, mpdev.ErrPrivacyWriteDenied
+	}
 	f.lastPrivacy = items
 	return &wxopen.PrivacySetting{}, nil
 }

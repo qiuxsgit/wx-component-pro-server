@@ -99,17 +99,21 @@ func (s *Service) Privacy(ctx context.Context, appID string, version int) (*wxop
 	return ps, nil
 }
 
-func (s *Service) UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader) (string, error) {
+func (s *Service) UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader, canWrite func() bool) (string, error) {
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
 		return "", err
+	}
+	if !canWrite() {
+		return "", ErrPrivacyWriteDenied
 	}
 	return s.d.Wx.UploadPrivacyFile(ctx, token, filename, file)
 }
 
 var (
-	ErrPrivacyReadback = errors.New("微信已接收隐私指引，暂时无法读取最新配置")
-	ErrPrivacyItems    = errors.New("请检查隐私条目，信息类型不能重复，微信检测到的类型和每项用途都必须填写")
+	ErrPrivacyWriteDenied = errors.New("隐私指引写入前归属复核未通过")
+	ErrPrivacyReadback    = errors.New("微信已接收隐私指引，暂时无法读取最新配置")
+	ErrPrivacyItems       = errors.New("请检查隐私条目，信息类型不能重复，微信检测到的类型和每项用途都必须填写")
 )
 
 // SetPrivacy 写隐私协议配置。
@@ -118,7 +122,7 @@ var (
 // 所以本方法先读一次当前配置，调用方没传 items 时用现有的补上 ——
 // 让"只想改个联系邮箱"这种最常见的操作不至于把整份隐私类型说明清空。
 func (s *Service) SetPrivacy(
-	ctx context.Context, appID string, owner wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem,
+	ctx context.Context, appID string, owner wxopen.PrivacyOwnerSetting, items []wxopen.PrivacySettingItem, canWrite func() bool,
 ) (*wxopen.PrivacySetting, error) {
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
@@ -133,9 +137,11 @@ func (s *Service) SetPrivacy(
 		items = append([]wxopen.PrivacySettingItem{}, cur.SettingList...)
 	} else {
 		seen := make(map[string]bool, len(items))
-		for _, item := range items {
-			key := strings.TrimSpace(item.PrivacyKey)
-			if key == "" || seen[key] || strings.TrimSpace(item.PrivacyText) == "" {
+		for i := range items {
+			key := strings.TrimSpace(items[i].PrivacyKey)
+			items[i].PrivacyKey = key
+			items[i].PrivacyText = strings.TrimSpace(items[i].PrivacyText)
+			if key == "" || seen[key] || items[i].PrivacyText == "" {
 				return nil, ErrPrivacyItems
 			}
 			seen[key] = true
@@ -147,6 +153,10 @@ func (s *Service) SetPrivacy(
 		}
 	}
 
+	// 取令牌和读取开发版期间账号可能移出工作空间，写入前再复核。
+	if !canWrite() {
+		return nil, ErrPrivacyWriteDenied
+	}
 	if err := s.d.Wx.SetPrivacySetting(ctx, token, owner, items, cur.SDKPrivacy); err != nil {
 		return nil, fmt.Errorf("mpdev.SetPrivacy 调微信: %w", err)
 	}
