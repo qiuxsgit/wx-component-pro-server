@@ -168,6 +168,14 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		apiErr := &APIError{ErrCode: probe.ErrCode}
 		// errmsg 格式异常时，仍保留有效的微信错误码。
 		_ = json.Unmarshal(probe.ErrMsg, &apiErr.ErrMsg)
+		if result, ok := out.(interface{ setFilingHints([]FilingHint) }); ok {
+			var details struct {
+				Hints []FilingHint `json:"hints"`
+			}
+			if json.Unmarshal(raw, &details) == nil {
+				result.setFilingHints(details.Hints)
+			}
+		}
 		return apiErr
 	}
 
