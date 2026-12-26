@@ -26,6 +26,8 @@ type filingAccess struct {
 	manage, view, remove, revoked bool
 	cleanErr                      error
 	deleted                       int64
+	ownership                     string
+	creations                     int
 }
 
 func (f *filingAccess) HasPermission(_ context.Context, _ int64, _ tenantperm.Role, k tenantperm.Key) (bool, error) {
@@ -44,6 +46,7 @@ func (f *filingAccess) ScopeFor(_ context.Context, s mpfiling.Scope) (mpfiling.S
 	if f.revoked || s.Platform || s.Actor != 9007199254740993 || s.TenantID != 1 || s.UpdatedBy == "" || strings.Contains(s.UpdatedBy, phone) {
 		return s, mpfiling.ErrScope
 	}
+	s.Ownership = f.ownership
 	s.Manage, s.View, s.Delete = f.manage, f.view, f.remove && f.view && f.role != tenantperm.RoleUser
 	return s, nil
 }
@@ -53,7 +56,11 @@ func (*filingAccess) UnbindOwnership(context.Context, string, int64) (authorizer
 func (*filingAccess) Refresh(_ context.Context, s mpfiling.Scope) (mpfiling.Overview, error) {
 	return mpfiling.Overview{Manage: s.Manage, View: s.View}, nil
 }
-func (*filingAccess) SaveDraft(_ context.Context, s mpfiling.Scope, in mpfiling.DraftInput) (mpfiling.Draft, error) {
+func (f *filingAccess) SaveDraft(_ context.Context, s mpfiling.Scope, in mpfiling.DraftInput) (mpfiling.Draft, error) {
+	if in.ID == "" && in.Revision == 0 {
+		f.creations++
+		return mpfiling.Draft{ID: "42", Revision: 1}, nil
+	}
 	if s.AppID != "wx" || !s.Manage || in.Revision != 2 {
 		return mpfiling.Draft{}, mpfiling.ErrConflict
 	}
@@ -117,6 +124,18 @@ func TestFilingRoutes(t *testing.T) {
 	check("POST", root+"/refresh", "{}", 200, `"manage":false`)
 	check("POST", root+"/draft", "{}", 403, "")
 	svc.manage = true
+	svc.ownership = "100"
+	check("GET", root, "", 200, `"ownership":"100"`)
+	svc.owner = 2
+	check("POST", root+"/draft", `{"kind":"auth","step":1,"ownership":"100"}`, 404, "")
+	svc.owner, svc.ownership = 1, "200"
+	check("POST", root+"/draft", `{"kind":"auth","step":1,"ownership":"100"}`, 409, "归属")
+	check("POST", root+"/draft", `{"kind":"auth","step":1}`, 409, "归属")
+	if svc.creations != 0 {
+		t.Fatal("stale page reached draft creation")
+	}
+	check("POST", root+"/refresh", "{}", 200, `"ownership":"200"`)
+	check("POST", root+"/draft", `{"kind":"auth","step":1,"ownership":"200"}`, 200, `"id":"42"`)
 	if e, _ := f.request(t, "POST", root+"/upload-token", "{}", sid); e.Code != 400 {
 		t.Fatal(e)
 	}

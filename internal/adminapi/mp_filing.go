@@ -91,7 +91,7 @@ func (a *API) filingRoutes(member tenantperm.Key, session func(*gin.Context) mpf
 	return routes
 }
 
-// 平台账号路由保留 TenantID=0，ScopeFor 按当前归属反查，忽略客户端指定的工作空间。
+// 平台账号路由保留 TenantID=0，ScopeFor 按当前归属反查，客户端的页面空间只用于校验。
 func platformFilingScope(c *gin.Context) mpfiling.Scope {
 	id := adminsession.UserID(c)
 	return mpfiling.Scope{Platform: true, Actor: id, SessionVersion: adminsession.SessionVersion(c), UpdatedBy: "平台管理员 " + strconv.FormatInt(id, 10)}
@@ -126,6 +126,10 @@ func (a *API) filingHandler(session func(*gin.Context) mpfiling.Scope, perm tena
 			filingError(c, err, s.Platform)
 			return
 		}
+		if s.Platform && s.AppID != "" && c.Query("tenant_id") != strconv.FormatInt(current.TenantID, 10) {
+			filingError(c, errFilingOwnership, s.Platform)
+			return
+		}
 		oplog.SetTarget(c, oplog.Target{TenantID: &current.TenantID, AppID: current.AppID})
 		if perm == tenantperm.MPFilingManage && !current.Manage ||
 			perm == tenantperm.MPMaterialView && !current.View ||
@@ -143,7 +147,11 @@ func (a *API) filingHandler(session func(*gin.Context) mpfiling.Scope, perm tena
 }
 
 func filingOverview(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, error) {
-	return svc.Refresh(c.Request.Context(), s)
+	o, err := svc.Refresh(c.Request.Context(), s)
+	return struct {
+		mpfiling.Overview
+		Ownership string `json:"ownership"`
+	}{o, s.Ownership}, err
 }
 
 func filingOptions(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, error) {
@@ -151,10 +159,11 @@ func filingOptions(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, 
 }
 
 var (
-	errFilingInput    = errors.New("请检查请求格式、编号和版本号")
-	errFilingPage     = errors.New("页码须为正整数，每页数量须为 1 至 100")
-	errAlreadyStored  = errors.New("文件已入库，申请已变更，未能关联。请重新加载草稿后核对材料")
-	errFilingEvidence = errors.New("请先向微信核实申请结果，选择核实依据并确认")
+	errFilingOwnership = errors.New("账号归属已变化或页面信息不完整，请关闭旧页面并从当前工作空间重新打开")
+	errFilingInput     = errors.New("请检查请求格式、编号和版本号")
+	errFilingPage      = errors.New("页码须为正整数，每页数量须为 1 至 100")
+	errAlreadyStored   = errors.New("文件已入库，申请已变更，未能关联。请重新加载草稿后核对材料")
+	errFilingEvidence  = errors.New("请先向微信核实申请结果，选择核实依据并确认")
 )
 
 func filingID(raw string) (int64, error) {
@@ -174,11 +183,18 @@ func filingApplication(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (a
 }
 
 func saveFilingDraft(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, error) {
-	var in mpfiling.DraftInput
+	var in struct {
+		mpfiling.DraftInput
+		Ownership string `json:"ownership"`
+	}
 	if c.ContentType() != "application/json" || c.ShouldBindJSON(&in) != nil {
 		return nil, errFilingInput
 	}
-	return svc.SaveDraft(c.Request.Context(), s, in)
+	// 首次保存还没有可用于核对归属的申请 ID，必须核对打开表单时的绑定版本。
+	if in.ID == "" && (in.Ownership == "" || in.Ownership != s.Ownership) {
+		return nil, errFilingOwnership
+	}
+	return svc.SaveDraft(c.Request.Context(), s, in.DraftInput)
 }
 
 func discardFilingDraft(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, error) {
@@ -292,7 +308,7 @@ func filingError(c *gin.Context, err error, platform bool) {
 		httpx.ErrorL(c, http.StatusConflict, mpfiling.ErrCleanupDeferred.Error())
 	case errors.Is(err, mpfiling.ErrCleanup):
 		httpx.ErrorL(c, http.StatusConflict, "资料已停用，原件待清理。请核对原存储访问权限后重试删除")
-	case errors.Is(err, mpfiling.ErrConflict), errors.Is(err, mpfiling.ErrUnknown), errors.Is(err, mpfiling.ErrSending), errors.Is(err, errAlreadyStored):
+	case errors.Is(err, errFilingOwnership), errors.Is(err, mpfiling.ErrConflict), errors.Is(err, mpfiling.ErrUnknown), errors.Is(err, mpfiling.ErrSending), errors.Is(err, errAlreadyStored):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
 	case errors.Is(err, mpfiling.ErrMaterial):
 		httpx.ErrorL(c, http.StatusBadRequest, mpfiling.ErrMaterial.Error()+"，请重新选择或上传")
