@@ -847,14 +847,19 @@ func TestCode2SessionErrorDoesNotLeakUpstreamOrLogJsCode(t *testing.T) {
 }
 
 type loginProbe struct {
-	session *fakeSessionProvider
-	saved   bool
+	captureErr error
+	captured   bool
+	attempted  bool
+	session    *fakeSessionProvider
+	saved      bool
 }
 
 func (p *loginProbe) Capture(context.Context, string) (openaccount.Scope, openaccount.Snapshot, error) {
-	return openaccount.Scope{AppID: "wxA"}, openaccount.Snapshot{State: "bound", BindingID: "7", OpenAppID: "A"}, nil
+	p.captured = true
+	return openaccount.Scope{AppID: "wxA"}, openaccount.Snapshot{State: "bound", BindingID: "7", OpenAppID: "A"}, p.captureErr
 }
 func (p *loginProbe) SaveMP(_ context.Context, sc openaccount.Scope, snap openaccount.Snapshot, o, u string) error {
+	p.attempted = true
 	p.saved = p.session.calls == 1 && sc.AppID == "wxA" && snap.BindingID == "7" && o == "oA" && u == "u1"
 	return errors.New("oA u1")
 }
@@ -866,5 +871,15 @@ func TestUnionIDLogin(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/inner/code2session", strings.NewReader(`{"appid":"wxA","js_code":"js123"}`)))
 	if !p.saved || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"u1"}}` || strings.Contains(buf.String(), "oA") || strings.Contains(buf.String(), "u1") {
 		t.Fatal(p.saved, w.Body, buf.String())
+	}
+}
+
+func TestUnionIDLoginCaptureTimeout(t *testing.T) {
+	p := &loginProbe{captureErr: context.DeadlineExceeded, session: &fakeSessionProvider{result: &wxopen.SessionResult{OpenID: "oA", UnionID: "u1", SessionKey: "session"}}}
+	r := newFullAPI(innerapi.Deps{Session: p.session, OpenAccounts: p, Logger: slog.Default()})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/inner/code2session", strings.NewReader(`{"appid":"wxA","js_code":"js123"}`)))
+	if !p.captured || p.attempted || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"u1"}}` {
+		t.Fatal(p.captured, p.attempted, w.Body)
 	}
 }
