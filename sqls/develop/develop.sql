@@ -16,3 +16,5 @@ CREATE TABLE IF NOT EXISTS template_project_source (
   PRIMARY KEY (id),
   UNIQUE KEY uk_template_project_source (project_id, source_appid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模板项目关联的开发小程序';
+
+ALTER TABLE authorizer ADD COLUMN mp_name_audit_id BIGINT NOT NULL DEFAULT 0 COMMENT '最近一次小程序改名审核单，0 表示无审核单';

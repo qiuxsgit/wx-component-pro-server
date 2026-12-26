@@ -29,7 +29,7 @@ func TestMultiTenantSchemaPresent(t *testing.T) {
 	}
 
 	columns := [][2]string{
-		{"tenant", "developer_mode"}, {"authorizer", "tenant_id"}, {"authorizer", "tenant_bound_at"},
+		{"tenant", "developer_mode"}, {"authorizer", "tenant_id"}, {"authorizer", "tenant_bound_at"}, {"authorizer", "mp_name_audit_id"},
 		{"callback_event", "tenant_id"}, {"admin_user", "status"}, {"admin_user", "role"}, {"admin_user", "owner_marker"},
 	}
 	var ownerIndex int

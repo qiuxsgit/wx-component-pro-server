@@ -81,6 +81,7 @@ type TokenAuditStore interface {
 // 它几乎就是 *mpdev.Service 的全表面。收成接口仍有价值：handler 单测可以注入
 // fake，不必真起一个持有微信客户端与数据库的服务。
 type MPDevService interface {
+	MPProfileService
 	Categories(ctx context.Context, appID string) (*wxopen.CategoryList, error)
 	CategoryOptions(ctx context.Context, appID string) ([]wxopen.CategoryOption, error)
 	AuditCategories(ctx context.Context, appID string) ([]wxopen.AuditCategory, error)

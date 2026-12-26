@@ -22,6 +22,7 @@ type Deps struct {
 	AuthToken      AuthorizerTokenProvider
 	Versions       VersionStore
 	Profiles       ProfileStore
+	ProfileData    ProfileData
 	// Events 接收提审、撤回成功后的自定义事件。为 nil 时不发。
 	Events EventSink
 	Logger *slog.Logger

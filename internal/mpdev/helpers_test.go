@@ -131,6 +131,7 @@ func (f fakeAuthToken) Token(context.Context, string) (string, error) { return f
 
 // fakeWx 记录调用并返回预置结果。零值表示"调用成功、返回零值"。
 type fakeWx struct {
+	mpdev.ProfileClient
 	commitErr     error
 	commitCalls   int
 	auditID       int64

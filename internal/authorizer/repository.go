@@ -159,6 +159,25 @@ const ukAuthorizerProfile = "uk_authorizer_appid"
 // 与「调用方忘了读回该字段」，两种意图糊在同一条 UPDATE 里，漏带字段就静默清空且无报错。
 // authorizer_token 曾用过那种形态并两次发作，最终被删除——这里从第一天就不给它机会。
 
+func (r *Repository) MPNameAuditID(ctx context.Context, appID string) (int64, error) {
+	var audit int64
+	err := r.db.QueryRowContext(ctx, "SELECT mp_name_audit_id FROM authorizer WHERE appid=?", appID).Scan(&audit)
+	return audit, err
+}
+
+func (r *Repository) SaveMPNameAudit(ctx context.Context, appID string, audit int64) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE authorizer SET mp_name_audit_id=?,updated_at=? WHERE appid=?", audit, time.Now(), appID)
+	return err
+}
+
+// SyncMPIdentity 只同步微信已生效的名称与头像。未下发的字段保留原值。
+func (r *Repository) SyncMPIdentity(ctx context.Context, appID, nick, head string) error {
+	const q = `UPDATE authorizer SET nick_name=COALESCE(NULLIF(?, ''),nick_name),
+		head_img=COALESCE(NULLIF(?, ''),head_img),updated_at=? WHERE appid=? AND auth_status=? AND account_type=2`
+	_, err := r.db.ExecContext(ctx, q, nick, head, time.Now(), appID, AuthStatusAuthorized)
+	return err
+}
+
 // GetProfile 按 appid 取账号信息；不存在返回 ErrNotFound。
 func (r *Repository) GetProfile(ctx context.Context, appID string) (*Profile, error) {
 	const q = `SELECT id, appid, account_type, nick_name, head_img, user_name, alias,

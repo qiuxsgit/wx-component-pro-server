@@ -1,0 +1,123 @@
+package mpdev_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"testing"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+type profileStore struct{ p authorizer.Profile }
+
+func (s *profileStore) GetProfile(context.Context, string) (*authorizer.Profile, error) {
+	return &s.p, nil
+}
+
+type basicClient struct {
+	fakeWx
+	unknown bool
+}
+
+func (c *basicClient) MPBasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error) {
+	org := 1
+	if c.unknown {
+		org = 9
+	}
+	return &wxopen.MPBasicInfo{AppID: "wx", Nickname: "新名称", PrincipalType: &org}, nil
+}
+
+func TestProfileReadback(t *testing.T) {
+	p := &profileStore{authorizer.Profile{AccountType: 2, AuthStatus: 1, FuncIDs: []int{30, 31}, HeadImg: "old"}}
+	db := &profileData{}
+	svc := mpdev.NewService(mpdev.Deps{Profiles: p, Wx: &basicClient{}, AuthToken: fakeAuthToken{value: "token"}, ProfileData: db})
+	out, err := svc.MPBasicInfo(t.Context(), "wx")
+	if err != nil || !out.CanCheckName || db.name != "新名称" || db.head != "" {
+		t.Fatal(out, err, db)
+	}
+}
+
+func TestProfilePermissions(t *testing.T) {
+	p := &profileStore{authorizer.Profile{AccountType: 2, AuthStatus: 1, FuncIDs: []int{18}}}
+	svc := mpdev.NewService(mpdev.Deps{Profiles: p})
+	ctx := t.Context()
+	mustErrIs(t, svc.SetMPSignature(ctx, "wx", "茶叶购买"), mpdev.ErrCategoryPermission)
+	p.p.FuncIDs = []int{30}
+	mustErrIs(t, svc.SetMPSearchable(ctx, "wx", false), mpdev.ErrAuditCategoryPermission)
+	_, err := svc.CheckMPName(ctx, "wx", "山屿")
+	mustErrIs(t, err, mpdev.ErrNameCheckPermission)
+	p.p.AuthStatus = 0
+	_, err = svc.MPBasicInfo(ctx, "wx")
+	mustErrIs(t, err, authorizer.ErrNeedReauth)
+}
+
+type profileData struct {
+	audit      int64
+	name, head string
+}
+
+func (p *profileData) SyncMPIdentity(_ context.Context, _ string, nick, head string) error {
+	p.name, p.head = nick, head
+	return nil
+}
+func (p *profileData) MPNameAuditID(context.Context, string) (int64, error) { return p.audit, nil }
+func (p *profileData) SaveMPNameAudit(_ context.Context, _ string, id int64) error {
+	p.audit = id
+	return nil
+}
+
+type nameClient struct {
+	basicClient
+	uploads int
+	status  int
+	nextID  int64
+}
+
+func (c *nameClient) UploadCategoryFile(_ context.Context, token, name string, _ io.Reader) (string, error) {
+	c.uploads++
+	return token + name, nil
+}
+func (c *nameClient) SetMPName(_ context.Context, _, _, _ string, _ []string) (*wxopen.MPNameResult, error) {
+	return &wxopen.MPNameResult{AuditID: c.nextID}, nil
+}
+func (c *nameClient) MPNameStatus(_ context.Context, _ string, _ int64) (*wxopen.MPNameAudit, error) {
+	return &wxopen.MPNameAudit{Status: c.status, Nickname: "山屿"}, nil
+}
+
+func TestProfilePendingName(t *testing.T) {
+	ctx := t.Context()
+	p := &profileStore{authorizer.Profile{AccountType: 2, AuthStatus: 1, FuncIDs: []int{30}}}
+	db := &profileData{}
+	client := &nameClient{nextID: 123, status: 1}
+	svc := mpdev.NewService(mpdev.Deps{Profiles: p, ProfileData: db, Wx: client, AuthToken: fakeAuthToken{value: "token"}})
+	submit := func() (*mpdev.NameResult, error) {
+		return svc.SetMPName(ctx, "wx", "山屿", "license", []mpdev.ProfileImage{{Name: "proof.jpg", Data: []byte("image")}})
+	}
+	client.unknown = true
+	_, err := submit()
+	if !errors.Is(err, mpdev.ErrNameProof) || client.uploads != 0 {
+		t.Fatal(err, client.uploads)
+	}
+	client.unknown = false
+	out, err := submit()
+	if err != nil || !out.Pending || db.audit != 123 {
+		t.Fatal(out, db, err)
+	}
+	view, err := svc.MPBasicInfo(ctx, "wx")
+	if err != nil || view.Audit.Status != 1 || view.Nickname != "新名称" {
+		t.Fatal(view, err)
+	}
+	_, err = submit()
+	if !errors.Is(err, mpdev.ErrNamePending) || client.uploads != 1 {
+		t.Fatal(err, client.uploads)
+	}
+	client.status = 2
+	client.nextID = 0
+	out, err = submit()
+	if err != nil || out.Pending || db.audit != 0 {
+		t.Fatal(out, db, err)
+	}
+}

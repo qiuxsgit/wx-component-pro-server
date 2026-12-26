@@ -629,6 +629,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 // fakeMPDev 顶替 mpdev.Service。默认全部成功、返回零值；
 // 用例只覆盖自己关心的那一两个字段。
 type fakeMPDev struct {
+	adminapi.MPProfileService
 	slots       *mpdev.Slots
 	versions    []*mpversion.Version
 	total       int
