@@ -29,6 +29,7 @@ type AccessKeyStore interface {
 	ListAccessKeys(context.Context, int64) ([]tenant.AccessKey, error)
 	SaveAccessKey(context.Context, int64, *tenant.AccessKey, string) error
 	RevokeAccessKey(context.Context, int64, int64) error
+	CheckUnionIDKey(context.Context, string, string) (int64, int64, string, error)
 	CheckAccessKey(context.Context, string, string) (int64, string, error)
 }
 
@@ -41,8 +42,9 @@ func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
 	a.reg(protected, "POST", base, perm, "access_key.create", a.saveAccessKey)
 	a.reg(protected, "PUT", base+"/:id", perm, "access_key.update", a.saveAccessKey)
 	a.reg(protected, "POST", base+"/:id/revoke", perm, "access_key.revoke", a.revokeAccessKey)
-	// 机器调用独立认证，使用令牌审计，不接受工作台 Cookie 代替密钥。
+	// 机器调用独立认证，不接受工作台 Cookie 代替密钥。
 	g.POST("/integration/authorizer-access-token", a.exchangeAccessKey)
+	g.POST("/integration/unionid", a.lookupUnionID)
 }
 
 func (a *API) listAccessKeys(c *gin.Context) {
@@ -108,7 +110,7 @@ func (a *API) saveAccessKey(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	oplog.SetDetail(c, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "expires_at": k.ExpiresAt})
+	oplog.SetDetail(c, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "allow_unionid": k.AllowUnionID, "expires_at": k.ExpiresAt})
 	if serverPublicKey != nil {
 		httpx.Created(c, gin.H{"id": strconv.FormatInt(k.ID, 10), "access_key": k.Key, "server_public_key": serverPublicKey})
 		return
@@ -157,23 +159,7 @@ func (a *API) exchangeAccessKey(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	secret, err := a.deps.KeyBox.Open(encrypted)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	if !sig.Verify(c.Request, body, secret) {
-		httpx.ErrorL(c, 401, "请求签名无效")
-		return
-	}
-	// 仅在验签成功后占用随机数。允许未来时间戳，去重须覆盖完整的双向时间窗口。
-	fresh, err := a.deps.Cache.SetNX(ctx, "wxcp:aknonce:"+sig.Key+":"+sig.Nonce, "1", accesskey.NonceTTL)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	if !fresh {
-		httpx.ErrorL(c, 401, "请求已使用，请更换随机数并重新签名")
+	if !a.verifyAccessKey(c, sig, body, encrypted) {
 		return
 	}
 	audit := tokenaudit.Record{
@@ -201,4 +187,28 @@ func (a *API) exchangeAccessKey(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, gin.H{"access_token": token})
+}
+
+func (a *API) verifyAccessKey(c *gin.Context, sig accesskey.Signature, body []byte, encrypted string) bool {
+	ctx := c.Request.Context()
+	secret, err := a.deps.KeyBox.Open(encrypted)
+	if err != nil {
+		httpx.Fail(c, 500, "暂时无法校验请求", fmt.Errorf("access key verification unavailable (%T)", err))
+		return false
+	}
+	if !sig.Verify(c.Request, body, secret) {
+		httpx.ErrorL(c, 401, "请求签名无效")
+		return false
+	}
+	// 仅在验签成功后占用随机数。允许未来时间戳，去重须覆盖完整的双向时间窗口。
+	fresh, err := a.deps.Cache.SetNX(ctx, "wxcp:aknonce:"+sig.Key+":"+sig.Nonce, "1", accesskey.NonceTTL)
+	if err != nil {
+		httpx.Fail(c, 500, "暂时无法校验请求", fmt.Errorf("access key verification unavailable (%T)", err))
+		return false
+	}
+	if !fresh {
+		httpx.ErrorL(c, 401, "请求已使用，请更换随机数并重新签名")
+		return false
+	}
+	return true
 }

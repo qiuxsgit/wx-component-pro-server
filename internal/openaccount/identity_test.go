@@ -61,3 +61,22 @@ func TestUnionIDMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVerifyUnionID(t *testing.T) {
+	db, m, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // mock
+	svc := NewService(NewRepository(db, nil), nil, nil, nil)
+	for _, tc := range []struct {
+		allowed, failed bool
+		version         int
+		want            error
+	}{{true, false, 7, nil}, {true, true, 7, ErrUpstream}, {false, false, 7, ErrPermission}, {true, false, 8, ErrChanged}} {
+		m.ExpectQuery("SELECT .*FROM authorizer").WillReturnRows(sqlmock.NewRows([]string{"tenant", "bound", "allowed", "prior", "ownership", "version", "state", "target", "failed", "action", "previous", "name"}).AddRow(1, time.UnixMicro(100), tc.allowed, 1, "100", tc.version, "bound", "A", tc.failed, "", "", ""))
+		if err := svc.VerifyUnionID(t.Context(), Scope{1, "wxA", "100"}, Snapshot{"bound", "7", "A"}); !errors.Is(err, tc.want) {
+			t.Fatal(err)
+		}
+	}
+}

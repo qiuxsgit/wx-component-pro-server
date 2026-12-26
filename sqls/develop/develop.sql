@@ -105,3 +105,6 @@ CREATE TABLE IF NOT EXISTS mp_filing_material (
   UNIQUE KEY uk_filing_source (tenant_id,source_id,source_slot,source_revision),
   KEY idx_filing_material_list (tenant_id,state,category,updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE tenant_access_key
+  ADD COLUMN allow_unionid TINYINT(1) NOT NULL DEFAULT 0 COMMENT '允许查询已选微信账号的 UnionID';

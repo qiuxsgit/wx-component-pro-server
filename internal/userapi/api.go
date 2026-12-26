@@ -55,6 +55,8 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	UnionIDs     UnionIDService
+	OAUnionID    OAUnionIDClient
 	OpenAccounts OpenAccountService
 	OpenGroups   OpenAccountStore
 	MCP          projectmcp.Services

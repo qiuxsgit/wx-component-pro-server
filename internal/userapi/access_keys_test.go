@@ -1,8 +1,12 @@
 package userapi
 
 import (
+	"context"
+	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +14,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"github.com/gin-gonic/gin"
 )
 
 const exchangePath = "/api/v1/integration/authorizer-access-token"
@@ -54,5 +62,41 @@ func TestAccessKeySignatureExample(t *testing.T) {
 	req := signedTokenRequest("ak_example", "example-secret", `{"appid":"wx1"}`, "1700000000", "000102030405060708090a0b0c0d0e0f")
 	if req.Header.Get("X-Signature") != "0c402e794592faf8da8bb16283b8c547d33fe3a38df190973787988921e2f323" {
 		t.Fatal("signature differs from integration example")
+	}
+}
+
+type keyConfigProbe struct {
+	AccessKeyStore
+	saved *tenant.AccessKey
+}
+
+func (p *keyConfigProbe) SaveAccessKey(_ context.Context, _ int64, k *tenant.AccessKey, _ string) error {
+	p.saved = k
+	return nil
+}
+
+func TestAccessKeyUnionIDOptIn(t *testing.T) {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())
+	box, _ := secretbox.New(strings.Repeat("ab", 32))
+	for _, tc := range []struct {
+		id, extra string
+		want      bool
+	}{
+		{"", "", false}, {"", `,"allow_unionid":true`, true}, {"7", `,"allow_unionid":true`, true}, {"7", `,"allow_unionid":false`, false},
+	} {
+		store := &keyConfigProbe{}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("tenant.membership", &tenant.Membership{Tenant: tenant.Tenant{ID: 17}})
+		c.Params = gin.Params{{Key: "id", Value: tc.id}}
+		c.Request = httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"test","appids":["wxA"],"client_public_key":"`+pub+`"`+tc.extra+`}`))
+		c.Request.Header.Set("X-Workspace-Request", "1")
+		New(Deps{AccessKeys: store, KeyBox: box}).saveAccessKey(c)
+		if store.saved == nil || store.saved.AllowUnionID != tc.want {
+			t.Fatal(tc)
+		}
 	}
 }

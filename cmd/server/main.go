@@ -185,7 +185,7 @@ func run() error {
 	creditService := aicredit.NewService(credits, models)
 	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
 	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev}
-	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts)
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts, oa)
 	if err != nil {
 		return err
 	}

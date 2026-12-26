@@ -68,6 +68,13 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	if method == "mcp" {
 		limit = 32 << 20
 	}
+	if method == "unionid" {
+		data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+		if err != nil || len(data) > 4096 || json.Unmarshal(data, out) != nil {
+			return errors.New("公众号身份查询响应无效")
+		}
+		return nil
+	}
 	return json.NewDecoder(io.LimitReader(res.Body, limit)).Decode(out)
 }
 
@@ -152,4 +159,38 @@ func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info
 // MCP calls the fixed signed business route. The personal bearer never leaves the provider.
 func (c *Client) MCP(ctx context.Context, input any, out any) error {
 	return c.call(ctx, "mcp", input, out)
+}
+
+type UnionIDRequest struct {
+	TenantID  string `json:"tenant_id"`
+	AppID     string `json:"appid"`
+	Ownership string `json:"ownership_binding"`
+	BindingID string `json:"binding_id"`
+	OpenAppID string `json:"open_appid"`
+	OpenID    string `json:"openid"`
+}
+type UnionIDResult struct {
+	Status  string `json:"status"`
+	UnionID string `json:"unionid,omitempty"`
+}
+
+func (c *Client) UnionID(ctx context.Context, in UnionIDRequest) (UnionIDResult, error) {
+	var out UnionIDResult
+	if c == nil {
+		return out, errors.New("公众号服务未配置")
+	}
+	if err := c.call(ctx, "unionid", in, &out); err != nil {
+		return UnionIDResult{}, err
+	}
+	switch out.Status {
+	case "found":
+		if strings.TrimSpace(out.UnionID) != "" {
+			return out, nil
+		}
+	case "missing", "conflict", "changed", "forbidden":
+		if out.UnionID == "" {
+			return out, nil
+		}
+	}
+	return UnionIDResult{}, errors.New("公众号身份查询响应无效")
 }

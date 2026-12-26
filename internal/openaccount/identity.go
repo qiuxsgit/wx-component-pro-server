@@ -88,3 +88,21 @@ func (r *Repository) mpIdentity(ctx context.Context, sc Scope, snap Snapshot, op
 	}
 	return "", ErrConflict
 }
+
+// VerifyUnionID 在下游查询返回前复核关系、权限及最近一次核实结果。
+func (s *Service) VerifyUnionID(ctx context.Context, sc Scope, snap Snapshot) error {
+	current, b, allowed, err := s.repo.load(ctx, sc.AppID)
+	if err != nil {
+		return err
+	}
+	if current != sc || b.Snapshot != snap {
+		return ErrChanged
+	}
+	if !allowed {
+		return ErrPermission
+	}
+	if b.failed {
+		return ErrUpstream
+	}
+	return nil
+}

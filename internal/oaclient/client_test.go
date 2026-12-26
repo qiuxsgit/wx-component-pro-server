@@ -163,3 +163,33 @@ func TestMassResultDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnionID(t *testing.T) {
+	secret := strings.Repeat("b", 32)
+	for _, reply := range []string{`{"status":"found","unionid":"u1"}`, `{"status":"unsupported"}`, `{"status":"found"}`, `{"status":"missing","unionid":"u1"}`, `{"status":"missing"}{}`, "failure"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			sig, err := accesskey.Parse(r.Header, time.Now())
+			if err != nil || !sig.Verify(r, body, secret) || r.URL.Path != "/internal/oa/unionid" || r.Method != "POST" || string(body) != `{"tenant_id":"17","appid":"wxA","ownership_binding":"11","binding_id":"2","open_appid":"wxOpen","openid":"oA"}` {
+				t.Error("invalid signed request")
+			}
+			if reply == "failure" {
+				w.WriteHeader(503)
+			}
+			_, _ = io.WriteString(w, reply)
+		}))
+		c, err := New(srv.URL, "ak_test", secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.UnionID(t.Context(), UnionIDRequest{"17", "wxA", "11", "2", "wxOpen", "oA"})
+		srv.Close()
+		if reply == `{"status":"found","unionid":"u1"}` {
+			if err != nil || out.UnionID != "u1" {
+				t.Fatal(out, err)
+			}
+		} else if err == nil {
+			t.Fatal(reply)
+		}
+	}
+}
