@@ -134,6 +134,7 @@ type Registry interface {
 	Replayer(ctx context.Context) (Replayer, error)
 	// MPDev 取代小程序开发服务；未初始化时返回错误。
 	MPDev(ctx context.Context) (MPDevService, error)
+	MPFiling(ctx context.Context) (MPFilingService, error)
 	// Endpoints 取事件下推配置服务。**不收 ctx、不返回错误**：
 	// 下推配置是本地配置，不依赖服务商凭据，没有「未初始化所以拿不到」这回事。
 	Endpoints() EndpointService
@@ -179,6 +180,14 @@ func (b bootstrapRegistry) Replayer(ctx context.Context) (Replayer, error) {
 
 func (b bootstrapRegistry) MPDev(ctx context.Context) (MPDevService, error) {
 	return b.r.MPDev(ctx)
+}
+
+func (b bootstrapRegistry) MPFiling(ctx context.Context) (MPFilingService, error) {
+	c, err := b.r.Components(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.MPFiling, nil
 }
 
 func (b bootstrapRegistry) Endpoints() EndpointService { return b.r.DispatchService() }

@@ -177,6 +177,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerTokens(auth)
 	a.registerDispatch(auth)
 	a.registerMP(auth)
+	a.registerFiling(auth)
 }
 
 // write 注册已认证的平台写操作。操作人取自通过本次会话鉴权的数据库记录。

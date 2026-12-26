@@ -34,6 +34,15 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
+		"GET /filing":                    PermMember,
+		"GET /filing/options":            tenantperm.MPFilingManage,
+		"GET /filing/applications/:id":   PermMember,
+		"POST /filing/refresh":           PermMember,
+		"POST /filing/actions":           tenantperm.MPFilingManage,
+		"POST /filing/draft":             tenantperm.MPFilingManage,
+		"DELETE /filing/draft/:id":       tenantperm.MPFilingManage,
+		"POST /filing/upload-token":      tenantperm.MPFilingManage,
+		"POST /filing/upload-confirm":    tenantperm.MPFilingManage,
 		"POST /import-and-commit":        tenantperm.MPCodeCommit,
 		"GET /template-drafts":           tenantperm.MPCodeCommit,
 		"POST /profile/refresh":          tenantperm.AuthorizerAuthorize,
@@ -190,6 +199,11 @@ type matrixAuthorizers struct {
 	calls      int
 }
 
+func (m *matrixAuthorizers) MPFiling(context.Context) (adminapi.MPFilingService, error) {
+	m.calls++
+	return nil, mpdev.ErrNotMiniProgram
+}
+
 func (m *matrixAuthorizers) MPDev(context.Context) (adminapi.MPDevService, error) {
 	if m.mp != nil {
 		return m.mp, nil
@@ -256,7 +270,7 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
 		Management: scopes, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
-	a.Register(f.router.Group("/api/v1"))
+	a.Register(f.router.Group("/api/v1", func(c *gin.Context) { c.Request.Header.Set("X-Workspace-Request", "1") }))
 	sid := f.loginSMS(t)
 	for _, route := range a.routes {
 		if !strings.Contains(route.Path, ":appid") {

@@ -16,6 +16,7 @@ type TenantProfileStore interface {
 }
 
 func (a *API) registerAuthorizers(g *gin.RouterGroup) {
+	a.registerFiling(g)
 	const list = "/tenants/:tid/authorizers"
 	a.reg(g, "GET", "/tenants/:tid/auth-url", tenantperm.AuthorizerAuthorize, "", a.authURL)
 	a.reg(g, "POST", list+"/claim", tenantperm.AuthorizerAuthorize, "", a.claimAuthorizer)

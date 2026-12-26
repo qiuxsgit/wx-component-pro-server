@@ -92,6 +92,8 @@ func ownershipError(c *gin.Context, err error) {
 		httpx.ErrorS(c, httpx.SubNotFound, "租户不存在")
 	case errors.Is(err, authorizer.ErrNotFound):
 		httpx.ErrorS(c, httpx.SubNotFound, "授权方不存在")
+	case errors.Is(err, authorizer.ErrFilingActive):
+		httpx.ErrorL(c, http.StatusConflict, "该账号有未结束的认证或备案，暂不能解除归属或迁移。请前往「认证与备案」查看进度")
 	case errors.Is(err, authorizer.ErrOwnedByOther):
 		httpx.ErrorS(c, httpx.SubAuthorizerOwnedByOther, "该账号已被其他租户管理，请联系平台")
 	default:

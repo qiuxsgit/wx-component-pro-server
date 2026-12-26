@@ -176,7 +176,7 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, authflow.ErrInvalidState):
 		httpx.ErrorS(c, httpx.SubAuthStateInvalid, err.Error())
-	case errors.Is(err, authorizer.ErrOwnedByOther):
+	case errors.Is(err, authorizer.ErrOwnedByOther), errors.Is(err, authorizer.ErrFilingActive):
 		httpx.ErrorS(c, httpx.SubAuthorizerOwnedByOther, "该账号已被其他租户管理，请联系平台")
 	case errors.Is(err, authorizer.ErrNotFound), errors.Is(err, tenant.ErrNotFound), errors.Is(err, tenant.ErrNotMember):
 		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")

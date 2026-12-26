@@ -135,6 +135,11 @@ func (a *API) syncAuthorizerProfile(c *gin.Context) {
 func (a *API) unbindAuthorizer(c *gin.Context) {
 	tid, app := tenantID(c), c.Param("appid")
 	change, err := a.deps.Claims.UnbindOwnership(c.Request.Context(), app, tid)
+	// 只有已核验归属的移除请求可见办理提示，跨空间认领不透露原空间进度。
+	if errors.Is(err, authorizer.ErrFilingActive) {
+		httpx.ErrorL(c, http.StatusConflict, "该账号有未结束的认证或备案，暂不能移除。请前往「认证与备案」查看进度")
+		return
+	}
 	if err != nil {
 		fail(c, err)
 		return
