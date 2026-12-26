@@ -452,7 +452,7 @@ func (a *application) resolve(s Scope, in ActionInput) error {
 	if !s.Platform || !in.Confirm || a.State != "unknown" || a.Sending {
 		return ErrConflict
 	}
-	if a.TaskID != "" && !a.Paid && !a.PaymentProtectedUntil.IsZero() {
+	if a.pendingPayment() {
 		if time.Now().Before(a.PaymentProtectedUntil) || in.Evidence != "closed_by_wechat" {
 			return ErrConflict
 		}

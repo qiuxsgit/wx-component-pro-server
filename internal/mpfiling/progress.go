@@ -146,14 +146,18 @@ func (a *application) verifyResult(r wxopen.FilingVerifyTask) {
 	a.VerifyURL = ""
 }
 
+func (a application) pendingPayment() bool {
+	return a.TaskID != "" && !a.Paid && !a.PaymentProtectedUntil.IsZero()
+}
+
 func (a *application) transition(next, reason string) bool {
 	review := next == "auth_review" || next == "auth_passed" || next == "icp_review" || next == "bureau_review"
 	switch a.State {
 	case "passed", "failed", "discarded", "closed", "draft", "preparing":
 		return false
 	case "unknown":
-		// 超时后查到旧的驳回不代表本次补件未到达。
-		if next == "refill" {
+		// 支付超时后原单可能已付款并打回。补件提交超时则不能拿旧驳回解除占用。
+		if next == "refill" && !a.pendingPayment() {
 			return false
 		}
 	case "refill":
@@ -214,7 +218,7 @@ func (a *application) authResult(r wxopen.VerificationResult) {
 		case 4:
 			a.transition("passed", "认证通过")
 		case 5:
-			a.transition("failed", a.failureReason(r.FailReason))
+			a.transition("failed", failureReason(r.FailReason))
 		}
 		return
 	}
@@ -281,7 +285,7 @@ func (a *application) combinedResult(r wxopen.CombinedResult) {
 		}
 	case 20:
 		if !a.AuthPassed {
-			a.transition("failed", a.failureReason(r.FailReason))
+			a.transition("failed", failureReason(r.FailReason))
 		}
 	case 21, 22, 23, 24, 25:
 		var audit wxopen.FilingAudit
@@ -458,15 +462,23 @@ func (a application) redact(raw string) string {
 	return raw
 }
 
-func (a application) failureReason(raw string) string {
-	reason := "认证最终失败"
-	if raw = strings.TrimSpace(raw); raw != "" {
-		reason += "，" + a.redact(raw)
+// 终态摘要会在删除资料后继续留存。微信自由文本可能包含已经无法比对的旧姓名、地址，
+// 因此只保留可识别的原因类别，绝不拼入微信原文。
+func failureReason(raw string) string {
+	const failed = "认证最终失败"
+	for _, reason := range []string{
+		"证件过期", "证件已过期", "证件无效", "证件不清晰", "主体不一致", "主体信息不一致", "主体资质不符",
+		"材料不完整", "材料不齐全", "材料不符合要求", "名称不符合要求", "名称不合规", "名称侵权",
+		"联系不上", "无法联系", "申请已经超期", "申请超期", "超时未补充材料", "逾期未补充材料", "审核超时",
+	} {
+		if strings.Contains(raw, reason) {
+			return failed + "，" + reason
+		}
 	}
-	if runes := []rune(reason); len(runes) > 512 {
-		return string(runes[:512])
+	if strings.TrimSpace(raw) != "" {
+		return failed + "，请向微信核实具体原因"
 	}
-	return reason
+	return failed
 }
 
 func (a *application) redactHints() {

@@ -221,6 +221,21 @@ func TestFilingDeleteDuringNotice(t *testing.T) {
 	if err != nil || draft.State != "refill" || draft.Refs["contact"] != "" || draft.Form.AuthData.ContactInfo.Name != "" {
 		t.Fatal("contact recovered by callback", err)
 	}
+	f.status, f.fail = 5, "证件过期 小明 13000000000 甲市乙路"
+	if err = svc.Handle(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	o, err := svc.Refresh(ctx, s)
+	if err != nil || o.Current != nil || len(o.History) != 1 {
+		t.Fatal("missing terminal history", err)
+	}
+	if cause := o.History[0].Reason; !strings.Contains(cause, "证件过期") || strings.Contains(cause, "小明") || strings.Contains(cause, "乙路") || strings.Contains(cause, "13000") {
+		t.Fatal("unsafe history after contact deletion")
+	}
+	var cleared bool
+	if err = db.QueryRow("SELECT snapshot_enc IS NULL AND material_refs IS NULL FROM mp_filing_application WHERE id=?", in.ID).Scan(&cleared); err != nil || !cleared {
+		t.Fatal("uncleared terminal snapshot", err)
+	}
 }
 
 func (f *authServiceFake) CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error) {
@@ -367,5 +382,33 @@ func TestFilingPaymentClosure(t *testing.T) {
 	p, err := svc.Action(ctx, admin, in)
 	if err != nil || p.State != "closed" || f.submit != 1 {
 		t.Fatal("manual closure", err, p.State)
+	}
+}
+
+func TestFilingPayTimeoutThenRefill(t *testing.T) {
+	db, r, s := filingDB(t)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
+	order := int64(123)
+	f := &authServiceFake{order: &order, task: 15}
+	svc, in := authService(t, r, s, f)
+	ctx := t.Context()
+	if _, err := svc.Action(ctx, s, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		task, apply int
+		state       string
+	}{{15, 0, "paying"}, {1, 0, "unknown"}, {12, 3, "refill"}} {
+		f.task, f.status = step.task, step.apply
+		o, err := svc.Refresh(ctx, s)
+		if err != nil || o.Current == nil || o.Current.State != step.state {
+			t.Fatal("unexpected payment state", step, err)
+		}
+		in.Revision = o.Current.Revision
+	}
+	in.Action = "refill"
+	p, err := svc.Action(ctx, s, in)
+	if err != nil || p.State != "auth_review" || !p.Paid || p.AuthURL != "" || p.PayURL != "" || f.submit != 2 {
+		t.Fatal("original order was not refilled", err, p.State)
 	}
 }

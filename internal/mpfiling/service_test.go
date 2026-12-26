@@ -367,3 +367,37 @@ func TestFilingRepeatedRejection(t *testing.T) {
 		t.Fatal("wrong name permission for refill")
 	}
 }
+
+func TestFilingDelayedPaymentRefill(t *testing.T) {
+	a := application{Kind: "auth", TaskID: "original", State: "paying", OrderID: "123"}
+	a.authResult(wxopen.VerificationResult{TaskStatus: num(1), ApplyStatus: num(0)})
+	a.authResult(wxopen.VerificationResult{TaskStatus: num(12), ApplyStatus: num(3), RefillReason: "证件过期"})
+	if a.State != "refill" || !a.Paid || a.TaskID != "original" || !a.PaymentProtectedUntil.IsZero() {
+		t.Fatal("delayed payment did not restore rejected order", a.State)
+	}
+	a.State = "unknown"
+	a.authResult(wxopen.VerificationResult{TaskStatus: num(12), ApplyStatus: num(3)})
+	if a.State != "unknown" {
+		t.Fatal("uncertain refill unlocked")
+	}
+}
+
+func TestFilingDeletedIdentityFailure(t *testing.T) {
+	for _, kind := range []string{"auth", "combined"} {
+		a := application{Kind: kind, State: "auth_review"}
+		a.Form.AuthData.ContactInfo.Name = "小明"
+		a.removeSlot("contact")
+		for _, detail := range []string{"证件过期 小明 13000000000 甲市乙路", "小明 甲市乙路 无法确认"} {
+			if kind == "auth" {
+				a.authResult(wxopen.VerificationResult{ApplyStatus: num(5), FailReason: detail})
+			} else {
+				a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(20), FailReason: detail})
+			}
+			reason := a.Reason
+			a.State = "auth_review"
+			if strings.Contains(reason, "小明") || strings.Contains(reason, "乙路") || strings.Contains(reason, "13000") || strings.Contains(detail, "证件过期") && !strings.Contains(reason, "证件过期") {
+				t.Fatal("leaked deleted contact or lost safe summary")
+			}
+		}
+	}
+}
