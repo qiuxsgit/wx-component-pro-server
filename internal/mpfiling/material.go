@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	ErrCleanup = errors.New("资料已停用，原件待清理，请重试删除")
-	ErrSending = errors.New("关联申请正在发送材料，请稍后再删除")
+	ErrCleanup         = errors.New("资料已停用，原件待清理")
+	ErrSending         = errors.New("关联申请正在发送材料，请稍后再删除")
+	ErrCleanupDeferred = fmt.Errorf("%w，%w", ErrCleanup, filestorage.ErrUploadActive)
 )
 
 type MaterialLibrary struct {
@@ -566,7 +567,14 @@ func (l *MaterialLibrary) DeleteMaterial(ctx context.Context, s Scope, id int64)
 		return err
 	}
 	files, err := l.files(ctx)
-	if err != nil || files.Delete(ctx, m.fileID, materialDir(s, m.Purpose)) != nil {
+	if err != nil {
+		return ErrCleanup
+	}
+	err = files.Delete(ctx, m.fileID, materialDir(s, m.Purpose))
+	if errors.Is(err, filestorage.ErrUploadActive) {
+		return ErrCleanupDeferred
+	}
+	if err != nil {
 		return ErrCleanup
 	}
 	_, err = l.db.ExecContext(ctx, `UPDATE mp_filing_material SET state='deleted',updated_at=NOW(6) WHERE id=? AND tenant_id=? AND state='deleting'`, id, s.TenantID)

@@ -294,3 +294,68 @@ func TestMaterialSharedReservation(t *testing.T) {
 		}
 	}
 }
+
+type mockOSS func(*http.Request) (*http.Response, error)
+
+func (f mockOSS) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDeleteMaterialOSSExpiry(t *testing.T) {
+	db, r, s := filingDB(t)
+	ctx := t.Context()
+	// 复用测试库现有的存储配置备份及恢复。
+	testdb.FileStorage(t, db, "http://127.0.0.1")
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := filestorage.New(db, box, testdb.IDGen(t, db, "storage_file"), nil)
+	config := filestorage.Config{Provider: "oss", Bucket: "filing-test", Region: "cn-shanghai", Secret: "fixture", AccessKeyID: "test", Internal: true}
+	if err = files.SaveConfig(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	lib := mpfiling.NewMaterialLibrary(r, files.Storage)
+	key := fmt.Sprintf("wxcp/wxcp-mp-filing/%d/license/demo.png", s.TenantID)
+	testdb.Exec(t, db, `INSERT INTO storage_file(id,provider,storage_origin,file_key,created_at) VALUES (?,'oss',?,?,NOW(6))`, s.TenantID, config.Origin(), key)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM storage_file WHERE id=?", s.TenantID) })
+	testdb.Exec(t, db, `INSERT INTO mp_filing_material(id,tenant_id,category,purpose,file_id) VALUES(987654,?,'file','license',?)`, s.TenantID, s.TenantID)
+	d, err := r.SaveDraft(ctx, s, mpfiling.DraftInput{Kind: "auth", Step: 1, Reuse: map[string]string{"license": "987654"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	deleted := false
+	http.DefaultTransport = mockOSS(func(req *http.Request) (*http.Response, error) {
+		res := &http.Response{Header: make(http.Header), Body: http.NoBody, Request: req}
+		switch req.Method {
+		case "DELETE":
+			deleted = true
+			res.StatusCode = http.StatusNoContent
+		case "HEAD":
+			res.StatusCode = http.StatusNotFound
+		default:
+			t.Error("unexpected OSS request")
+		}
+		return res, nil
+	})
+	workspace := s
+	workspace.AppID = ""
+	if err = lib.DeleteMaterial(ctx, workspace, 987654); !errors.Is(err, mpfiling.ErrCleanupDeferred) || !errors.Is(err, mpfiling.ErrCleanup) || !strings.Contains(err.Error(), "一分钟") || deleted {
+		t.Fatal("cleaned before form expiry", err)
+	}
+	m, err := lib.GetMaterial(ctx, workspace, 987654)
+	if err != nil || m.State != "deleting" || m.URL != "" {
+		t.Fatal("pending material exposed", err)
+	}
+	next, err := r.GetDraft(ctx, s)
+	if err != nil || len(next.Refs) != 0 || next.Revision <= d.Revision {
+		t.Fatal("still bound", err)
+	}
+	testdb.Exec(t, db, "UPDATE storage_file SET created_at=NOW(6)-INTERVAL 61 SECOND WHERE id=?", s.TenantID)
+	if err = lib.DeleteMaterial(ctx, workspace, 987654); err != nil || !deleted {
+		t.Fatal("expired cleanup", err)
+	}
+	if _, err = lib.GetMaterial(ctx, workspace, 987654); !errors.Is(err, mpfiling.ErrMaterial) {
+		t.Fatal("cleanup incomplete", err)
+	}
+}

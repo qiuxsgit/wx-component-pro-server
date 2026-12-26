@@ -1,13 +1,17 @@
 package filestorage
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 )
@@ -156,5 +160,62 @@ func TestMaterialStream(t *testing.T) {
 				t.Fatal("stream", err)
 			}
 		}
+	}
+}
+
+func TestOSSDeleteBlocksFormReplay(t *testing.T) {
+	r, m := mockRepo(t)
+	ctx := t.Context()
+	var exists atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch q.Method {
+		case "DELETE":
+			exists.Store(false)
+			w.WriteHeader(http.StatusNoContent)
+		case "HEAD":
+			if !exists.Load() {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Error("unexpected OSS request")
+		}
+	}))
+	defer srv.Close()
+	s, err := r.service(Config{Provider: "oss", Bucket: "example-bucket", Region: "cn-shanghai", Domain: srv.URL, AccessKeyID: "demo", Secret: "secret"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.store.(*ossStore).cfg.Internal = true
+	form, err := s.Prepare(ctx, Scope{Dir: "filing/41", Owner: "41", Formats: []string{"png"}, MaxBytes: 1024}, Request{Name: "x.png", Size: 10, ContentType: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct{ Expiration time.Time }
+	raw, err := base64.StdEncoding.DecodeString(form.Fields["policy"])
+	if err != nil || json.Unmarshal(raw, &policy) != nil {
+		t.Fatal("invalid OSS policy", err)
+	}
+	// 模拟 OSS 只在策略有效且对象不存在时接受同一表单。
+	replay := func(at time.Time) bool {
+		if !at.Before(policy.Expiration) {
+			return false
+		}
+		return form.Fields["x-oss-forbid-overwrite"] != "true" || exists.CompareAndSwap(false, true)
+	}
+	issued, err := time.Parse("20060102T150405Z", form.Fields["x-oss-date"])
+	if err != nil || !replay(issued) {
+		t.Fatal("initial upload", err)
+	}
+	remove := func(age time.Duration) error {
+		m.ExpectQuery("SELECT provider, storage_origin").WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"provider", "storage_origin", "file_key"}).AddRow("oss", s.Origin(), form.Fields["key"]))
+		m.ExpectQuery("SELECT TIMESTAMPDIFF").WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(age.Microseconds()))
+		return s.Delete(ctx, 7, "filing/41")
+	}
+	lifetime := policy.Expiration.Sub(issued)
+	if err = remove(lifetime - time.Microsecond); replay(policy.Expiration.Add(-time.Microsecond)) || !errors.Is(err, ErrUploadActive) || !exists.Load() {
+		t.Fatal("live upload form could recreate deleted object")
+	}
+	if err = remove(lifetime); err != nil || exists.Load() || replay(policy.Expiration) {
+		t.Fatal("expired replay or failed cleanup", err)
 	}
 }

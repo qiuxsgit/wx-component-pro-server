@@ -217,6 +217,17 @@ func (s *Service) Delete(ctx context.Context, id int64, dir string) error {
 	if err != nil {
 		return err
 	}
+	if s.cfg.Provider == "oss" {
+		// 防覆盖只在对象存在时生效。确认入库晚于签发，从入库起保留一个
+		// 表单有效期再清理，避免旧表单重新写入相同的对象键。
+		var age int64
+		if err = s.repo.db.QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,created_at,NOW(6)) FROM storage_file WHERE id=?", id).Scan(&age); err != nil {
+			return err
+		}
+		if age < ossFormTTL.Microseconds() {
+			return ErrUploadActive
+		}
+	}
 	return s.store.delete(ctx, key, dir)
 }
 

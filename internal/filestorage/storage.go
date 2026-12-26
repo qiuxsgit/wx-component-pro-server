@@ -23,6 +23,7 @@ var (
 	ErrOrigin        = errors.New("文件所属存储已变更")
 	ErrInvalid       = errors.New("文件或存储配置无效")
 	ErrUnavailable   = errors.New("文件存储服务暂时不可用")
+	ErrUploadActive  = errors.New("直传凭证可能仍有效，请一分钟后重试")
 )
 
 type Config struct {

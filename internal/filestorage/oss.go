@@ -19,6 +19,8 @@ import (
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
 )
 
+const ossFormTTL = time.Minute
+
 type ossStore struct {
 	cfg            Config
 	public, server *oss.Client
@@ -51,7 +53,7 @@ func newOSS(c Config) *ossStore {
 func (o *ossStore) form(key string, req Request) Form {
 	now := time.Now().UTC()
 	date := now.Format("20060102")
-	expires := now.Add(time.Minute)
+	expires := now.Add(ossFormTTL)
 	c := o.cfg
 	fields := map[string]string{
 		"key":                     key,
