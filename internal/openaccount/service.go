@@ -161,7 +161,8 @@ func (s *Service) Apply(ctx context.Context, scope Scope, in Change) (Snapshot, 
 		writeErr = s.wx.UnbindOpenAccount(ctx, token, sc.AppID, in.OpenAppID)
 	}
 	var rejected *wxopen.APIError
-	refused := errors.As(writeErr, &rejected)
+	// 解绑仅凭 89003（不可解绑）能确认拒绝，系统或未知错误无法排除解绑已生效。
+	refused := errors.As(writeErr, &rejected) && (in.Action != "unbind" || rejected.ErrCode == 89003)
 	actual, err = s.wx.GetOpenAccount(ctx, token, sc.AppID)
 	if err != nil {
 		if refused {

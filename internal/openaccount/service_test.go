@@ -96,6 +96,14 @@ func TestOpenAccountRecovery(t *testing.T) {
 	if lost.BindingID == b.BindingID || lost != apply(refresh, nil) {
 		t.Fatal(lost)
 	}
+	for _, code := range []int{-1, 99999} {
+		f.writeErr = &wxopen.APIError{ErrCode: code}
+		next := apply(unbind, ErrUpstream)
+		if next.OpenAppID != "A" || next.BindingID == lost.BindingID || next != apply(refresh, nil) {
+			t.Fatalf("uncertain unbind %d: before %+v after %+v", code, lost, next)
+		}
+		lost = next
+	}
 	f.target = ""
 	create := Change{Action: "create", Name: "会员"}
 	f.writeErr = nil
