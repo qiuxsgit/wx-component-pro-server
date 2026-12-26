@@ -883,3 +883,13 @@ func TestUnionIDLoginCaptureTimeout(t *testing.T) {
 		t.Fatal(p.captured, p.attempted, w.Body)
 	}
 }
+
+func TestUnionIDLoginWhitespace(t *testing.T) {
+	p := &loginProbe{session: &fakeSessionProvider{result: &wxopen.SessionResult{OpenID: "oA", UnionID: "  ", SessionKey: "session"}}}
+	r := newFullAPI(innerapi.Deps{Session: p.session, OpenAccounts: p, Logger: slog.Default()})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/inner/code2session", strings.NewReader(`{"appid":"wxA","js_code":"js123"}`)))
+	if !p.captured || p.attempted || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"  "}}` {
+		t.Fatal(p.captured, p.attempted, w.Body)
+	}
+}

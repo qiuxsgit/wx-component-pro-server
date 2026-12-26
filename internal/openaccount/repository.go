@@ -34,6 +34,14 @@ func (r *Repository) load(ctx context.Context, id string) (Scope, binding, bool,
 	return scanBinding(r.db.QueryRowContext(ctx, selectBinding, id, id, id), id)
 }
 
+// 从未核实成功的账号没有旧关系，重授后仍可沿用原网页授权流程。
+func stateAfterTransfer(state string) string {
+	if state == "unmanaged" {
+		return "unmanaged"
+	}
+	return "pending"
+}
+
 func scanBinding(row *sql.Row, id string) (Scope, binding, bool, error) {
 	sc := Scope{AppID: id}
 	var bound time.Time
@@ -52,7 +60,7 @@ func scanBinding(row *sql.Row, id string) (Scope, binding, bool, error) {
 	if version != 0 {
 		if tenant != sc.TenantID || ownership != sc.Ownership {
 			// 迁移或重授后需重新核实，不暴露旧空间信息或退回旧身份逻辑。
-			b = binding{Snapshot: Snapshot{State: "pending"}}
+			b = binding{Snapshot: Snapshot{State: stateAfterTransfer(b.State)}}
 		} else if b.State != "unmanaged" {
 			b.BindingID = strconv.FormatInt(version, 10)
 		}
@@ -102,7 +110,7 @@ func (r *Repository) save(ctx context.Context, sc Scope, old, next binding, grou
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE open_account_binding SET state=?,open_appid=?,check_failed=?,
  pending_action=?,previous_open_appid=?,pending_name=?,checked_at=IF(?,checked_at,NOW(6))
- WHERE binding_id=? AND active=1`, next.State, next.OpenAppID, next.failed, next.action, next.previous, next.name, next.failed || next.State == "pending", next.BindingID)
+ WHERE binding_id=CAST(? AS SIGNED) AND active=1`, next.State, next.OpenAppID, next.failed, next.action, next.previous, next.name, next.failed || next.State == "pending", next.BindingID)
 	}
 	if err != nil {
 		return binding{}, err
@@ -176,7 +184,7 @@ func (r *Repository) List(ctx context.Context, tenantID int64, apps []string, ow
 				return nil, nil, err
 			}
 			if tid != 0 && (tid != tenantID || generation != strconv.FormatInt(bound.UnixMicro(), 10)) {
-				rel.State, rel.OpenAppID, rel.CheckedAt, rel.CheckFailed = "pending", "", nil, false
+				rel.State, rel.OpenAppID, rel.CheckedAt, rel.CheckFailed = stateAfterTransfer(rel.State), "", nil, false
 			}
 			if rel.State == "bound" && rel.CheckedAt != nil && rel.CheckedAt.After(visible[rel.OpenAppID]) {
 				visible[rel.OpenAppID] = *rel.CheckedAt

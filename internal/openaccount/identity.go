@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 var ErrConflict = errors.New("微信身份信息冲突，请核实")
@@ -14,7 +15,7 @@ func (s *Service) Capture(ctx context.Context, appID string) (Scope, Snapshot, e
 }
 
 func (s *Service) SaveMP(ctx context.Context, sc Scope, snap Snapshot, openID, unionID string) error {
-	if openID == "" || unionID == "" {
+	if strings.TrimSpace(openID) == "" || strings.TrimSpace(unionID) == "" {
 		return nil
 	}
 	_, err := s.repo.mpIdentity(ctx, sc, snap, openID, unionID)
@@ -57,7 +58,7 @@ func (r *Repository) mpIdentity(ctx context.Context, sc Scope, snap Snapshot, op
 	}
 	var stored string
 	var conflict bool
-	err = tx.QueryRowContext(ctx, `SELECT unionid,conflict FROM mp_union_identity WHERE binding_id=? AND openid=?`, snap.BindingID, openID).Scan(&stored, &conflict)
+	err = tx.QueryRowContext(ctx, `SELECT unionid,conflict FROM mp_union_identity WHERE binding_id=CAST(? AS SIGNED) AND openid=?`, snap.BindingID, openID).Scan(&stored, &conflict)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if incoming == "" {
@@ -80,7 +81,7 @@ func (r *Repository) mpIdentity(ctx context.Context, sc Scope, snap Snapshot, op
 		return stored, nil
 	}
 	// 保留首个值，冲突标记提交后才返回业务错误。
-	if _, err = tx.ExecContext(ctx, `UPDATE mp_union_identity SET conflict=1 WHERE binding_id=? AND openid=?`, snap.BindingID, openID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE mp_union_identity SET conflict=1 WHERE binding_id=CAST(? AS SIGNED) AND openid=?`, snap.BindingID, openID); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {

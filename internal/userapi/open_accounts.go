@@ -128,6 +128,10 @@ func (a *API) listOpenAccounts(c *gin.Context) {
 }
 
 func (a *API) renameOpenAccount(c *gin.Context) {
+	if c.GetHeader("X-Workspace-Request") != "1" || c.ContentType() != "application/json" {
+		httpx.ErrorL(c, 400, "请在工作台内操作")
+		return
+	}
 	id, ok := parseID(c, c.Param("id"))
 	if !ok {
 		return
@@ -151,6 +155,10 @@ var openAppIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func (a *API) changeOpenAccount(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if c.GetHeader("X-Workspace-Request") != "1" || c.ContentType() != "application/json" {
+			httpx.ErrorL(c, 400, "请在工作台内操作")
+			return
+		}
 		if action == "refresh" {
 			rights, err := a.openRights(c)
 			if err != nil {

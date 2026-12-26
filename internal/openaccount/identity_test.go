@@ -23,6 +23,9 @@ func TestUnionIDMapping(t *testing.T) {
 		m.ExpectBegin()
 		m.ExpectQuery("SELECT .*a.account_type=2 FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"tenant", "bound", "allowed", "prior", "ownership", "version", "state", "target", "failed", "action", "previous", "name"}).AddRow(1, time.UnixMicro(100), 1, 1, "100", version, "bound", "A", 0, "", "", ""))
 	}
+	if err := s.SaveMP(t.Context(), sc, snap, "oA", "  \t"); err != nil {
+		t.Fatal(err)
+	}
 	lock(7)
 	m.ExpectQuery("SELECT unionid,conflict FROM mp_union_identity").WithArgs("7", "oA").WillReturnRows(sqlmock.NewRows([]string{"unionid", "conflict"}))
 	m.ExpectExec("INSERT INTO mp_union_identity").WithArgs(1, 1, "wxA", "100", "7", "A", "oA", "u1").WillReturnResult(sqlmock.NewResult(1, 1))

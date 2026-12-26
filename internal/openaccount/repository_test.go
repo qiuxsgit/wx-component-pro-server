@@ -30,6 +30,19 @@ func TestOpenAccountOwnership(t *testing.T) {
 	if got, err := service.Current(t.Context(), sc); err != nil || got != (Snapshot{State: "pending"}) {
 		t.Fatal(got, err)
 	}
+	// 从未核实成功的记录不构成已纳管关系，重授仍缺权限时可继续网页授权。
+	m.ExpectQuery("SELECT .*a.tenant_bound_at").WillReturnRows(sqlmock.NewRows([]string{"tenant", "bound", "allowed", "prior", "ownership", "version", "state", "target", "failed", "action", "previous", "name"}).
+		AddRow(1, time.UnixMicro(100), 0, 1, "99", 7, "unmanaged", "", 1, "", "", ""))
+	if got, err := service.Current(t.Context(), sc); err != nil || got != (Snapshot{State: "unmanaged"}) {
+		t.Fatal(got, err)
+	}
+	m.ExpectQuery("SELECT a.appid").WillReturnRows(sqlmock.NewRows([]string{"appid", "principal", "bound", "allowed", "tenant", "ownership", "state", "target", "checked", "failed"}).
+		AddRow("wxApp", "", time.UnixMicro(100), 0, 1, "99", "unmanaged", "", nil, 1).
+		AddRow("wxB", "", time.UnixMicro(100), 0, 1, "99", "bound", "A", time.Now(), 1))
+	_, list, err := repo.List(t.Context(), 1, []string{"wxApp", "wxB"}, false)
+	if err != nil || len(list) != 2 || list[0] != (Relation{AppID: "wxApp", State: "unmanaged"}) || list[1] != (Relation{AppID: "wxB", State: "pending"}) {
+		t.Fatal(list, err)
+	}
 	m.ExpectBegin()
 	m.ExpectQuery("SELECT .*FOR UPDATE").WillReturnRows(rows("100"))
 	m.ExpectRollback()

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -332,7 +333,7 @@ func (a *API) code2Session(c *gin.Context) {
 			reason = "read_failed"
 		case snap.State != "bound":
 			reason = snap.State
-		case result.OpenID == "" || result.UnionID == "":
+		case strings.TrimSpace(result.OpenID) == "" || strings.TrimSpace(result.UnionID) == "":
 			reason = "empty"
 		default:
 			write, cancel := context.WithTimeout(ctx, 500*time.Millisecond)

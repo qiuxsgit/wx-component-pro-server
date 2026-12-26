@@ -99,8 +99,9 @@ func TestUnionIDContract(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		var got struct {
-			Code int
-			Data map[string]any
+			Code    int
+			Message string
+			Data    map[string]any
 		}
 		var expected map[string]any
 		if data != "" && json.Unmarshal([]byte(data), &expected) != nil {
@@ -111,7 +112,7 @@ func TestUnionIDContract(t *testing.T) {
 		}
 		if want != 200 {
 			for _, secret := range []string{app, id, "wxA", "u1"} {
-				if strings.Contains(w.Body.String(), `"`+secret+`"`) {
+				if strings.Contains(got.Message, secret) || strings.Contains(w.Body.String(), `"`+secret+`"`) {
 					t.Fatal("identity leaked")
 				}
 			}

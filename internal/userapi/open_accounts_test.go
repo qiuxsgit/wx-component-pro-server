@@ -57,9 +57,18 @@ func (p *openProbe) Apply(_ context.Context, sc openaccount.Scope, in openaccoun
 	return openaccount.Snapshot{State: "unbound"}, nil
 }
 
+func (p *openProbe) Rename(context.Context, int64, int64, string) error {
+	return nil
+}
+
 func TestOpenAccountScope(t *testing.T) {
 	f := newFixture(t)
 	f.router = gin.New()
+	header, contentType := "1", "application/json"
+	f.router.Use(func(c *gin.Context) {
+		c.Request.Header.Set("X-Workspace-Request", header)
+		c.Request.Header.Set("Content-Type", contentType)
+	})
 	scopes := &scopeData{role: tenantperm.RoleUser, status: tenant.StatusActive, owner: 1, assigned: true}
 	p := &openProbe{}
 	biz := &claimBusiness{}
@@ -86,6 +95,18 @@ func TestOpenAccountScope(t *testing.T) {
 		t.Fatal(res)
 	}
 	scopes.role = tenantperm.RoleOwner
+	for _, headers := range [][2]string{{"", "application/json"}, {"1", "text/plain"}} {
+		header, contentType = headers[0], headers[1]
+		res, _ = f.request(t, "POST", path, body, sid)
+		if res.Code != 400 || len(p.changes) != 0 {
+			t.Fatal(headers, res)
+		}
+		res, _ = f.request(t, "PUT", "/tenants/1/open-accounts/99", `{"name":"example"}`, sid)
+		if res.Code != 400 {
+			t.Fatal(headers, res)
+		}
+	}
+	header, contentType = "1", "application/json"
 	res, _ = f.request(t, "POST", path, `{"open_appid":"wxX","confirm_appid":"wxa"}`, sid)
 	if res.Code != 400 {
 		t.Fatal(res)
