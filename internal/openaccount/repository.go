@@ -1,0 +1,128 @@
+package openaccount
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/database"
+)
+
+type Repository struct {
+	db  *sql.DB
+	ids *idgen.Generator
+}
+
+func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository { return &Repository{db, ids} }
+
+const selectBinding = `SELECT a.tenant_id,a.tenant_bound_at,
+ COALESCE(JSON_CONTAINS(a.func_ids, IF(a.account_type=1,'24','25')),0),
+ COALESCE(b.tenant_id,0),COALESCE(b.ownership,''),COALESCE(b.binding_id,0),
+ COALESCE(b.state,'unmanaged'),COALESCE(b.open_appid,''),COALESCE(b.check_failed,0),
+ COALESCE(b.pending_action,''),COALESCE(b.previous_open_appid,''),COALESCE(b.pending_name,'')
+ FROM authorizer a JOIN tenant t ON t.id=a.tenant_id AND t.status=1
+ LEFT JOIN open_account_binding b ON b.appid=? AND b.active=1
+ WHERE a.appid=? AND CAST(a.appid AS BINARY)=? AND a.account_type IN (1,2)
+ AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
+ AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)`
+
+func (r *Repository) load(ctx context.Context, id string) (Scope, binding, bool, error) {
+	return scanBinding(r.db.QueryRowContext(ctx, selectBinding, id, id, id), id)
+}
+
+func scanBinding(row *sql.Row, id string) (Scope, binding, bool, error) {
+	sc := Scope{AppID: id}
+	var bound time.Time
+	var allowed bool
+	var tenant, version int64
+	var ownership string
+	var b binding
+	err := row.Scan(&sc.TenantID, &bound, &allowed, &tenant, &ownership, &version, &b.State, &b.OpenAppID, &b.failed, &b.action, &b.previous, &b.name)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrChanged
+	}
+	if err != nil {
+		return Scope{}, binding{}, false, err
+	}
+	sc.Ownership = strconv.FormatInt(bound.UnixMicro(), 10)
+	if version != 0 {
+		if tenant != sc.TenantID || ownership != sc.Ownership {
+			// 迁移或重授后需重新核实，不暴露旧空间信息或退回旧身份逻辑。
+			b = binding{Snapshot: Snapshot{State: "pending"}}
+		} else if b.State != "unmanaged" {
+			b.BindingID = strconv.FormatInt(version, 10)
+		}
+	}
+	return sc, b, allowed, nil
+}
+
+// 锁住归属与当前版本再比较，微信请求始终在事务外。
+func (r *Repository) save(ctx context.Context, sc Scope, old, next binding, group groupInfo) (binding, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return binding{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 提交后已结束
+	id := sc.AppID
+	current, b, allowed, err := scanBinding(tx.QueryRowContext(ctx, selectBinding+" FOR UPDATE", id, id, id), id)
+	if err != nil {
+		return binding{}, err
+	}
+	if current != sc || old != b {
+		return binding{}, ErrChanged
+	}
+	if old.failed && next == old {
+		return old, tx.Commit()
+	}
+	if !allowed && !next.failed {
+		return binding{}, ErrPermission
+	}
+	if next.State == "bound" && !next.failed {
+		if err := r.touchGroup(ctx, tx, sc.TenantID, next.OpenAppID, group); err != nil {
+			return binding{}, err
+		}
+	}
+	if next.BindingID == "" {
+		if _, err = tx.ExecContext(ctx, `UPDATE open_account_binding SET active=NULL WHERE appid=? AND active=1`, id); err != nil {
+			return binding{}, err
+		}
+		err = r.ids.Insert(ctx, "open_account_binding", func(version int64) error {
+			if next.State != "unmanaged" {
+				next.BindingID = strconv.FormatInt(version, 10)
+			}
+			_, e := tx.ExecContext(ctx, `INSERT INTO open_account_binding
+ (binding_id,appid,tenant_id,ownership,state,open_appid,checked_at,check_failed)
+ VALUES(?,?,?,?,?,?,IF(?,NULL,NOW(6)),?)`, version, id, sc.TenantID, sc.Ownership, next.State, next.OpenAppID, next.failed, next.failed)
+			return e
+		})
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE open_account_binding SET state=?,open_appid=?,check_failed=?,
+ pending_action=?,previous_open_appid=?,pending_name=?,checked_at=IF(?,checked_at,NOW(6))
+ WHERE binding_id=? AND active=1`, next.State, next.OpenAppID, next.failed, next.action, next.previous, next.name, next.failed || next.State == "pending", next.BindingID)
+	}
+	if err != nil {
+		return binding{}, err
+	}
+	return next, tx.Commit()
+}
+
+func (r *Repository) touchGroup(ctx context.Context, tx *sql.Tx, tenant int64, target string, g groupInfo) error {
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM open_account WHERE tenant_id=? AND open_appid=?`, tenant, target).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = r.ids.Insert(ctx, "open_account", func(id int64) error {
+			_, e := tx.ExecContext(ctx, `INSERT INTO open_account (id,tenant_id,open_appid,name,source,checked_at) VALUES(?,?,?,?,?,NOW(6))`, id, tenant, target, g.name, g.source)
+			return e
+		})
+		if !database.IsDuplicateKey(err, "uk_open_account_target") {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE open_account SET checked_at=NOW(6) WHERE tenant_id=? AND open_appid=?`, tenant, target)
+	return err
+}
