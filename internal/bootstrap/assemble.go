@@ -11,6 +11,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpfiling"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
@@ -53,6 +54,8 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 
 	// [重要] 全部 Register 必须在这里完成。管线一旦被 /wx 拿到就开始收事件，
 	// 那时再补注册会漏掉窗口期内到达的推送。
+	filing := mpfiling.NewService(r.filingLibrary, r.wx, authorizerTokenSvc.Token, r.filingPhone)
+	filing.Register(pipeline)
 	pipeline.Register(
 		callback.InfoTypeComponentVerifyTicket,
 		component.NewTicketHandler(r.componentRepo, r.mc, cred.AppID, r.logger),
@@ -89,6 +92,7 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 		AuthorizerToken: authorizerTokenSvc,
 		AuthFlow:        authflowSvc,
 		MPDev:           mpdevSvc,
+		MPFiling:        filing,
 	}, nil
 }
 

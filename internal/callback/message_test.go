@@ -109,3 +109,19 @@ func TestMassResultIdempotency(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestFilingNoticeIdempotency(t *testing.T) {
+	var previous string
+	for _, raw := range []string{
+		`{"InfoType":"notify_apply_icpfiling_result","AppId":"platform","authorizer_appid":"wx","CreateTime":10,"beian_status":3}`,
+		`<xml><InfoType>notify_3rd_wxa_auth</InfoType><CreateTime>10</CreateTime><appid>wx</appid><task_status>0</task_status></xml>`,
+		`<xml><InfoType>notify_3rd_wxa_auth</InfoType><CreateTime>10</CreateTime><appid>wx</appid><task_status>9</task_status></xml>`,
+	} {
+		m, err := parseMessage([]byte(raw))
+		again, parseErr := parseMessage([]byte(raw))
+		if err != nil || parseErr != nil || m.idempotencyKey() == previous || m.idempotencyKey() != again.idempotencyKey() {
+			t.Fatal("wrong notice key", err)
+		}
+		previous = m.idempotencyKey()
+	}
+}

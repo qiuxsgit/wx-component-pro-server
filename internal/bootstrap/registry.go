@@ -28,9 +28,12 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpfiling"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/systemconfig"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
@@ -51,6 +54,7 @@ type Components struct {
 	AuthorizerToken *authorizer.TokenService
 	AuthFlow        *authflow.Service
 	MPDev           *mpdev.Service
+	MPFiling        *mpfiling.Service
 }
 
 // credLoader 抽出「从哪里拿解密后的凭据」，便于单测注入。
@@ -99,6 +103,8 @@ type Registry struct {
 	callbackRepo   *callback.Repository
 	authorizerRepo *authorizer.Repository
 	mpVersionRepo  *mpversion.Repository
+	filingLibrary  *mpfiling.MaterialLibrary
+	filingPhone    func(context.Context) (string, error)
 	oa             *oaclient.Client
 
 	// 事件下推的两半都**不依赖服务商凭据**，所以在 New 里就建好，不进 build：
@@ -140,6 +146,8 @@ func New(d Deps) *Registry {
 		callbackRepo:   callback.NewRepository(d.DB, d.IDs),
 		authorizerRepo: authorizer.NewRepository(d.DB, d.IDs),
 		mpVersionRepo:  mpversion.NewRepository(d.DB, d.IDs),
+		filingLibrary:  mpfiling.NewMaterialLibrary(mpfiling.NewRepository(d.DB, d.IDs, d.Box), filestorage.New(d.DB, d.Box, d.IDs, d.MC).Storage),
+		filingPhone:    platformsetting.NewRepository(d.DB, d.Box).MPFilingPhone,
 		tokenAuditRepo: tokenaudit.NewRepository(d.DB, d.IDs),
 		tokenAudit:     audit,
 		dispatchSvc:    dispatchSvc,

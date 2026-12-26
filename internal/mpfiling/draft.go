@@ -81,6 +81,7 @@ func (a application) draft(s Scope) Draft {
 }
 
 func (a *application) clearVerification() {
+	a.VerifiedTask, a.FailedTask = "", ""
 	a.VerifyTaskID, a.VerifyURL, a.VerifyAt, a.SMSVerified = "", "", time.Time{}, false
 }
 
@@ -345,6 +346,7 @@ func (r *Repository) reserve(ctx context.Context, s Scope, id, revision int64, s
 			return err
 		}
 		a.State, a.Sending = state, true
+		a.Reservation = a.Revision + 1
 		return r.save(ctx, tx, s, a)
 	})
 }

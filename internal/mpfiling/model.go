@@ -49,6 +49,12 @@ type snapshot struct {
 	Form                       wxopen.CombinedData
 	Media                      map[string]string
 	SMSVerified                bool
+	SubmittedAt                time.Time
+	Reservation                int64
+	VerifiedTask, FailedTask   string
+	Paid, AuthPassed           bool
+	SMSStatus                  int
+	Hints                      []wxopen.FilingAuditField
 	VerifyURL, AuthURL, PayURL string
 	VerifyAt                   time.Time
 }

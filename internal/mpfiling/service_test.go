@@ -1,0 +1,229 @@
+package mpfiling
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+func num(v int) *int { return &v }
+
+type combinedClient struct {
+	WeChat
+	calls int
+	err   error
+}
+
+func (c *combinedClient) SubmitAuthAndICP(_ context.Context, _ string, d wxopen.CombinedData) (wxopen.CombinedResult, error) {
+	c.calls++
+	if d.AuthData.TaskID != "original" || d.AuthData.PayType != 2 {
+		panic("missing merchant payment or original task")
+	}
+	return wxopen.CombinedResult{ProcedureID: "original", PayURL: "https://mp.weixin.qq.com/"}, c.err
+}
+
+func TestCombinedRefill(t *testing.T) {
+	a := application{Kind: "combined", State: "auth_review", ProcedureID: "original"}
+	a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(19)})
+	a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(23)})
+	terminal, err := a.prepareSave(Scope{})
+	if err != nil || terminal || !a.AuthPassed || a.State != "refill" || !a.Paid {
+		t.Fatal(a.State, err)
+	}
+	client := new(combinedClient)
+	svc := Service{wx: client}
+	if err := svc.submit(t.Context(), "token", "wx", &a, a.Form, true); err != nil || client.calls != 1 || a.PayURL != "" || a.State != "icp_review" {
+		t.Fatal(err, client.calls, a.State)
+	}
+	a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(15)})
+	if a.State != "icp_review" {
+		t.Fatal("repeated payment")
+	}
+}
+
+func TestUnknownSubmit(t *testing.T) {
+	client := &combinedClient{err: context.DeadlineExceeded}
+	a := application{Kind: "combined", ProcedureID: "original", State: "refill"}
+	svc := Service{wx: client}
+	if err := svc.submit(t.Context(), "token", "wx", &a, a.Form, true); !errors.Is(err, ErrUnknown) || a.State != "unknown" || a.editable() {
+		t.Fatal(err, a.State)
+	}
+	a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(18)})
+	if a.State != "unknown" || client.calls != 1 {
+		t.Fatal("stale rejection unlocked uncertain order")
+	}
+	if a.resolve(Scope{}, ActionInput{Confirm: true, Evidence: "not_received"}) == nil {
+		t.Fatal("non-admin recovery")
+	}
+}
+
+func TestFilingTransitions(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		kind     string
+		hours    int
+		verified bool
+		want     string
+	}{
+		{"combined", 23, true, "verified"}, {"combined", 24, true, "expired"}, {"icp", 24, false, "expired"}, {"icp", 24, true, "verified"}, {"icp", 72, true, "expired"},
+	} {
+		a := application{Kind: tc.kind, VerifyTaskID: "task"}
+		a.VerifyAt = now.Add(-time.Duration(tc.hours) * time.Hour)
+		if tc.verified {
+			a.VerifiedTask = "task"
+		}
+		if got := a.verification(now); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	for _, tc := range []struct {
+		task, apply int
+		want        string
+	}{{0, 0, "authorizing"}, {1, 0, "failed"}, {2, 0, "failed"}, {12, 3, "refill"}, {12, 5, "failed"}, {15, 0, "paying"}, {12, 1, "paying"}, {12, 4, "passed"}} {
+		a := application{Kind: "annual", State: "authorizing", TaskID: "old"}
+		a.authResult(wxopen.VerificationResult{TaskStatus: num(tc.task), ApplyStatus: num(tc.apply)})
+		if a.State != tc.want {
+			t.Fatal(tc, a.State)
+		}
+	}
+	a := application{Kind: "icp", State: "icp_review"}
+	a.icpResult(wxopen.FilingEntrance{Status: num(4), FilingAudit: wxopen.FilingAudit{SMSVerifyStatus: num(1)}})
+	if a.State != "bureau_review" || a.SMSStatus != 1 {
+		t.Fatal(a.State)
+	}
+	a.Media = map[string]string{"license": "x"}
+	if !errors.Is(a.reject(&wxopen.APIError{ErrCode: 40007}, nil), ErrRejected) {
+		t.Fatal("expected media rejection")
+	}
+	if len(a.Media) != 0 {
+		t.Fatal("expired media retained")
+	}
+}
+
+func TestProgressPrivate(t *testing.T) {
+	a := application{Kind: "combined", State: "paying"}
+	a.PayURL = "https://mp.weixin.qq.com/pay/opaque"
+	a.SubmittedAt = time.Now()
+	if a.progress(Scope{}).PayURL != "" || a.progress(Scope{Manage: true}).PayURL == "" {
+		t.Fatal("wrong payment visibility")
+	}
+	a.SubmittedAt = time.Now().Add(-25 * time.Hour)
+	if a.progress(Scope{Manage: true}).PayURL != "" || a.State != "paying" {
+		t.Fatal("expired link or local unlock")
+	}
+}
+
+func TestFilingPaidRecovery(t *testing.T) {
+	a := application{Kind: "combined", ProcedureID: "original", State: "unknown"}
+	a.Paid, a.AuthPassed = true, true
+	admin := Scope{Platform: true}
+	if a.resolve(admin, ActionInput{Confirm: true, Evidence: "closed_by_wechat"}) == nil {
+		t.Fatal("force close")
+	}
+	if err := a.resolve(admin, ActionInput{Confirm: true, Evidence: "not_received"}); err != nil || a.State != "refill" || !a.AuthPassed || a.ProcedureID != "original" {
+		t.Fatal("lost original paid task", err)
+	}
+}
+
+type filingOptions struct{ WeChat }
+
+func (filingOptions) ICPSubjectTypes(context.Context, string) ([]wxopen.FilingOption, error) {
+	return []wxopen.FilingOption{{Type: 5, Name: "个人"}, {Type: 4, Name: "企业"}}, nil
+}
+func (filingOptions) ICPCertificateTypes(context.Context, string) ([]wxopen.FilingOption, error) {
+	return []wxopen.FilingOption{{Type: 2, SubjectType: num(5)}, {Type: 1, SubjectType: num(4)}}, nil
+}
+func (filingOptions) ICPDistricts(context.Context, string) ([]wxopen.FilingDistrict, error) {
+	return []wxopen.FilingDistrict{{Code: 10, SubList: []wxopen.FilingDistrict{{Code: 11, SubList: []wxopen.FilingDistrict{{Code: 12}}}}}}, nil
+}
+func (filingOptions) ICPServiceContentTypes(context.Context, string) ([]wxopen.FilingOption, error) {
+	return []wxopen.FilingOption{{Type: 2, ParentType: num(1)}}, nil
+}
+func (filingOptions) ICPApprovalTypes(context.Context, string) ([]wxopen.FilingOption, error) {
+	return []wxopen.FilingOption{{Type: 7, Name: "新闻"}, {Type: 24, Name: "以上都不涉及"}}, nil
+}
+
+func TestFilingMediaAndValidation(t *testing.T) {
+	svc := Service{wx: filingOptions{}}
+	a := application{Kind: "combined", State: "preparing", Refs: map[string]string{}}
+	a.Media = map[string]string{}
+	for _, slot := range []string{"license", "subject_front", "subject_back", "applet_front", "applet_back", "approval:0", "promise_video", "qualification_other:0", "holding_photo"} {
+		a.Refs[slot] = "1"
+		a.Media[slot] = "media-" + slot
+	}
+	a.Form.AuthData = wxopen.AuthData{ContactInfo: wxopen.AuthContact{Name: "小明", Email: "test@example.org"}, AccountName: "测试", AccountNameType: 1, CustomerType: 1}
+	a.Form.ICPSubject.BaseInfo = wxopen.FilingSubjectBase{Type: 4, Name: "测试主体", Province: "10", City: "11", District: "12", Address: "测试地址"}
+	a.Form.ICPSubject.OrganizeInfo = wxopen.FilingOrganization{CertificateType: 1, CertificateNumber: "org", CertificateAddress: "注册地址"}
+	person := wxopen.FilingPrincipal{Name: "小明", Email: "test@example.org", Mobile: "13012345678", EmergencyContact: "13000000000", CertificateType: 2, CertificateNumber: "person", CertificateValidityDateStart: "20200101", CertificateValidityDateEnd: "长期"}
+	a.Form.ICPSubject.PrincipalInfo = person
+	a.Form.ICPApplets.PrincipalInfo = person
+	a.Form.ICPApplets.BaseInfo = wxopen.FilingAppletBase{ServiceContentTypes: []int{2}, Comment: "这是测试用的经营和服务内容说明字段不含个人资料", NRLXDetails: []wxopen.FilingApproval{{Type: 7, Code: "新闻审批"}}}
+	v := AccountStatus{Subject: "测试主体", PrincipalType: num(1)}
+	ctx := t.Context()
+	if err := svc.validate(ctx, a, permissions{}, v, "mock"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.materials(ctx, Scope{}, &a, "mock")
+	if err != nil || d.AuthData.Qualification != d.ICPSubject.OrganizeInfo.CertificatePhoto || d.ICPApplets.BaseInfo.NRLXDetails[0].Media != "media-approval:0" || a.Form.ICPApplets.BaseInfo.NRLXDetails[0].Media != "" || d.ICPMaterials.PromiseVideo[0] != "media-promise_video" {
+		t.Fatal("attachment mismatch", err)
+	}
+	if m := mediaField("applet_back", &d); m.CertificateType == nil || *m.CertificateType != 2 || m.OrderField != "icp_applets.principal_info.certificate_photo_back" {
+		t.Fatal(m)
+	}
+	if mediaField("promise_video", &d).Type != "video" {
+		t.Fatal("not video")
+	}
+	delete(a.Refs, "approval:0")
+	if err = svc.validate(ctx, a, permissions{}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
+		t.Fatal("missing approval")
+	}
+	a.Form.ICPApplets.BaseInfo.NRLXDetails = []wxopen.FilingApproval{{Type: 24}}
+	a.Kind = "icp"
+	if err = svc.validate(ctx, a, permissions{}, v, "mock"); err != nil {
+		t.Fatal(err)
+	}
+	a.Form.ICPSubject.BaseInfo.Name = "其他主体"
+	if err = svc.validate(ctx, a, permissions{}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
+		t.Fatal("wrong subject")
+	}
+}
+
+func TestFilingFaceAndSMS(t *testing.T) {
+	a := application{Kind: "combined", VerifyTaskID: "v1"}
+	finish := true
+	task := wxopen.FilingVerifyTask{IsFinish: &finish, FaceStatus: num(3)}
+	a.verifyResult(task)
+	if a.VerifiedTask != "" {
+		t.Fatal("missing sms")
+	}
+	task.AlongWithAuthResult = num(9)
+	a.verifyResult(task)
+	if a.VerifiedTask != "v1" {
+		t.Fatal("missing face")
+	}
+	a.clearVerification()
+	a.AuthPassed = true
+	a.VerifyTaskID = "v2"
+	task.AlongWithAuthResult = nil
+	a.verifyResult(task)
+	if a.VerifiedTask != "v2" {
+		t.Fatal("unnecessary second sms")
+	}
+}
+
+func TestFilingAnnualEligibility(t *testing.T) {
+	v := AccountStatus{PrincipalType: num(0), phone: "010-12345678"}
+	annual, verified := true, true
+	v.Annual, v.Verified = &annual, &verified
+	p := permissions{auth: true, profile: true}
+	if v.blocked(p, "annual", false) != "" || v.blocked(p, "combined", false) == "" {
+		t.Fatal("annual eligibility")
+	}
+	annual = false
+	if v.blocked(p, "annual", false) == "" {
+		t.Fatal("annual outside window")
+	}
+}

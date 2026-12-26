@@ -1,6 +1,7 @@
 package callback
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // envelope 是回调外层信封：只有 AppId 与密文。
@@ -94,7 +96,17 @@ func parseEnvelope(body []byte) (*envelope, error) {
 // parseMessage 解析解密后的报文。
 func parseMessage(plain []byte) (*Message, error) {
 	var m Message
-	if err := xml.Unmarshal(plain, &m); err != nil {
+	if bytes.HasPrefix(bytes.TrimSpace(plain), []byte("{")) {
+		// 单办备案结果的官方示例是 JSON。只接受该事件，不把其他 JSON 送入原有路由。
+		var n struct {
+			AppId, InfoType string
+			CreateTime      int64
+		}
+		if err := json.Unmarshal(plain, &n); err != nil || n.InfoType != "notify_apply_icpfiling_result" {
+			return nil, fmt.Errorf("callback: 无效备案通知")
+		}
+		m.AppID, m.InfoType, m.CreateTime = n.AppId, n.InfoType, n.CreateTime
+	} else if err := xml.Unmarshal(plain, &m); err != nil {
 		return nil, fmt.Errorf("callback: 解析报文: %w", err)
 	}
 	m.Raw = plain
@@ -118,6 +130,16 @@ const idempotencyKeyMaxLen = 128
 // 与 InfoType（区分同一 AuthorizerAppid 下 authorized 与 updateauthorized 不应互相打
 // 幂等）是必须的，不是"顺手加字段"。
 func (m *Message) idempotencyKey() string {
+	// 新通知的账号、任务号和阶段在不同的小写字段，同秒可能同时变化。
+	switch m.InfoType {
+	case "notify_3rd_wxa_auth", "notify_3rd_wxa_wxverify", "notify_3rd_wxa_auth_and_icp", "notify_icpfiling_verify_result", "notify_apply_icpfiling_result":
+		sum := sha256.Sum256(m.Raw)
+		key := "filing:" + hex.EncodeToString(sum[:])
+		if m.CreateTime == 0 {
+			key += ":" + strconv.FormatInt(time.Now().Unix()/300, 10)
+		}
+		return key
+	}
 	var key string
 	switch {
 	case m.InfoType == "" && m.Event == EventMassSendJobFinish && (m.MassMsgID != "" || m.MsgID != ""):

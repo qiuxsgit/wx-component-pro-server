@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 const (
+	KeyMPFilingPhone        = "mp_filing_phone"
 	KeyTenantQuotaDefault   = "tenant_quota_default"
 	KeySMSDailyLimit        = "sms_daily_limit"
 	KeyPlatformName         = "platform_name"
@@ -128,6 +130,20 @@ func NormalizeWeChatCallbackOrigin(value string) (string, error) {
 	return origin, nil
 }
 
+var filingPhoneRE = regexp.MustCompile(`^\+?[0-9]([0-9 -]{5,18})[0-9]$`)
+
+func (r *Repository) MPFilingPhone(ctx context.Context) (string, error) {
+	var value string
+	err := r.db.QueryRowContext(ctx, "SELECT COALESCE(config_value,'') FROM system_config WHERE singleton IS NULL AND config_key=?", KeyMPFilingPhone).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return normalizeSettingValue(KeyMPFilingPhone, value)
+}
+
 func normalizeSettingValue(key, value string) (string, error) {
 	switch key {
 	case KeyTenantQuotaDefault, KeySMSDailyLimit:
@@ -136,6 +152,12 @@ func normalizeSettingValue(key, value string) (string, error) {
 			return "", err
 		}
 		return strconv.Itoa(n), nil
+	case KeyMPFilingPhone:
+		value = strings.TrimSpace(value)
+		if value != "" && (!filingPhoneRE.MatchString(value) || len(strings.NewReplacer("-", "", " ", "", "+", "").Replace(value)) < 7) {
+			return "", fmt.Errorf("%w: 请填写服务商联系电话", ErrInvalid)
+		}
+		return value, nil
 	case KeyPlatformName:
 		return NormalizePlatformName(value)
 	case KeyPublicOrigins:

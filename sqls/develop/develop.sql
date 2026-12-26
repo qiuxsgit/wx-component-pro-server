@@ -108,3 +108,7 @@ CREATE TABLE IF NOT EXISTS mp_filing_material (
 
 ALTER TABLE tenant_access_key
   ADD COLUMN allow_unionid TINYINT(1) NOT NULL DEFAULT 0 COMMENT '允许查询已选微信账号的 UnionID';
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -17, NULL, 'mp_filing_phone', '', '小程序认证与备案的服务商联系电话', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='mp_filing_phone');

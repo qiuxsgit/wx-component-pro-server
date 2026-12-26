@@ -58,3 +58,15 @@ func TestPublicOriginSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestFilingPhone(t *testing.T) {
+	for _, v := range []string{"13800000000", "010-87654321", ""} {
+		got, err := normalizeSettingValue(KeyMPFilingPhone, " "+v+" ")
+		if err != nil || got != v {
+			t.Fatal(err)
+		}
+	}
+	if _, err := normalizeSettingValue(KeyMPFilingPhone, "bad"); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid phone")
+	}
+}

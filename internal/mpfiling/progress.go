@@ -1,0 +1,434 @@
+package mpfiling
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+)
+
+type Progress struct {
+	ID           string                    `json:"id"`
+	Revision     int64                     `json:"revision"`
+	Kind         string                    `json:"kind"`
+	State        string                    `json:"state"`
+	Reason       string                    `json:"reason,omitempty"`
+	UpdatedBy    string                    `json:"updated_by"`
+	UpdatedAt    time.Time                 `json:"updated_at"`
+	Paid         bool                      `json:"paid"`
+	AuthPassed   bool                      `json:"auth_passed"`
+	SMSStatus    int                       `json:"sms_verify_status,omitempty"`
+	Verification string                    `json:"verification,omitempty"`
+	VerifyAt     *time.Time                `json:"verify_at,omitempty"`
+	VerifyURL    string                    `json:"verify_url,omitempty"`
+	AuthURL      string                    `json:"auth_url,omitempty"`
+	PayURL       string                    `json:"pay_url,omitempty"`
+	Actions      []string                  `json:"actions"`
+	Hints        []wxopen.FilingAuditField `json:"hints,omitempty"`
+	Draft        *Draft                    `json:"draft,omitempty"`
+}
+
+type Overview struct {
+	Manage  bool              `json:"manage"`
+	View    bool              `json:"view"`
+	Delete  bool              `json:"delete"`
+	Current *Progress         `json:"current,omitempty"`
+	History []Progress        `json:"history"`
+	WeChat  AccountStatus     `json:"wechat"`
+	Actions []string          `json:"actions"`
+	Blocked map[string]string `json:"blocked"`
+	Warning string            `json:"warning,omitempty"`
+}
+
+func (a application) verification(now time.Time) string {
+	if a.VerifyTaskID == "" {
+		return ""
+	}
+	age := now.Sub(a.VerifyAt)
+	if age >= 72*time.Hour || age >= 24*time.Hour && (a.Kind == "combined" || a.VerifiedTask != a.VerifyTaskID) {
+		return "expired"
+	}
+	if a.VerifiedTask == a.VerifyTaskID {
+		return "verified"
+	}
+	if a.FailedTask == a.VerifyTaskID {
+		return "failed"
+	}
+	return "waiting"
+}
+
+func (a application) progress(s Scope) Progress {
+	p := Progress{ID: strconv.FormatInt(a.ID, 10), Revision: a.Revision, Kind: a.Kind, State: a.State, Reason: a.Reason,
+		UpdatedBy: a.UpdatedBy, UpdatedAt: a.UpdatedAt, Paid: a.Paid, AuthPassed: a.AuthPassed, SMSStatus: a.SMSStatus, Actions: []string{}}
+	if a.Sending {
+		p.State = "submitting"
+		return p
+	}
+	now := time.Now()
+	if a.editable() && a.VerifyTaskID != "" {
+		p.Verification = a.verification(now)
+		p.VerifyAt = &a.VerifyAt
+	}
+	if !s.Manage {
+		return p
+	}
+	p.Hints = a.Hints
+	if a.State == "unknown" && s.Platform {
+		p.Actions = append(p.Actions, "resolve")
+	}
+	if a.editable() {
+		d := a.draft(s)
+		p.Draft = &d
+		if a.State == "draft" {
+			p.Actions = append(p.Actions, "delete")
+		}
+		if a.State == "preparing" {
+			p.Actions = append(p.Actions, "finish-preparation")
+		}
+		if a.hasICP() && p.Verification != "verified" {
+			if p.Verification == "waiting" {
+				p.VerifyURL = a.VerifyURL
+			} else {
+				p.Actions = append(p.Actions, "verify")
+			}
+		} else if a.State == "refill" {
+			p.Actions = append(p.Actions, "refill")
+		} else {
+			p.Actions = append(p.Actions, "submit")
+		}
+	}
+	if !a.Paid && now.Before(a.SubmittedAt.Add(24*time.Hour)) {
+		if a.State == "authorizing" || a.State == "paying" {
+			p.AuthURL = a.AuthURL
+		}
+		if a.State == "paying" {
+			p.PayURL = a.PayURL
+		}
+	}
+	return p
+}
+
+func (a application) hasICP() bool { return a.Kind == "combined" || a.Kind == "icp" }
+
+func wechatLink(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || !strings.HasSuffix(u.Hostname(), ".weixin.qq.com") {
+		return ""
+	}
+	return raw
+}
+
+func (a *application) verifyResult(r wxopen.FilingVerifyTask) {
+	if r.IsFinish == nil || !*r.IsFinish || r.FaceStatus == nil || a.VerifyTaskID == "" || a.VerifiedTask == a.VerifyTaskID {
+		return
+	}
+	if *r.FaceStatus == 2 {
+		a.FailedTask = a.VerifyTaskID
+		return
+	}
+	if *r.FaceStatus != 3 {
+		return
+	}
+	if a.Kind == "combined" && !a.AuthPassed {
+		if r.AlongWithAuthResult == nil || *r.AlongWithAuthResult != 9 {
+			return
+		}
+		a.SMSVerified = true
+	}
+	a.VerifiedTask = a.VerifyTaskID
+	a.VerifyURL = ""
+}
+
+func (a *application) transition(next, reason string) bool {
+	switch a.State {
+	case "passed", "failed", "discarded", "closed", "draft", "preparing":
+		return false
+	case "unknown":
+		// 超时后查到旧的驳回不代表本次补件未到达。
+		if next == "refill" {
+			return false
+		}
+	case "refill":
+		if next != "passed" && next != "failed" && next != "refill" {
+			return false
+		}
+	case "bureau_review":
+		if next == "icp_review" {
+			return false
+		}
+	}
+	if a.AuthPassed && (next == "auth_review" || next == "paid") || a.Paid && (next == "paying" || next == "authorizing") || a.State == "paying" && next == "authorizing" {
+		return false
+	}
+	if next != "bureau_review" {
+		a.SMSStatus = 0
+	}
+	if next == "paid" || next == "auth_review" || next == "refill" && a.Kind != "icp" {
+		a.Paid = true
+	}
+	if next != "paying" && next != "authorizing" {
+		a.AuthURL, a.PayURL = "", ""
+	}
+	if next != "refill" {
+		a.Hints = nil
+	}
+	a.State, a.Reason = next, reason
+	return true
+}
+
+func (a *application) authResult(r wxopen.VerificationResult) {
+	if r.OrderID != nil && *r.OrderID > 0 {
+		a.OrderID = strconv.FormatInt(*r.OrderID, 10)
+	}
+	if r.ApplyStatus != nil && *r.ApplyStatus != 0 {
+		switch *r.ApplyStatus {
+		case 1:
+			a.transition("paying", "")
+		case 2:
+			a.transition("auth_review", "")
+		case 3:
+			if a.transition("refill", "认证被打回，请补正") {
+				a.authHint(r.RefillReason)
+			}
+		case 4:
+			a.transition("passed", "认证通过")
+		case 5:
+			a.transition("failed", "认证最终失败")
+		}
+		return
+	}
+	if r.TaskStatus == nil {
+		return
+	}
+	switch *r.TaskStatus {
+	case 1, 2:
+		if !a.Paid && a.OrderID == "" {
+			a.transition("failed", map[int]string{1: "授权任务已超时", 2: "管理员拒绝授权"}[*r.TaskStatus])
+		}
+	case 11, 14:
+		if a.OrderID == "" && !a.Paid {
+			a.transition("unknown", "核验或创建订单失败，请平台核对")
+		}
+	case 15:
+		a.transition("paying", "")
+	case 0, 3, 4, 5, 6, 7, 8, 9:
+		if a.transition("authorizing", "") && r.AuthURL != "" {
+			a.AuthURL = wechatLink(r.AuthURL)
+		}
+	}
+}
+
+func (a *application) authHint(raw string) {
+	a.Hints = nil
+	if raw != "" {
+		a.Hints = []wxopen.FilingAuditField{{KeyName: "认证", Error: raw}}
+	}
+}
+
+func (a *application) combinedResult(r wxopen.CombinedResult) {
+	if r.ProcedureStatus == nil {
+		return
+	}
+	if r.OrderID != nil && *r.OrderID > 0 {
+		a.OrderID = strconv.FormatInt(*r.OrderID, 10)
+	}
+	n := *r.ProcedureStatus
+	switch n {
+	case 15:
+		a.transition("paying", "")
+	case 16:
+		if a.State != "auth_review" {
+			a.transition("paid", "")
+		}
+	case 17:
+		a.transition("auth_review", "")
+	case 18:
+		if !a.AuthPassed && a.transition("refill", "认证被打回，请补正") {
+			a.authHint(r.RefillReason)
+		}
+	case 19:
+		if !a.AuthPassed && a.transition("auth_passed", "认证通过，等待备案") {
+			a.Paid, a.AuthPassed = true, true
+		}
+	case 20:
+		if !a.AuthPassed {
+			a.transition("failed", "认证最终失败")
+		}
+	case 21, 22, 23, 24, 25:
+		var audit wxopen.FilingAudit
+		if r.ICPAudit != nil {
+			audit = *r.ICPAudit
+		}
+		if a.auditResult(n-20, audit) {
+			a.Paid, a.AuthPassed = true, true
+		}
+	case 26:
+		a.transition("passed", "认证和备案通过")
+	case 27, 28, 29:
+		a.transition("failed", map[int]string{27: "联合流程已过期", 28: "联合流程已终止", 29: "备案已撤回"}[n])
+	}
+}
+
+func (a *application) icpResult(r wxopen.FilingEntrance) {
+	if r.Status != nil && *r.Status >= 2 && *r.Status <= 6 {
+		a.auditResult(*r.Status, r.FilingAudit)
+	}
+}
+func (a *application) auditResult(n int, audit wxopen.FilingAudit) bool {
+	switch n {
+	case 1, 3, 5:
+		if a.State == "bureau_review" && n != 5 {
+			return false
+		}
+		if !a.transition("refill", map[int]string{1: "创建备案审核单失败", 3: "备案平台审核驳回", 5: "管局审核驳回"}[n]) {
+			return false
+		}
+		a.Hints = audit.AuditData
+		for _, h := range audit.Hints {
+			a.Hints = append(a.Hints, wxopen.FilingAuditField{KeyName: h.ErrField, Error: h.ErrMsg})
+		}
+		return true
+	case 2:
+		return a.transition("icp_review", "")
+	case 4:
+		if !a.transition("bureau_review", "") {
+			return false
+		}
+		if audit.SMSVerifyStatus != nil && *audit.SMSVerifyStatus >= 1 && *audit.SMSVerifyStatus <= 3 && a.SMSStatus != 2 && (a.SMSStatus != 3 || *audit.SMSVerifyStatus == 2) {
+			a.SMSStatus = *audit.SMSVerifyStatus
+		}
+		return true
+	case 6:
+		return a.transition("passed", "备案通过")
+	}
+	return false
+}
+
+// 回调与页面刷新都只用查单结果。账号、归属、任务号及版本必须仍匹配。
+func (svc *Service) reconcile(ctx context.Context, s Scope, a application, token string) error {
+	if a.Sending || a.State == "draft" {
+		return nil
+	}
+	before := a
+	switch {
+	case a.Kind == "combined" && a.ProcedureID != "":
+		r, err := svc.wx.QueryAuthAndICP(ctx, token, a.ProcedureID)
+		if err != nil || r.ProcedureStatus == nil || r.ProcedureID != "" && r.ProcedureID != a.ProcedureID {
+			return ErrWeChat
+		}
+		a.combinedResult(r)
+	case a.TaskID != "":
+		r, err := svc.wx.QueryMiniProgramAuth(ctx, token, a.TaskID)
+		if err != nil || r.TaskStatus == nil && r.ApplyStatus == nil || r.AppID != "" && r.AppID != s.AppID || r.TaskID != "" && r.TaskID != a.TaskID {
+			return ErrWeChat
+		}
+		a.authResult(r)
+	case a.Kind == "icp" && a.State != "preparing":
+		r, err := svc.wx.GetICPEntranceInfo(ctx, token)
+		if err != nil || r.Status == nil {
+			return ErrWeChat
+		}
+		a.icpResult(r)
+	}
+	// 通知过期前可能已核验成功但通知遗失；单办任务三天内仍可按原号查证。
+	if a.editable() && (a.verification(time.Now()) == "waiting" || a.Kind == "icp" && a.verification(time.Now()) == "expired" && time.Since(a.VerifyAt) < 72*time.Hour) {
+		if err := svc.verifyStatus(ctx, &a, token); err != nil {
+			return err
+		}
+	}
+	a.redactHints()
+	if reflect.DeepEqual(before, a) {
+		return nil
+	}
+	return svc.persist(ctx, s, &a, false)
+}
+
+func (svc *Service) verifyStatus(ctx context.Context, a *application, token string) error {
+	r, err := svc.wx.QueryICPVerifyTask(ctx, token, a.VerifyTaskID)
+	if err != nil {
+		var api *wxopen.APIError
+		if errors.As(err, &api) && api.ErrCode == 1 {
+			a.clearVerification()
+			return nil
+		}
+		return ErrWeChat
+	}
+	if r.TaskID != "" && r.TaskID != a.VerifyTaskID || r.IsFinish == nil {
+		return ErrWeChat
+	}
+	a.verifyResult(r)
+	return nil
+}
+
+func (svc *Service) current(ctx context.Context, s Scope) (application, error) {
+	a, err := svc.scanApplication(svc.db.QueryRowContext(ctx, "SELECT "+applicationColumns+" FROM mp_filing_application WHERE tenant_id=? AND active_appid=? AND ownership=?", s.TenantID, s.AppID, s.Ownership))
+	if errors.Is(err, sql.ErrNoRows) {
+		return application{}, nil
+	}
+	return a, err
+}
+
+func (svc *Service) Application(ctx context.Context, s Scope, id int64) (Progress, error) {
+	current, err := svc.check(ctx, s, false)
+	if err != nil {
+		return Progress{}, err
+	}
+	a, err := svc.scanApplication(svc.db.QueryRowContext(ctx, "SELECT "+applicationColumns+" FROM mp_filing_application WHERE tenant_id=? AND appid=? AND ownership=? AND id=?", s.TenantID, s.AppID, s.Ownership, id))
+	if err != nil {
+		return Progress{}, scopeError(err)
+	}
+	p, err := svc.permissions(ctx, current)
+	if err != nil {
+		return Progress{}, err
+	}
+	if !p.auth && (a.Kind != "icp" || !p.icp) {
+		current.Manage = false
+	}
+	return a.progress(current), nil
+}
+
+func (svc *Service) history(ctx context.Context, s Scope) ([]Progress, error) {
+	rows, err := svc.db.QueryContext(ctx, `SELECT id,revision,kind,state,reason,updated_by,updated_at FROM mp_filing_application WHERE tenant_id=? AND appid=? AND ownership=? AND active_appid IS NULL ORDER BY updated_at DESC,id DESC`, s.TenantID, s.AppID, s.Ownership)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // 只读游标
+	list := []Progress{}
+	for rows.Next() {
+		var p Progress
+		if err = rows.Scan(&p.ID, &p.Revision, &p.Kind, &p.State, &p.Reason, &p.UpdatedBy, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+// 微信错误提示可能复述用户录入值。只将处理后可用于定位字段的提示放进加密快照。
+var privateHint = regexp.MustCompile(`(?i)https?://[^\s]+|[a-z0-9_.+-]+@[a-z0-9.-]+|[a-z0-9_-]*[0-9]{5,}[a-z0-9_-]*`)
+
+func (a *application) redactHints() {
+	if len(a.Hints) == 0 {
+		return
+	}
+	f := a.Form
+	hidden := secrets(&f)
+	clean := func(raw string) string {
+		for _, value := range hidden {
+			if len(*value) > 3 {
+				raw = strings.ReplaceAll(raw, *value, "****")
+			}
+		}
+		return privateHint.ReplaceAllString(raw, "****")
+	}
+	for i, h := range a.Hints {
+		a.Hints[i] = wxopen.FilingAuditField{KeyName: clean(h.KeyName), Error: clean(h.Error), Suggest: clean(h.Suggest)}
+	}
+}
