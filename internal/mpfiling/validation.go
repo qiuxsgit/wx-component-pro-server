@@ -93,11 +93,15 @@ func (svc *Service) account(ctx context.Context, s Scope, p permissions, tok str
 	return v
 }
 
-func (v AccountStatus) blocked(p permissions, kind string, refill bool) string {
+const namePermission = "请补充微信认证权限集 31，完成名称检测"
+
+func (v AccountStatus) blocked(p permissions, kind string, refill, authPassed bool) string {
 	if kind != "icp" {
 		switch {
 		case !p.auth:
 			return "请授权小程序开发与数据分析权限集 18"
+		case !p.name && !authPassed:
+			return namePermission
 		case v.AuthError != "":
 			return v.AuthError
 		case v.PrincipalType == nil || (*v.PrincipalType != 0 && *v.PrincipalType != 1):
@@ -252,7 +256,10 @@ func (svc *Service) validate(ctx context.Context, a application, p permissions, 
 		if a.Kind == "auth" && v.Verified != nil && *v.Verified && auth.AccountName == v.Nickname && a.State != "refill" {
 			return invalid("已认证的小程序请填写新名称或选择年审")
 		}
-		if p.name && !a.AuthPassed {
+		if !a.AuthPassed {
+			if !p.name {
+				return invalid(namePermission)
+			}
 			check, err := svc.wx.CheckMPName(ctx, tok, auth.AccountName)
 			if err != nil || check == nil || check.Hit == nil {
 				return ErrWeChat

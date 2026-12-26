@@ -200,7 +200,7 @@ func (svc *Service) Refresh(ctx context.Context, s Scope) (Overview, error) {
 	o.Blocked = map[string]string{}
 	o.Actions = []string{}
 	for _, kind := range []string{"combined", "auth", "annual", "icp"} {
-		if reason := o.WeChat.blocked(p, kind, a.State == "refill" && a.Kind == kind); reason != "" {
+		if reason := o.WeChat.blocked(p, kind, a.State == "refill" && a.Kind == kind, a.AuthPassed && a.Kind == kind); reason != "" {
 			o.Blocked[kind] = reason
 		} else if a.ID == 0 && s.Manage {
 			o.Actions = append(o.Actions, kind)
@@ -264,7 +264,7 @@ func (svc *Service) Action(ctx context.Context, s Scope, in ActionInput) (Progre
 		return Progress{}, ErrWeChat
 	}
 	account := svc.account(ctx, s, p, tok, a.Kind == "auth" && !refill)
-	if reason := account.blocked(p, a.Kind, refill); reason != "" {
+	if reason := account.blocked(p, a.Kind, refill, a.AuthPassed); reason != "" {
 		return Progress{}, invalid(reason)
 	}
 	if refill {
@@ -340,7 +340,16 @@ func (svc *Service) send(ctx context.Context, s Scope, a *application, tok strin
 }
 
 func (svc *Service) canSend(ctx context.Context, s Scope, a *application) error {
-	_, err := svc.withDraft(ctx, s, "", func(_ *sql.Tx, locked *application) error {
+	_, err := svc.withDraft(ctx, s, "", func(tx *sql.Tx, locked *application) error {
+		if a.Kind != "icp" && !a.AuthPassed {
+			var allowed bool
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(JSON_CONTAINS(func_ids,'31'),0) FROM authorizer WHERE appid=?", s.AppID).Scan(&allowed); err != nil {
+				return err
+			}
+			if !allowed {
+				return invalid(namePermission)
+			}
+		}
 		if !locked.Sending || locked.ID != a.ID || locked.Revision != a.Revision {
 			return ErrConflict
 		}
@@ -408,6 +417,7 @@ func (svc *Service) submit(ctx context.Context, token, appID string, a *applicat
 			a.AuthURL = wechatLink(r.AuthURL)
 		}
 	}
+	a.Refilled, a.CheckRejection = refill, refill
 	a.SubmittedAt = at
 	a.Hints = nil
 	a.Reason = ""
@@ -441,6 +451,13 @@ func (a *application) reject(err error, hints []wxopen.FilingHint) error {
 func (a *application) resolve(s Scope, in ActionInput) error {
 	if !s.Platform || !in.Confirm || a.State != "unknown" || a.Sending {
 		return ErrConflict
+	}
+	if a.TaskID != "" && !a.Paid && !a.PaymentProtectedUntil.IsZero() {
+		if time.Now().Before(a.PaymentProtectedUntil) || in.Evidence != "closed_by_wechat" {
+			return ErrConflict
+		}
+		a.State, a.Reason = "closed", "经平台与微信核实，支付超时且原订单已结束"
+		return nil
 	}
 	if a.Paid || a.AuthPassed || a.ProcedureID != "" || a.OrderID != "" || a.Kind == "icp" && !a.SubmittedAt.IsZero() {
 		if in.Evidence != "not_received" {
@@ -484,12 +501,16 @@ func (svc *Service) closeUnknown(ctx context.Context, s Scope, in ActionInput, i
 		if err = svc.reconcile(ctx, s, a, tok); err != nil {
 			return Progress{}, err
 		}
-		if a.TaskID != "" && !a.Paid && a.OrderID == "" {
+		if a.TaskID != "" && !a.Paid && (a.OrderID == "" || !a.PaymentProtectedUntil.IsZero()) {
 			result, err := svc.wx.QueryMiniProgramAuth(ctx, tok, a.TaskID)
 			if err != nil || result.TaskStatus == nil || result.AppID != "" && result.AppID != s.AppID || result.TaskID != "" && result.TaskID != a.TaskID {
 				return Progress{}, ErrWeChat
 			}
-			if *result.TaskStatus != 11 && *result.TaskStatus != 14 || result.ApplyStatus != nil && *result.ApplyStatus != 0 || result.OrderID != nil && *result.OrderID > 0 {
+			if !a.PaymentProtectedUntil.IsZero() {
+				if *result.TaskStatus != 1 || result.ApplyStatus == nil || *result.ApplyStatus != 0 || result.OrderID != nil && *result.OrderID > 0 && a.OrderID != strconv.FormatInt(*result.OrderID, 10) {
+					return Progress{}, ErrConflict
+				}
+			} else if *result.TaskStatus != 11 && *result.TaskStatus != 14 || result.ApplyStatus != nil && *result.ApplyStatus != 0 || result.OrderID != nil && *result.OrderID > 0 {
 				return Progress{}, ErrConflict
 			}
 		} else if a.TaskID != "" || a.ProcedureID != "" || !a.SubmittedAt.IsZero() {

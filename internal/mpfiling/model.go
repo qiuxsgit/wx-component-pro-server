@@ -51,6 +51,8 @@ type snapshot struct {
 	SMSVerified                bool
 	SubmittedAt                time.Time
 	Reservation                int64
+	PaymentProtectedUntil      time.Time
+	Refilled, CheckRejection   bool
 	VerifiedTask, FailedTask   string
 	Paid, AuthPassed           bool
 	SMSStatus                  int

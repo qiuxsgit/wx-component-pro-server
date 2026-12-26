@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,11 @@ func TestFilingPaidRecovery(t *testing.T) {
 
 type filingOptions struct{ WeChat }
 
+func (filingOptions) CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error) {
+	hit := false
+	return &wxopen.MPNameCheck{Hit: &hit}, nil
+}
+
 func (filingOptions) ICPSubjectTypes(context.Context, string) ([]wxopen.FilingOption, error) {
 	return []wxopen.FilingOption{{Type: 5, Name: "个人"}, {Type: 4, Name: "企业"}}, nil
 }
@@ -164,7 +170,7 @@ func TestFilingMediaAndValidation(t *testing.T) {
 	a.Form.ICPApplets.BaseInfo = wxopen.FilingAppletBase{ServiceContentTypes: []int{2}, Comment: "这是测试用的经营和服务内容说明字段不含个人资料", NRLXDetails: []wxopen.FilingApproval{{Type: 7, Code: "新闻审批"}}}
 	v := AccountStatus{Subject: "测试主体", PrincipalType: num(1)}
 	ctx := t.Context()
-	if err := svc.validate(ctx, a, permissions{}, v, "mock"); err != nil {
+	if err := svc.validate(ctx, a, permissions{name: true}, v, "mock"); err != nil {
 		t.Fatal(err)
 	}
 	d, err := svc.materials(ctx, Scope{}, &a, "mock")
@@ -178,16 +184,16 @@ func TestFilingMediaAndValidation(t *testing.T) {
 		t.Fatal("not video")
 	}
 	delete(a.Refs, "approval:0")
-	if err = svc.validate(ctx, a, permissions{}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
+	if err = svc.validate(ctx, a, permissions{name: true}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
 		t.Fatal("missing approval")
 	}
 	a.Form.ICPApplets.BaseInfo.NRLXDetails = []wxopen.FilingApproval{{Type: 24}}
 	a.Kind = "icp"
-	if err = svc.validate(ctx, a, permissions{}, v, "mock"); err != nil {
+	if err = svc.validate(ctx, a, permissions{name: true}, v, "mock"); err != nil {
 		t.Fatal(err)
 	}
 	a.Form.ICPSubject.BaseInfo.Name = "其他主体"
-	if err = svc.validate(ctx, a, permissions{}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
+	if err = svc.validate(ctx, a, permissions{name: true}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
 		t.Fatal("wrong subject")
 	}
 }
@@ -219,12 +225,12 @@ func TestFilingAnnualEligibility(t *testing.T) {
 	v := AccountStatus{PrincipalType: num(0), phone: "010-12345678"}
 	annual, verified := true, true
 	v.Annual, v.Verified = &annual, &verified
-	p := permissions{auth: true, profile: true}
-	if v.blocked(p, "annual", false) != "" || v.blocked(p, "combined", false) == "" {
+	p := permissions{auth: true, profile: true, name: true}
+	if v.blocked(p, "annual", false, false) != "" || v.blocked(p, "combined", false, false) == "" {
 		t.Fatal("annual eligibility")
 	}
 	annual = false
-	if v.blocked(p, "annual", false) == "" {
+	if v.blocked(p, "annual", false, false) == "" {
 		t.Fatal("annual outside window")
 	}
 }
@@ -256,25 +262,25 @@ func (c *releaseClient) GetMPReleaseTime(context.Context, string) (int64, error)
 func TestFilingRenameEligibility(t *testing.T) {
 	c := &releaseClient{verified: true, released: 1640763902}
 	svc := Service{wx: c, phone: func(context.Context) (string, error) { return "010-87654321", nil }}
-	p := permissions{auth: true, icp: true, profile: true}
+	p := permissions{auth: true, icp: true, profile: true, name: true}
 	status := func(checkRename bool) AccountStatus {
 		return svc.account(t.Context(), Scope{AppID: "wx"}, p, "mock", checkRename)
 	}
-	if got := status(true).blocked(p, "auth", false); got != "" {
+	if got := status(true).blocked(p, "auth", false, false); got != "" {
 		t.Fatal("external release not recognized", got)
 	}
 	c.released = 0
-	if got := status(true).blocked(p, "auth", false); got == "" {
+	if got := status(true).blocked(p, "auth", false, false); got == "" {
 		t.Fatal("unreleased rename")
 	}
 	c.err = errors.New("offline")
 	v := status(true)
-	if v.blocked(p, "auth", false) != "暂无法核实微信线上版本，请刷新后重试" || v.blocked(p, "annual", false) != "" || v.blocked(p, "icp", false) != "" || v.blocked(p, "auth", true) != "" {
+	if v.blocked(p, "auth", false, false) != "暂无法核实微信线上版本，请刷新后重试" || v.blocked(p, "annual", false, false) != "" || v.blocked(p, "icp", false, false) != "" || v.blocked(p, "auth", true, false) != "" {
 		t.Fatal("release query failure leaked to other actions")
 	}
 	status(false)
 	c.verified = false
-	if status(true).blocked(p, "auth", false) != "" {
+	if status(true).blocked(p, "auth", false, false) != "" {
 		t.Fatal("first time must not require release")
 	}
 	c.verified = true
@@ -282,5 +288,82 @@ func TestFilingRenameEligibility(t *testing.T) {
 	status(true)
 	if c.queries != 3 {
 		t.Fatal("unnecessary release query", c.queries)
+	}
+}
+
+func TestFilingResubmittedReview(t *testing.T) {
+	for _, tc := range []struct {
+		reject, review, follow int
+		want                   string
+	}{{23, 22, 24, "bureau_review"}, {18, 17, 19, "auth_passed"}} {
+		a := application{Kind: "combined", State: "auth_review", ProcedureID: "original"}
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(tc.reject)})
+		svc := Service{wx: new(combinedClient)}
+		if err := svc.submit(t.Context(), "token", "wx", &a, a.Form, true); err != nil {
+			t.Fatal(err)
+		}
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(tc.reject)})
+		if a.editable() {
+			t.Errorf("stale rejection %d reopened refill", tc.reject)
+		}
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(tc.review)})
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(tc.follow)})
+		if a.State != tc.want {
+			t.Errorf("stuck in %s", a.State)
+		}
+	}
+}
+
+func TestFilingPayTimeout(t *testing.T) {
+	for _, id := range []string{"", "123"} {
+		a := application{Kind: "auth", State: "paying", TaskID: "x", OrderID: id}
+		a.authResult(wxopen.VerificationResult{TaskStatus: num(1), ApplyStatus: num(0)})
+		admin := Scope{Platform: true, Manage: true}
+		if a.State != "unknown" || a.editable() || len(a.progress(admin).Actions) != 0 {
+			t.Errorf("timeout unlocked payment %q %s", id, a.State)
+		}
+		if a.resolve(admin, ActionInput{Confirm: true, Evidence: "closed_by_wechat"}) == nil {
+			t.Fatal("premature release")
+		}
+		a.authResult(wxopen.VerificationResult{TaskStatus: num(12), ApplyStatus: num(2)})
+		if a.State != "auth_review" || !a.Paid {
+			t.Fatal("late payment", a.State)
+		}
+	}
+}
+
+func TestFilingFailureHistory(t *testing.T) {
+	for _, kind := range []string{"auth", "combined"} {
+		a := application{Kind: kind, State: "auth_review"}
+		a.Form.AuthData.ContactInfo.Name = "小明"
+		reason := "证件过期 小明 13000000000 https://example.org/private"
+		if kind == "auth" {
+			a.authResult(wxopen.VerificationResult{ApplyStatus: num(5), FailReason: reason})
+		} else {
+			a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(20), FailReason: reason})
+		}
+		terminal, err := a.prepareSave(Scope{})
+		if err != nil || !terminal || !strings.Contains(a.Reason, "证件过期") || strings.Contains(a.Reason, "1300") || strings.Contains(a.Reason, "小明") || strings.Contains(a.Reason, "private") {
+			t.Fatal("unsafe or missing failure reason", kind)
+		}
+	}
+}
+
+func TestFilingRepeatedRejection(t *testing.T) {
+	a := application{Kind: "combined", State: "icp_review"}
+	a.Refilled, a.CheckRejection, a.Paid, a.AuthPassed = true, true, true, true
+	for _, tc := range []struct {
+		n     int
+		state string
+	}{{23, "icp_review"}, {23, "refill"}, {22, "icp_review"}, {23, "refill"}} {
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(tc.n)})
+		if a.State != tc.state {
+			t.Fatal(tc, a.State)
+		}
+	}
+	v := AccountStatus{Subject: "测试", PrincipalType: num(1), Status: num(3), Available: num(1), phone: "010-12345678"}
+	p := permissions{auth: true, icp: true, profile: true}
+	if v.blocked(p, "combined", true, true) != "" || v.blocked(p, "icp", true, false) != "" || v.blocked(p, "combined", true, false) != namePermission {
+		t.Fatal("wrong name permission for refill")
 	}
 }

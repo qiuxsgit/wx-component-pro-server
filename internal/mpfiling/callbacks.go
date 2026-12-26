@@ -37,6 +37,7 @@ func parseNotice(m *callback.Message) (notice, error) {
 		Auth      string `xml:"taskid"`
 		Task      string `xml:"task_id"`
 		Procedure string `xml:"procedure_id"`
+		Stage     int    `xml:"procedure_status"`
 	}
 	var err error
 	if m.InfoType == notifyICP && bytes.HasPrefix(bytes.TrimSpace(m.Raw), []byte("{")) {
@@ -55,6 +56,10 @@ func parseNotice(m *callback.Message) (notice, error) {
 		n.appID = fields.App
 	case notifyCombined:
 		n = notice{fields.App, fields.Procedure}
+		// 微信认证通过示例仅给 taskid，不能把认证任务号当作联合流程号。
+		if n.appID != "" && n.task == "" && fields.Stage == 19 && fields.Auth != "" {
+			return n, nil
+		}
 	case notifyVerify:
 		n = notice{fields.VerifyApp, fields.Task}
 	case notifyICP:
@@ -120,7 +125,7 @@ func (svc *Service) Handle(ctx context.Context, m *callback.Message) error {
 			return callback.Skip("认证任务不匹配")
 		}
 	case notifyCombined:
-		if a.ProcedureID != n.task {
+		if a.Kind != "combined" || a.ProcedureID == "" || n.task != "" && a.ProcedureID != n.task {
 			return callback.Skip("联合流程不匹配")
 		}
 	case notifyVerify:

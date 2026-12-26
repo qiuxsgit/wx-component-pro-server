@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpfiling"
@@ -20,6 +23,10 @@ type authServiceFake struct {
 	mpfiling.WeChat
 	submit, query int
 	status        int
+	task          int
+	order         *int64
+	fail          string
+	combined      string
 	err           error
 	onQuery       func()
 }
@@ -45,7 +52,7 @@ func (f *authServiceFake) QueryMiniProgramAuth(_ context.Context, _ string, id s
 	if f.onQuery != nil {
 		f.onQuery()
 	}
-	return wxopen.VerificationResult{TaskID: id, AppID: "filing_race", ApplyStatus: &f.status, RefillReason: "证件号码 123456789012345678 请更正"}, f.err
+	return wxopen.VerificationResult{TaskID: id, AppID: "filing_race", ApplyStatus: &f.status, TaskStatus: &f.task, OrderID: f.order, FailReason: f.fail, RefillReason: "证件号码 123456789012345678 请更正"}, f.err
 }
 
 func authService(t *testing.T, r *mpfiling.Repository, s mpfiling.Scope, f *authServiceFake) (*mpfiling.Service, mpfiling.ActionInput) {
@@ -60,7 +67,7 @@ func authService(t *testing.T, r *mpfiling.Repository, s mpfiling.Scope, f *auth
 
 func TestFilingServiceUnknown(t *testing.T) {
 	db, r, s := filingDB(t)
-	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
 	f := &authServiceFake{err: context.DeadlineExceeded}
 	svc, in := authService(t, r, s, f)
 	ctx := t.Context()
@@ -97,7 +104,7 @@ func TestFilingServiceUnknown(t *testing.T) {
 
 func TestFilingServiceCallbacks(t *testing.T) {
 	db, r, s := filingDB(t)
-	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
 	f := &authServiceFake{status: 3}
 	svc, in := authService(t, r, s, f)
 	ctx := t.Context()
@@ -111,7 +118,7 @@ func TestFilingServiceCallbacks(t *testing.T) {
 	if err != nil || inactive.AuthURL != "" {
 		t.Fatal("link after withdrawal", err)
 	}
-	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
 	notice := func(task string) error {
 		return svc.Handle(ctx, &callback.Message{InfoType: "notify_3rd_wxa_auth", Raw: []byte("<xml><appid>filing_race</appid><taskid>" + task + "</taskid><apply_status>4</apply_status></xml>")})
 	}
@@ -163,7 +170,7 @@ func TestFilingServiceCallbacks(t *testing.T) {
 
 func TestFilingServiceAbandoned(t *testing.T) {
 	db, r, s := filingDB(t)
-	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
 	f := &authServiceFake{}
 	svc, in := authService(t, r, s, f)
 	ctx := t.Context()
@@ -180,7 +187,7 @@ func TestFilingServiceAbandoned(t *testing.T) {
 
 func TestFilingDeleteDuringNotice(t *testing.T) {
 	db, r, s := filingDB(t)
-	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
 	f := &authServiceFake{status: 3}
 	svc, in := authService(t, r, s, f)
 	ctx := t.Context()
@@ -213,5 +220,152 @@ func TestFilingDeleteDuringNotice(t *testing.T) {
 	draft, err = svc.GetDraft(ctx, s)
 	if err != nil || draft.State != "refill" || draft.Refs["contact"] != "" || draft.Form.AuthData.ContactInfo.Name != "" {
 		t.Fatal("contact recovered by callback", err)
+	}
+}
+
+func (f *authServiceFake) CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error) {
+	hit := false
+	return &wxopen.MPNameCheck{Hit: &hit}, nil
+}
+func (f *authServiceFake) QueryAuthAndICP(_ context.Context, _ string, procedure string) (wxopen.CombinedResult, error) {
+	f.combined = procedure
+	return wxopen.CombinedResult{ProcedureID: procedure, ProcedureStatus: &f.status}, nil
+}
+
+func TestFilingNoticeTaskIDOnly(t *testing.T) {
+	db, r, s := filingDB(t)
+	f := &authServiceFake{status: 22}
+	svc, in := authService(t, r, s, f)
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET kind='combined',state='auth_review',procedure_id='original' WHERE id=?", in.ID)
+	m := &callback.Message{InfoType: "notify_3rd_wxa_auth_and_icp", Raw: []byte("<xml><appid>filing_race</appid><procedure_status>19</procedure_status><taskid>different</taskid></xml>")}
+	if err := svc.Handle(t.Context(), m); err != nil || f.combined != "original" {
+		t.Fatal(err, f.combined)
+	}
+	id, _ := strconv.ParseInt(in.ID, 10, 64)
+	p, err := svc.Application(t.Context(), s, id)
+	if err != nil || p.State != "icp_review" {
+		t.Fatal(err, p.State)
+	}
+}
+
+func TestFilingNamePermission(t *testing.T) {
+	db, r, s := filingDB(t)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30]' WHERE appid=?", s.AppID)
+	f := &authServiceFake{}
+	svc, in := authService(t, r, s, f)
+	ctx := t.Context()
+	o, err := svc.Refresh(ctx, s)
+	if err != nil || !strings.Contains(o.Blocked["auth"], "31") || !strings.Contains(o.Blocked["combined"], "31") {
+		t.Error("missing permission hint", err)
+	}
+	if _, err = svc.Action(ctx, s, in); err == nil || !strings.Contains(err.Error(), "31") || f.submit != 0 {
+		t.Fatal("name check bypassed", err)
+	}
+}
+
+func TestFilingAuthRefillAndFailure(t *testing.T) {
+	db, r, s := filingDB(t)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
+	f := &authServiceFake{status: 3}
+	svc, in := authService(t, r, s, f)
+	ctx := t.Context()
+	if _, err := svc.Action(ctx, s, in); err != nil {
+		t.Fatal(err)
+	}
+	o, err := svc.Refresh(ctx, s)
+	if err != nil || o.Current.State != "refill" {
+		t.Fatal("expected refill", err)
+	}
+	in.Action, in.Revision = "refill", o.Current.Revision
+	if _, err = svc.Action(ctx, s, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []int{3, 2} {
+		f.status = stage
+		o, err = svc.Refresh(ctx, s)
+		if err != nil || o.Current.State != "auth_review" {
+			t.Fatal("stale rejection", stage, err)
+		}
+	}
+	f.status, f.fail = 5, "证件过期 小明 13000000000"
+	o, err = svc.Refresh(ctx, s)
+	if err != nil || o.Current != nil || len(o.History) != 1 || !strings.Contains(o.History[0].Reason, "证件过期") || strings.Contains(o.History[0].Reason, "小明") {
+		t.Fatal("failure reason", err)
+	}
+}
+
+func TestFilingPaymentClosure(t *testing.T) {
+	db, r, s := filingDB(t)
+	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
+	testdb.Exec(t, db, "INSERT INTO admin_user(id,username,password_hash,created_at,updated_at) VALUES (?,'filing_admin','x',NOW(6),NOW(6))", s.Actor)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", s.Actor) })
+	ctx := t.Context()
+	order := int64(123)
+	f := &authServiceFake{order: &order, task: 15}
+	svc, in := authService(t, r, s, f)
+	admin, err := svc.ScopeFor(ctx, mpfiling.Scope{Actor: s.Actor, AppID: s.AppID, Platform: true, UpdatedBy: "平台"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Action(ctx, s, in); err != nil {
+		t.Fatal(err)
+	}
+	o, err := svc.Refresh(ctx, admin)
+	if err != nil || o.Current == nil || o.Current.State != "paying" {
+		t.Fatal("expected paying", err)
+	}
+	f.task = 1
+	o, err = svc.Refresh(ctx, admin)
+	if err != nil || o.Current == nil || o.Current.State != "unknown" || len(o.Current.Actions) > 0 {
+		t.Fatal("no protection", err)
+	}
+	in.Action, in.Revision, in.Evidence, in.Confirm = "resolve", o.Current.Revision, "closed_by_wechat", true
+	if _, err = svc.Action(ctx, admin, in); !errors.Is(err, mpfiling.ErrConflict) {
+		t.Fatal("payment protection bypass", err)
+	}
+	// 用测试密钥调整本地夹具的保护时钟，不触发额外微信写入。
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encrypted string
+	if err = db.QueryRow("SELECT snapshot_enc FROM mp_filing_application WHERE id=?", in.ID).Scan(&encrypted); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := box.Open(encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatal(err)
+	}
+	var until time.Time
+	if err = json.Unmarshal(fields["PaymentProtectedUntil"], &until); err != nil || time.Until(until) < 5*time.Hour+59*time.Minute || time.Until(until) > 6*time.Hour {
+		t.Fatal("wrong protection clock", err)
+	}
+	fields["PaymentProtectedUntil"] = json.RawMessage(`"2000-01-01T00:00:00Z"`)
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err = box.Seal(string(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET snapshot_enc=? WHERE id=?", encrypted, in.ID)
+	f.err = context.DeadlineExceeded
+	if _, err = svc.Action(ctx, admin, in); !errors.Is(err, mpfiling.ErrWeChat) {
+		t.Fatal("closure without query", err)
+	}
+	f.err = nil
+	in.Evidence = "not_received"
+	if _, err = svc.Action(ctx, admin, in); !errors.Is(err, mpfiling.ErrConflict) {
+		t.Fatal("wrong payment evidence", err)
+	}
+	in.Evidence = "closed_by_wechat"
+	p, err := svc.Action(ctx, admin, in)
+	if err != nil || p.State != "closed" || f.submit != 1 {
+		t.Fatal("manual closure", err, p.State)
 	}
 }

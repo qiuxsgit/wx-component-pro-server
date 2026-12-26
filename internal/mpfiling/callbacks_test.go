@@ -31,3 +31,11 @@ func TestFilingCallbacks(t *testing.T) {
 		t.Fatal("terminal replay")
 	}
 }
+
+func TestFilingCombinedTaskIDNotice(t *testing.T) {
+	raw := []byte(`<xml><AppId><![CDATA[wx31f828cesdfa4eabc]]></AppId><CreateTime>1700624277</CreateTime><InfoType><![CDATA[notify_3rd_wxa_auth_and_icp]]></InfoType><appid><![CDATA[wxaf614423g25ffd9b]]></appid><procedure_status>19</procedure_status><message><![CDATA[小程序认证成功]]></message><taskid><![CDATA[15086754e2a644d584517ff42057e3b8]]></taskid></xml>`)
+	n, err := parseNotice(&callback.Message{InfoType: notifyCombined, Raw: raw})
+	if err != nil || n.appID != "wxaf614423g25ffd9b" || n.task != "" {
+		t.Fatal("taskid is not procedure ID", err)
+	}
+}

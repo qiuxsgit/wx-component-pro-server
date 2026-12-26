@@ -80,7 +80,7 @@ func (a application) progress(s Scope) Progress {
 		return p
 	}
 	p.Hints = a.Hints
-	if a.State == "unknown" && s.Platform {
+	if a.State == "unknown" && s.Platform && !now.Before(a.PaymentProtectedUntil) {
 		p.Actions = append(p.Actions, "resolve")
 	}
 	if a.editable() {
@@ -147,6 +147,7 @@ func (a *application) verifyResult(r wxopen.FilingVerifyTask) {
 }
 
 func (a *application) transition(next, reason string) bool {
+	review := next == "auth_review" || next == "auth_passed" || next == "icp_review" || next == "bureau_review"
 	switch a.State {
 	case "passed", "failed", "discarded", "closed", "draft", "preparing":
 		return false
@@ -156,7 +157,7 @@ func (a *application) transition(next, reason string) bool {
 			return false
 		}
 	case "refill":
-		if next != "passed" && next != "failed" && next != "refill" {
+		if next != "passed" && next != "failed" && next != "refill" && (!a.Refilled || !review) {
 			return false
 		}
 	case "bureau_review":
@@ -167,11 +168,24 @@ func (a *application) transition(next, reason string) bool {
 	if a.AuthPassed && (next == "auth_review" || next == "paid") || a.Paid && (next == "paying" || next == "authorizing") || a.State == "paying" && next == "authorizing" {
 		return false
 	}
+	// 补件回执可能先于查单状态生效。第一次回显驳回时再查一次，
+	// 已确认新审核后即便原因相同也允许重新补件。
+	if next == "refill" && a.CheckRejection {
+		a.CheckRejection = false
+		return false
+	}
+	if review {
+		a.Refilled, a.CheckRejection = false, false
+	}
 	if next != "bureau_review" {
 		a.SMSStatus = 0
 	}
+	if next == "paying" && !a.hasICP() && a.PaymentProtectedUntil.IsZero() {
+		a.PaymentProtectedUntil = time.Now().Add(6 * time.Hour)
+	}
 	if next == "paid" || next == "auth_review" || next == "refill" && a.Kind != "icp" {
 		a.Paid = true
+		a.PaymentProtectedUntil = time.Time{}
 	}
 	if next != "paying" && next != "authorizing" {
 		a.AuthURL, a.PayURL = "", ""
@@ -200,7 +214,7 @@ func (a *application) authResult(r wxopen.VerificationResult) {
 		case 4:
 			a.transition("passed", "认证通过")
 		case 5:
-			a.transition("failed", "认证最终失败")
+			a.transition("failed", a.failureReason(r.FailReason))
 		}
 		return
 	}
@@ -209,7 +223,15 @@ func (a *application) authResult(r wxopen.VerificationResult) {
 	}
 	switch *r.TaskStatus {
 	case 1, 2:
-		if !a.Paid && a.OrderID == "" {
+		if a.Paid {
+			return
+		}
+		if a.State == "paying" || a.OrderID != "" || !a.PaymentProtectedUntil.IsZero() {
+			if a.PaymentProtectedUntil.IsZero() {
+				a.PaymentProtectedUntil = time.Now().Add(6 * time.Hour)
+			}
+			a.transition("unknown", "支付状态待核实，请在支付保护期结束后由平台核对原订单")
+		} else {
 			a.transition("failed", map[int]string{1: "授权任务已超时", 2: "管理员拒绝授权"}[*r.TaskStatus])
 		}
 	case 11, 14:
@@ -259,7 +281,7 @@ func (a *application) combinedResult(r wxopen.CombinedResult) {
 		}
 	case 20:
 		if !a.AuthPassed {
-			a.transition("failed", "认证最终失败")
+			a.transition("failed", a.failureReason(r.FailReason))
 		}
 	case 21, 22, 23, 24, 25:
 		var audit wxopen.FilingAudit
@@ -414,21 +436,41 @@ func (svc *Service) history(ctx context.Context, s Scope) ([]Progress, error) {
 // 微信错误提示可能复述用户录入值。只将处理后可用于定位字段的提示放进加密快照。
 var privateHint = regexp.MustCompile(`(?i)https?://[^\s]+|[a-z0-9_.+-]+@[a-z0-9.-]+|[a-z0-9_-]*[0-9]{5,}[a-z0-9_-]*`)
 
-func (a *application) redactHints() {
-	if len(a.Hints) == 0 {
-		return
-	}
+func (a application) redact(raw string) string {
+	raw = privateHint.ReplaceAllString(raw, "****")
 	f := a.Form
 	hidden := secrets(&f)
-	clean := func(raw string) string {
-		for _, value := range hidden {
-			if len(*value) > 3 {
-				raw = strings.ReplaceAll(raw, *value, "****")
-			}
+	sub, app, contact := f.ICPSubject, f.ICPApplets, f.AuthData.ContactInfo
+	for _, v := range []string{contact.Name, contact.Email, sub.BaseInfo.Name, sub.BaseInfo.Address, sub.OrganizeInfo.CertificateAddress, sub.PrincipalInfo.Name, app.PrincipalInfo.Name, a.TaskID, a.ProcedureID, a.OrderID, a.VerifyTaskID} {
+		if v != "" {
+			raw = strings.ReplaceAll(raw, v, "****")
 		}
-		return privateHint.ReplaceAllString(raw, "****")
 	}
+	if legal := sub.LegalPersonInfo; legal != nil && legal.Name != "" {
+		raw = strings.ReplaceAll(raw, legal.Name, "****")
+	}
+
+	for _, value := range hidden {
+		if len(*value) > 3 {
+			raw = strings.ReplaceAll(raw, *value, "****")
+		}
+	}
+	return raw
+}
+
+func (a application) failureReason(raw string) string {
+	reason := "认证最终失败"
+	if raw = strings.TrimSpace(raw); raw != "" {
+		reason += "，" + a.redact(raw)
+	}
+	if runes := []rune(reason); len(runes) > 512 {
+		return string(runes[:512])
+	}
+	return reason
+}
+
+func (a *application) redactHints() {
 	for i, h := range a.Hints {
-		a.Hints[i] = wxopen.FilingAuditField{KeyName: clean(h.KeyName), Error: clean(h.Error), Suggest: clean(h.Suggest)}
+		a.Hints[i] = wxopen.FilingAuditField{KeyName: a.redact(h.KeyName), Error: a.redact(h.Error), Suggest: a.redact(h.Suggest)}
 	}
 }
