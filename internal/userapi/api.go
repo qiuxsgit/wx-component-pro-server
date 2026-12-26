@@ -55,12 +55,14 @@ type SMSCodes interface {
 }
 
 type Deps struct {
-	MCP        projectmcp.Services
-	OA         OAIntegration
-	Projects   *project.Store
-	AccessKeys AccessKeyStore
-	KeyBox     *secretbox.Box
-	KeyTokens  interface {
+	OpenAccounts OpenAccountService
+	OpenGroups   OpenAccountStore
+	MCP          projectmcp.Services
+	OA           OAIntegration
+	Projects     *project.Store
+	AccessKeys   AccessKeyStore
+	KeyBox       *secretbox.Box
+	KeyTokens    interface {
 		Token(context.Context, string) (string, error)
 	}
 	TokenAudit       tokenaudit.Recorder
@@ -135,6 +137,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)
 	a.registerAuthorizers(protected)
+	a.registerOpenAccounts(protected)
 }
 
 var (

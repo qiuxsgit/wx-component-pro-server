@@ -115,6 +115,7 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 		fail(c, err)
 		return
 	}
+	a.refreshClaim(save, *actor.TenantID, app)
 	httpx.OK(c, gin.H{"appid": app})
 }
 

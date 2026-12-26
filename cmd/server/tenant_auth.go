@@ -19,6 +19,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
@@ -30,7 +31,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
-func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, images *imagejob.Service, audit tokenaudit.Recorder, box *secretbox.Box, personalMCP projectmcp.Services) (*userapi.API, error) {
+func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, mc cache.Cache, settings *platformsetting.Repository, sender sms.Sender, logger *slog.Logger, profiles *authorizer.Repository, handlers adminapi.TenantAuthorizers, registry *bootstrap.Registry, templatePolicies *mpdev.TemplateProjectRepository, agents *oaedit.AgentRepository, credits *aicredit.Repository, creditService *aicredit.Service, images *imagejob.Service, audit tokenaudit.Recorder, box *secretbox.Box, personalMCP projectmcp.Services, openGroups *openaccount.Repository, openAccounts *openaccount.Service) (*userapi.API, error) {
 	if cfg.OAKey != "" {
 		if _, redisBacked := mc.(*cache.Redis); !redisBacked {
 			return nil, errors.New("OA 服务间认证需要 Redis 原子防重放")
@@ -38,6 +39,7 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
+		OpenGroups: openGroups, OpenAccounts: openAccounts,
 		MCP:              personalMCP,
 		OA:               userapi.OAIntegration{SyncAccounts: profiles.SyncAccounts, PublicSite: settings.PublicSite, Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Storage: settings.Storage, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
 		Projects:         &project.Store{DB: db, IDs: ids, Storage: settings.Storage},

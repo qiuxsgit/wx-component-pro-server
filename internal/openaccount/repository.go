@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
@@ -124,5 +125,102 @@ func (r *Repository) touchGroup(ctx context.Context, tx *sql.Tx, tenant int64, t
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE open_account SET checked_at=NOW(6) WHERE tenant_id=? AND open_appid=?`, tenant, target)
+	return err
+}
+
+type Group struct {
+	ID        int64     `json:"id,string"`
+	Name      string    `json:"name"`
+	Source    string    `json:"source"`
+	OpenAppID string    `json:"open_appid"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+type Relation struct {
+	AppID         string     `json:"appid"`
+	PrincipalName string     `json:"principal_name"`
+	State         string     `json:"state"`
+	OpenAppID     string     `json:"open_appid"`
+	CheckedAt     *time.Time `json:"checked_at"`
+	CheckFailed   bool       `json:"check_failed"`
+	Allowed       bool       `json:"-"`
+}
+
+// List 只按当前成员可见的绑定计算分组和核实时间，所有者另可查看空组。
+func (r *Repository) List(ctx context.Context, tenantID int64, apps []string, owner bool) ([]Group, []Relation, error) {
+	groups, relations := []Group{}, []Relation{}
+	visible := make(map[string]time.Time)
+	if len(apps) > 0 {
+		args := []any{tenantID}
+		for _, app := range apps {
+			args = append(args, app)
+		}
+		rows, err := r.db.QueryContext(ctx, `SELECT a.appid,a.principal_name,a.tenant_bound_at,
+ COALESCE(JSON_CONTAINS(a.func_ids, IF(a.account_type=1,'24','25')),0),
+ COALESCE(b.tenant_id,0),COALESCE(b.ownership,''),COALESCE(b.state,'unmanaged'),
+ COALESCE(b.open_appid,''),b.checked_at,COALESCE(b.check_failed,0)
+ FROM authorizer a LEFT JOIN open_account_binding b ON b.appid=CAST(a.appid AS BINARY) AND b.active=1
+ WHERE a.tenant_id=? AND a.account_type IN (1,2) AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
+ AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)
+ AND CAST(a.appid AS BINARY) IN (?`+strings.Repeat(",?", len(apps)-1)+`) ORDER BY a.created_at,a.appid`, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer rows.Close() //nolint:errcheck // read-only cursor
+		for rows.Next() {
+			var rel Relation
+			var bound time.Time
+			var tid int64
+			var generation string
+			if err := rows.Scan(&rel.AppID, &rel.PrincipalName, &bound, &rel.Allowed, &tid, &generation, &rel.State, &rel.OpenAppID, &rel.CheckedAt, &rel.CheckFailed); err != nil {
+				return nil, nil, err
+			}
+			if tid != 0 && (tid != tenantID || generation != strconv.FormatInt(bound.UnixMicro(), 10)) {
+				rel.State, rel.OpenAppID, rel.CheckedAt, rel.CheckFailed = "pending", "", nil, false
+			}
+			if rel.State == "bound" && rel.CheckedAt != nil && rel.CheckedAt.After(visible[rel.OpenAppID]) {
+				visible[rel.OpenAppID] = *rel.CheckedAt
+			}
+			relations = append(relations, rel)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if !owner && len(visible) == 0 {
+		return groups, relations, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id,name,source,open_appid,checked_at FROM open_account WHERE tenant_id=? ORDER BY id`, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	for rows.Next() {
+		var g Group
+		if err := rows.Scan(&g.ID, &g.Name, &g.Source, &g.OpenAppID, &g.CheckedAt); err != nil {
+			return nil, nil, err
+		}
+		if !owner {
+			checked, ok := visible[g.OpenAppID]
+			if !ok {
+				continue
+			}
+			g.CheckedAt = checked
+		}
+		groups = append(groups, g)
+	}
+	return groups, relations, rows.Err()
+}
+
+func (r *Repository) Rename(ctx context.Context, tenantID, id int64, name string) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE open_account SET name=? WHERE tenant_id=? AND id=?`, name, tenantID, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		var exists int
+		err = r.db.QueryRowContext(ctx, `SELECT 1 FROM open_account WHERE tenant_id=? AND id=?`, tenantID, id).Scan(&exists)
+	}
 	return err
 }

@@ -67,6 +67,7 @@ const (
 	MemberAssign            Key = "member.assign"
 	AuthorizerAuthorize     Key = "authorizer.authorize"
 	AuthorizerUnbind        Key = "authorizer.unbind"
+	OpenAccountManage       Key = "open_account.manage"
 	AccessKeyManage         Key = "access_key.manage"
 	OplogView               Key = "oplog.view"
 	MPCodeCommit            Key = "mp.code.commit"
@@ -125,6 +126,7 @@ var catalog = []Permission{
 	{MemberAssign, "给 user 分配授权方", RoleAdmin, true, false},
 	{AuthorizerAuthorize, "添加微信账号、重新授权和同步资料", RoleAdmin, true, false},
 	{AuthorizerUnbind, "解除授权方的归属", RoleAdmin, true, false},
+	{OpenAccountManage, "注册、绑定和核实开放平台账号", RoleAdmin, false, false},
 	{AccessKeyManage, "管理工作空间访问密钥", RoleAdmin, false, false},
 	{OfficialAccessKeyManage, "管理公众号开放接口访问密钥", RoleAdmin, false, false},
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},

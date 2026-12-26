@@ -217,5 +217,8 @@ func (a *API) claimScan(c *gin.Context, row scanAttempt, code string) (string, e
 		return app, err
 	}
 	_, err = a.deps.Claims.ClaimOwnership(save, app, &row.Tenant)
+	if err == nil {
+		a.refreshClaim(save, row.Tenant, app)
+	}
 	return app, err
 }

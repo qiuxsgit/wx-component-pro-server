@@ -29,6 +29,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -134,6 +135,8 @@ func run() error {
 		return err
 	}
 
+	openGroups := openaccount.NewRepository(db, ids)
+	openAccounts := openaccount.NewService(openGroups, mc, registry.AuthorizerTokenProvider(), registry.OpenAccountClient())
 	innerAPI := innerapi.New(innerapi.Deps{
 		ComponentToken:    registry.ComponentTokenProvider(),
 		AuthorizerToken:   registry.AuthorizerTokenProvider(),
@@ -181,7 +184,7 @@ func run() error {
 	creditService := aicredit.NewService(credits, models)
 	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
 	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev}
-	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP)
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts)
 	if err != nil {
 		return err
 	}

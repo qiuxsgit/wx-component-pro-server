@@ -59,6 +59,11 @@ const (
 	ActionInvitationAccept                  = "invitation.accept"
 	ActionInvitationDecline                 = "invitation.decline"
 	ActionRolePermissionsUpdate             = "role.permissions.update"
+	ActionOpenAccountRename                 = "open_account.rename"
+	ActionOpenAccountRefresh                = "open_account.refresh"
+	ActionOpenAccountCreate                 = "open_account.create"
+	ActionOpenAccountBind                   = "open_account.bind"
+	ActionOpenAccountUnbind                 = "open_account.unbind"
 )
 
 // Actor 保存操作人快照。Name 为平台用户名或已脱敏的租户侧手机号。

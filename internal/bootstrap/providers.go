@@ -250,3 +250,5 @@ func (r *Registry) InvalidateOAToken(ctx context.Context, appID string) error {
 	_, err := r.ForceRefreshAuthorizerToken(ctx, appID)
 	return err
 }
+
+func (r *Registry) OpenAccountClient() *wxopen.Client { return r.wx }
