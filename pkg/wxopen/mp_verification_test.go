@@ -60,3 +60,29 @@ func TestMPFilingWire(t *testing.T) {
 		})
 	}
 }
+
+func TestGetMPReleaseTime(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int64
+		fail bool
+	}{
+		{`{"errcode":0,"exp_info":{"exp_time":8},"release_info":{"release_time":1640763902}}`, 1640763902, false},
+		{`{"errcode":0,"release_info":{"release_time":0}}`, 0, false},
+		{`{"errcode":0,"exp_info":{"exp_time":8}}`, 0, true},
+		{`{"errcode":-1,"errmsg":"system error"}`, 0, true},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if r.Method != http.MethodPost || r.URL.Path != "/wxa/getversioninfo" || r.URL.Query().Get("access_token") != "mock" || json.NewDecoder(r.Body).Decode(&body) != nil || body == nil || len(body) != 0 {
+				t.Error("expected POST {} with authorizer token")
+			}
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		got, err := NewClient(WithBaseURL(s.URL)).GetMPReleaseTime(t.Context(), "mock")
+		s.Close()
+		if got != tc.want || (err != nil) != tc.fail {
+			t.Fatal(tc, got, err)
+		}
+	}
+}

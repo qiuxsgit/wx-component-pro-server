@@ -53,3 +53,19 @@ func (c *Client) UploadAuthMaterial(ctx context.Context, token, name string, fil
 	}
 	return out.ID, err
 }
+
+// GetMPReleaseTime 只看微信线上版，不把体验版或缺失字段当作已发布。
+func (c *Client) GetMPReleaseTime(ctx context.Context, token string) (int64, error) {
+	var out struct {
+		Release struct {
+			Time *int64 `json:"release_time"`
+		} `json:"release_info"`
+	}
+	if err := c.mpFilingClient().PostJSON(ctx, "/wxa/getversioninfo", url.Values{"access_token": {token}}, struct{}{}, &out); err != nil {
+		return 0, err
+	}
+	if out.Release.Time == nil || *out.Release.Time < 0 {
+		return 0, errors.New("微信未返回有效的线上发布时间")
+	}
+	return *out.Release.Time, nil
+}

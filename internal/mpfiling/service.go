@@ -23,6 +23,7 @@ var (
 )
 
 type WeChat interface {
+	GetMPReleaseTime(context.Context, string) (int64, error)
 	MPBasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error)
 	Categories(context.Context, string) (*wxopen.CategoryList, error)
 	CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error)
@@ -76,16 +77,16 @@ func (svc *Service) check(ctx context.Context, s Scope, write bool) (Scope, erro
 }
 
 type permissions struct {
-	auth, icp, profile, name, released bool
-	subject                            string
+	auth, icp, profile, name bool
+	subject                  string
 }
 
 func (svc *Service) permissions(ctx context.Context, s Scope) (permissions, error) {
 	var p permissions
 	var ids []byte
 	var bound time.Time
-	err := svc.db.QueryRowContext(ctx, `SELECT COALESCE(func_ids,JSON_ARRAY()),tenant_bound_at,COALESCE(principal_name,''),EXISTS(SELECT 1 FROM mp_version WHERE authorizer_appid=appid AND stage='released')
- FROM authorizer WHERE appid=? AND tenant_id=? AND account_type=2 AND auth_status=1 AND tenant_bound_at IS NOT NULL AND (unauthorized_at IS NULL OR unauthorized_at<=tenant_bound_at)`, s.AppID, s.TenantID).Scan(&ids, &bound, &p.subject, &p.released)
+	err := svc.db.QueryRowContext(ctx, `SELECT COALESCE(func_ids,JSON_ARRAY()),tenant_bound_at,COALESCE(principal_name,'')
+ FROM authorizer WHERE appid=? AND tenant_id=? AND account_type=2 AND auth_status=1 AND tenant_bound_at IS NOT NULL AND (unauthorized_at IS NULL OR unauthorized_at<=tenant_bound_at)`, s.AppID, s.TenantID).Scan(&ids, &bound, &p.subject)
 	if err != nil {
 		return p, scopeError(err)
 	}
@@ -175,7 +176,7 @@ func (svc *Service) Refresh(ctx context.Context, s Scope) (Overview, error) {
 			o.Warning = ErrWeChat.Error()
 		}
 	}
-	o.WeChat = svc.account(ctx, s, p, tok)
+	o.WeChat = svc.account(ctx, s, p, tok, s.Manage && (a.ID == 0 || a.Kind == "auth" && a.State == "draft"))
 	s, err = svc.check(ctx, s, false)
 	if err != nil {
 		return Overview{}, err
@@ -262,7 +263,7 @@ func (svc *Service) Action(ctx context.Context, s Scope, in ActionInput) (Progre
 	if err != nil {
 		return Progress{}, ErrWeChat
 	}
-	account := svc.account(ctx, s, p, tok)
+	account := svc.account(ctx, s, p, tok, a.Kind == "auth" && !refill)
 	if reason := account.blocked(p, a.Kind, refill); reason != "" {
 		return Progress{}, invalid(reason)
 	}
@@ -492,7 +493,7 @@ func (svc *Service) closeUnknown(ctx context.Context, s Scope, in ActionInput, i
 				return Progress{}, ErrConflict
 			}
 		} else if a.TaskID != "" || a.ProcedureID != "" || !a.SubmittedAt.IsZero() {
-			if err = svc.confirmRefill(ctx, s, a, tok, svc.account(ctx, s, p, tok)); err != nil {
+			if err = svc.confirmRefill(ctx, s, a, tok, svc.account(ctx, s, p, tok, false)); err != nil {
 				return Progress{}, err
 			}
 		}

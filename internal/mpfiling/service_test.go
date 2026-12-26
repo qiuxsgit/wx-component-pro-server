@@ -2,6 +2,7 @@ package mpfiling
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -225,5 +226,61 @@ func TestFilingAnnualEligibility(t *testing.T) {
 	annual = false
 	if v.blocked(p, "annual", false) == "" {
 		t.Fatal("annual outside window")
+	}
+}
+
+type releaseClient struct {
+	WeChat
+	verified bool
+	queries  int
+	released int64
+	err      error
+}
+
+func (c *releaseClient) MPBasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error) {
+	var b wxopen.MPBasicInfo
+	if err := json.Unmarshal([]byte(`{"appid":"wx","principal_type":0,"principal_name":"测试主体","wx_verify_info":{"qualification_verify":true,"annual_review":true}}`), &b); err != nil {
+		return nil, err
+	}
+	b.Verify.Qualification = &c.verified
+	return &b, nil
+}
+func (c *releaseClient) GetICPEntranceInfo(context.Context, string) (wxopen.FilingEntrance, error) {
+	return wxopen.FilingEntrance{Status: num(1024), Available: num(1)}, nil
+}
+func (c *releaseClient) GetMPReleaseTime(context.Context, string) (int64, error) {
+	c.queries++
+	return c.released, c.err
+}
+
+func TestFilingRenameEligibility(t *testing.T) {
+	c := &releaseClient{verified: true, released: 1640763902}
+	svc := Service{wx: c, phone: func(context.Context) (string, error) { return "010-87654321", nil }}
+	p := permissions{auth: true, icp: true, profile: true}
+	status := func(checkRename bool) AccountStatus {
+		return svc.account(t.Context(), Scope{AppID: "wx"}, p, "mock", checkRename)
+	}
+	if got := status(true).blocked(p, "auth", false); got != "" {
+		t.Fatal("external release not recognized", got)
+	}
+	c.released = 0
+	if got := status(true).blocked(p, "auth", false); got == "" {
+		t.Fatal("unreleased rename")
+	}
+	c.err = errors.New("offline")
+	v := status(true)
+	if v.blocked(p, "auth", false) != "暂无法核实微信线上版本，请刷新后重试" || v.blocked(p, "annual", false) != "" || v.blocked(p, "icp", false) != "" || v.blocked(p, "auth", true) != "" {
+		t.Fatal("release query failure leaked to other actions")
+	}
+	status(false)
+	c.verified = false
+	if status(true).blocked(p, "auth", false) != "" {
+		t.Fatal("first time must not require release")
+	}
+	c.verified = true
+	p.auth = false
+	status(true)
+	if c.queries != 3 {
+		t.Fatal("unnecessary release query", c.queries)
 	}
 }

@@ -32,9 +32,10 @@ type AccountStatus struct {
 	CheckedAt          time.Time `json:"checked_at"`
 	phone              string
 	complete, category bool
+	releaseTime        *int64
 }
 
-func (svc *Service) account(ctx context.Context, s Scope, p permissions, tok string) AccountStatus {
+func (svc *Service) account(ctx context.Context, s Scope, p permissions, tok string, checkRename bool) AccountStatus {
 	v := AccountStatus{CheckedAt: time.Now(), Subject: p.subject}
 	if !p.profile {
 		v.AuthError = "请授权基本信息设置权限集 30"
@@ -46,6 +47,11 @@ func (svc *Service) account(ctx context.Context, s Scope, p permissions, tok str
 		v.Subject, v.PrincipalType, v.Nickname = b.PrincipalName, b.PrincipalType, b.Nickname
 		if b.Verify != nil {
 			v.Verified, v.Annual, v.AnnualBegin, v.AnnualEnd = b.Verify.Qualification, b.Verify.Annual, b.Verify.Begin, b.Verify.End
+		}
+		if checkRename && p.auth && v.Verified != nil && *v.Verified {
+			if released, err := svc.wx.GetMPReleaseTime(ctx, tok); err == nil {
+				v.releaseTime = &released
+			}
 		}
 		v.complete = b.Head != nil && b.Head.URL != "" && b.Signature != nil && b.Signature.Signature != "" && b.Nickname != "" && b.RealnameStatus != nil && *b.RealnameStatus == 1
 		if p.auth && v.complete {
@@ -103,7 +109,9 @@ func (v AccountStatus) blocked(p permissions, kind string, refill bool) string {
 			return "尚未获取微信认证状态"
 		case kind == "annual" && (v.Annual == nil || !*v.Annual):
 			return "当前不在认证年审期"
-		case kind == "auth" && *v.Verified && !p.released:
+		case kind == "auth" && *v.Verified && v.releaseTime == nil:
+			return "暂无法核实微信线上版本，请刷新后重试"
+		case kind == "auth" && *v.Verified && *v.releaseTime == 0:
 			return "已认证，认证改名需已发布小程序"
 		case kind == "combined" && *v.Verified:
 			return "该小程序已完成认证"
