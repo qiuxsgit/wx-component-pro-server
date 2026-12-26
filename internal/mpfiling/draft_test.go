@@ -108,3 +108,67 @@ func TestFilingIdentityAttachments(t *testing.T) {
 		t.Fatal("attachment survived identity change")
 	}
 }
+
+func TestFilingPartialIdentity(t *testing.T) {
+	for _, field := range []string{"name", "type", "number"} {
+		t.Run(field, func(t *testing.T) {
+			a := application{Refs: map[string]string{"subject_front": "11", "subject_back": "12", "subject_authorization": "13"}, VerifyTaskID: "old"}
+			a.Media = map[string]string{"subject_front": "media"}
+			p := wxopen.FilingPrincipal{Name: "甲", CertificateType: 1, CertificateNumber: "11112222", CertificateValidityDateEnd: "20310101"}
+			switch field {
+			case "name":
+				p.Name = ""
+			case "type":
+				p.CertificateType = 0
+			case "number":
+				p.CertificateNumber = ""
+			}
+			a.Form.ICPSubject.PrincipalInfo = p
+			next := a.draft(Scope{Manage: true}).Form
+			principal := &next.ICPSubject.PrincipalInfo
+			switch field {
+			case "name":
+				principal.Name = "乙"
+			case "type":
+				principal.CertificateType = 2
+			case "number":
+				principal.CertificateNumber = "77778888"
+			}
+			if err := a.edit(next); err != nil {
+				t.Fatal(err)
+			}
+			if a.VerifyTaskID != "" || len(a.Media) != 0 || len(a.Refs) != 0 || a.Form.ICPSubject.PrincipalInfo.CertificateNumber == "11112222" || a.Form.ICPSubject.PrincipalInfo.CertificateValidityDateEnd != "" {
+				t.Fatal("partial identity retained old proof")
+			}
+		})
+	}
+	var a application
+	var form wxopen.CombinedData
+	p := &form.ICPApplets.PrincipalInfo
+	p.Name = "甲"
+	p.Mobile = "13800000000"
+	if err := a.edit(form); err != nil {
+		t.Fatal(err)
+	}
+	p.CertificateType = 1
+	if err := a.edit(form); err != nil {
+		t.Fatal(err)
+	}
+	p.CertificateNumber = "123456"
+	if err := a.edit(form); err != nil || a.Form.ICPApplets.PrincipalInfo != *p {
+		t.Fatal("ordinary first entry discarded fields", err)
+	}
+}
+
+func TestFilingRemoveSubject(t *testing.T) {
+	a := application{Refs: map[string]string{"subject": "1", "subject_principal": "2", "applet_principal": "3", "subject_back": "4", "applet_front:1": "5", "legal_person": "6", "contact": "7", "holding_photo": "8", "license": "9"}, VerifyTaskID: "old"}
+	a.Form.ICPSubject.PrincipalInfo.Name = "甲"
+	a.Form.ICPApplets.PrincipalInfo.Name = "乙"
+	a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "丙"}
+	a.Form.AuthData.ContactInfo.Name = "丁"
+	a.Media = map[string]string{"applet_front:1": "media", "license": "media"}
+	a.removeSlot("subject")
+	if len(a.Refs) != 0 || len(a.Media) != 0 || a.VerifyTaskID != "" || a.Form.ICPSubject.PrincipalInfo.Name != "" || a.Form.ICPApplets.PrincipalInfo.Name != "" || a.Form.ICPSubject.LegalPersonInfo != nil || a.Form.AuthData.ContactInfo.Name != "" {
+		t.Fatal("removed subject retained identity")
+	}
+}

@@ -104,12 +104,18 @@ func (a *application) changePrincipal(role string, old wxopen.FilingPrincipal, p
 	if old.Mobile != p.Mobile {
 		a.SMSVerified = false
 	}
-	if (old.Name == "" || old.Name == p.Name) && (old.CertificateType == 0 || old.CertificateType == p.CertificateType) && (old.CertificateNumber == "" || old.CertificateNumber == p.CertificateNumber) {
+	if old.Name == p.Name && old.CertificateType == p.CertificateType && old.CertificateNumber == p.CertificateNumber {
 		return
 	}
+	// 分步补齐身份也必须撤销之前的证件与核验。首次填写不打断已录入的联系方式。
+	hadProof := old.CertificateNumber != "" || a.VerifyTaskID != ""
+	before := len(a.Refs)
 	a.clearVerification()
 	for _, slot := range []string{role + "_front", role + "_back", role + "_authorization", "holding_photo"} {
 		a.unbind(slot)
+	}
+	if !hadProof && before == len(a.Refs) && (old.Name == "" || old.Name == p.Name) && (old.CertificateType == 0 || old.CertificateType == p.CertificateType) {
+		return
 	}
 	if old.Mobile == p.Mobile {
 		p.Mobile = ""
@@ -129,6 +135,22 @@ func (a *application) changePrincipal(role string, old wxopen.FilingPrincipal, p
 	if old.CertificateValidityDateEnd == p.CertificateValidityDateEnd {
 		p.CertificateValidityDateEnd = ""
 	}
+}
+
+// 只清本申请中的人员及证明，独立资料留在原工作空间。
+func (a *application) clearSubjectLinks(f *wxopen.CombinedData) {
+	f.ICPSubject.LegalPersonInfo = nil
+	f.ICPSubject.PrincipalInfo = wxopen.FilingPrincipal{}
+	f.ICPApplets.PrincipalInfo = wxopen.FilingPrincipal{}
+	f.AuthData.ContactInfo = wxopen.AuthContact{}
+	for _, slot := range []string{
+		"license", "legal_person", "contact", "holding_photo",
+		"subject_principal", "subject_front", "subject_back", "subject_authorization",
+		"applet_principal", "applet_front", "applet_back", "applet_authorization",
+	} {
+		a.unbind(slot)
+	}
+	a.clearVerification()
 }
 
 func (a *application) edit(next wxopen.CombinedData) error {
@@ -169,8 +191,9 @@ func (a *application) edit(next wxopen.CombinedData) error {
 			if before.CertificateNumber == after.CertificateNumber {
 				after.CertificateNumber = ""
 			}
-			a.unbind("license")
-			a.clearVerification()
+			if old.ICPSubject != (wxopen.FilingSubject{}) || old.ICPApplets.PrincipalInfo != (wxopen.FilingPrincipal{}) || old.AuthData.ContactInfo != (wxopen.AuthContact{}) || len(a.Refs) > 0 {
+				a.clearSubjectLinks(&next)
+			}
 		}
 	}
 	if old.AuthData.ContactInfo != next.AuthData.ContactInfo {
@@ -224,6 +247,10 @@ func (r *Repository) SaveDraft(ctx context.Context, s Scope, in DraftInput) (Dra
 			return err
 		}
 		a.Step = in.Step
+		// 先移除原主体，再按资料 ID 加锁，保证同次显式选择的人员不会因排序被清掉。
+		if id := in.Reuse["subject"]; id != "" && id != a.Refs["subject"] {
+			a.removeSlot("subject")
+		}
 		for _, slot := range in.Remove {
 			if _, ok := in.Reuse[slot]; ok {
 				return ErrInvalidDraft
@@ -340,8 +367,6 @@ func (a *application) useProfile(slot, from string, profile wxopen.CombinedData)
 	case "subject":
 		a.Form.ICPSubject.BaseInfo = profile.ICPSubject.BaseInfo
 		a.Form.ICPSubject.OrganizeInfo = profile.ICPSubject.OrganizeInfo
-		a.unbind("license")
-		a.clearVerification()
 	case "subject_principal", "applet_principal":
 		p := profile.ICPApplets.PrincipalInfo
 		if from == "subject_principal" {
@@ -368,6 +393,9 @@ func (a *application) useProfile(slot, from string, profile wxopen.CombinedData)
 
 func (a *application) removeSlot(slot string) {
 	a.unbind(slot)
+	if slot == "subject" {
+		a.clearSubjectLinks(&a.Form)
+	}
 	if profileCategory(slot) != "" {
 		a.useProfile(slot, slot, wxopen.CombinedData{})
 	}

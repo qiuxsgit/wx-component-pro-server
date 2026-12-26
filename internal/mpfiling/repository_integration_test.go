@@ -227,3 +227,85 @@ func TestFilingPlatformScope(t *testing.T) {
 		t.Fatal("stale session", err)
 	}
 }
+
+func TestFilingSubjectChange(t *testing.T) {
+	db, r, s := filingDB(t)
+	ctx := t.Context()
+	in := mpfiling.DraftInput{Kind: "combined", Step: 2}
+	in.Form.ICPSubject.BaseInfo = wxopen.FilingSubjectBase{Type: 1, Name: "初始", Province: "1", City: "2", District: "3", Address: "地址"}
+	in.Form.ICPSubject.OrganizeInfo = wxopen.FilingOrganization{CertificateType: 1, CertificateNumber: "AB12345", CertificateAddress: "地址"}
+	in.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "甲", CertificateNumber: "123456789"}
+	in.Form.ICPSubject.PrincipalInfo = wxopen.FilingPrincipal{Name: "乙", CertificateNumber: "2222"}
+	in.Form.ICPApplets.PrincipalInfo = wxopen.FilingPrincipal{Name: "丙", CertificateNumber: "3333"}
+	d, err := r.SaveDraft(ctx, s, in)
+	if err != nil || d.Refs["subject"] == "" || d.Refs["legal_person"] == "" {
+		t.Fatal("initial subject", err)
+	}
+	original, person := d.Refs["subject"], d.Refs["legal_person"]
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET verify_task_id='face',material_refs=JSON_SET(material_refs,'$.subject_front','1001','$.applet_back','1002') WHERE id=?", d.ID)
+	for i, purpose := range []string{"subject_front", "applet_back"} {
+		testdb.Exec(t, db, "INSERT INTO mp_filing_material(id,tenant_id,category,purpose) VALUES (?,?,'file',?)", 1001+i, s.TenantID, purpose)
+	}
+	manage := s
+	manage.View = false
+	in.ID, in.Revision, in.Form = d.ID, d.Revision, d.Form
+	in.Form.ICPSubject.BaseInfo.Name = "变更"
+	in.Form.ICPSubject.OrganizeInfo.CertificateNumber = "NEW123"
+	d, err = r.SaveDraft(ctx, manage, in)
+	if err != nil || d.Form.ICPSubject.LegalPersonInfo != nil || d.Form.ICPSubject.PrincipalInfo.Name != "" || d.Form.ICPApplets.PrincipalInfo.Name != "" || len(d.Refs) != 1 || d.Refs["subject"] != "bound" {
+		t.Fatal("manage-only switched subject with previous identities", err)
+	}
+	d, err = r.GetDraft(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := d.Refs["subject"]
+	in.Revision, in.Form = d.Revision, d.Form
+	in.Reuse = map[string]string{"legal_person": person, "applet_back": "1002"}
+	d, err = r.SaveDraft(ctx, s, in)
+	if err != nil || d.Form.ICPSubject.LegalPersonInfo == nil {
+		t.Fatal("explicit selection", err)
+	}
+	in.Revision, in.Form = d.Revision, d.Form
+	in.Reuse = map[string]string{"subject": original}
+	d, err = r.SaveDraft(ctx, s, in)
+	if err != nil || d.Form.ICPSubject.LegalPersonInfo != nil || len(d.Refs) != 1 || d.Refs["subject"] != original {
+		t.Fatal("subject reuse retained personal proof", err)
+	}
+	in.Revision, in.Form = d.Revision, d.Form
+	in.Reuse = map[string]string{"subject": replacement, "legal_person": person, "applet_back": "1002"}
+	d, err = r.SaveDraft(ctx, s, in)
+	if err != nil || d.Form.ICPSubject.LegalPersonInfo == nil || d.Refs["legal_person"] != person || d.Refs["applet_back"] != "1002" {
+		t.Fatal("explicit re-selection lost when subject ID sorts later", err)
+	}
+}
+
+func TestFilingPartialIdentitySave(t *testing.T) {
+	db, r, s := filingDB(t)
+	ctx := t.Context()
+	testdb.Exec(t, db, "UPDATE tenant_member SET role=2 WHERE tenant_id=?", s.TenantID)
+	testdb.Exec(t, db, "INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES(?,?,2,'mp.filing.manage',NOW(6),NOW(6))", s.TenantID, s.TenantID)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM tenant_role_permission WHERE id=?", s.TenantID) })
+	manage, err := r.ScopeFor(ctx, s)
+	if err != nil || manage.View || !manage.Manage {
+		t.Fatal("expected manage-only actor", err)
+	}
+	in := mpfiling.DraftInput{Kind: "icp", Step: 2}
+	in.Form.ICPApplets.PrincipalInfo = wxopen.FilingPrincipal{CertificateType: 1, CertificateNumber: "12345678"}
+	d, err := r.SaveDraft(ctx, manage, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testdb.Exec(t, db, "INSERT INTO mp_filing_material(id,tenant_id,category,purpose) VALUES(1001,?,'file','applet_front')", s.TenantID)
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET verify_task_id='face',material_refs=JSON_OBJECT('applet_front','1001') WHERE id=?", d.ID)
+	in.ID, in.Revision, in.Form = d.ID, d.Revision, d.Form
+	in.Form.ICPApplets.PrincipalInfo.Name = "新负责人"
+	d, err = r.SaveDraft(ctx, manage, in)
+	if err != nil || d.Form.ICPApplets.PrincipalInfo.CertificateNumber != "" || d.Refs["applet_front"] != "" {
+		t.Fatal("partial identity retained prior certificate or file", err)
+	}
+	var verify string
+	if err = db.QueryRow("SELECT verify_task_id FROM mp_filing_application WHERE id=?", d.ID).Scan(&verify); err != nil || verify != "" {
+		t.Fatal("partial identity retained verification", err)
+	}
+}
