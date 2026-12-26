@@ -249,9 +249,9 @@ func (r *Repository) lockMaterials(ctx context.Context, tx *sql.Tx, s Scope, a *
 			return err
 		}
 		for _, slot := range slots[id] {
-			key, _, _ := strings.Cut(slot, ":")
 			if category == "file" {
-				if key != purpose || profileCategory(key) != "" {
+				key, err := filePurpose(slot, true)
+				if err != nil || key != purpose {
 					return ErrMaterial
 				}
 			} else if category != profileCategory(slot) || (slot != purpose && (!isPrincipal(slot) || !isPrincipal(purpose))) {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path"
 	"slices"
 	"strings"
@@ -23,7 +24,12 @@ func ticketKey(ticket string) string { return "wxcp:filestorage:upload:" + ticke
 
 func (s *Service) Prepare(ctx context.Context, scope Scope, req Request) (Form, error) {
 	format, ok := strings.CutPrefix(req.ContentType, "image/")
-	if !ok || !slices.Contains(scope.Formats, format) || scope.Owner == "" || !validDir(scope.Dir) || req.Size <= 0 || req.Size > scope.MaxBytes || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(req.Name) > 255 {
+	if req.ContentType == "video/mp4" {
+		format, ok = "mp4", slices.Contains(scope.Formats, "video/mp4")
+	} else {
+		ok = ok && !strings.Contains(format, "/") && slices.Contains(scope.Formats, format)
+	}
+	if !ok || scope.Owner == "" || !validDir(scope.Dir) || req.Size <= 0 || req.Size > scope.MaxBytes || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(req.Name) > 255 {
 		return Form{}, fmt.Errorf("%w，请检查文件名、格式和大小", ErrInvalid)
 	}
 	if format == "jpeg" {
@@ -113,7 +119,11 @@ func (s *Service) Confirm(ctx context.Context, scope Scope, rec Receipt) (File, 
 		file.URL, err = s.store.address(ctx, rec.Key, "", Preview)
 		return file, err
 	}
+	if scope.PrivateName {
+		file.Name = ""
+	}
 	file, err = s.repo.register(ctx, s.cfg.Provider, t.Origin, file)
+	file.Name = t.Request.Name
 	if err != nil {
 		return File{}, err
 	}
@@ -185,4 +195,50 @@ func (s *Service) TestInternal(ctx context.Context, file File) error {
 	}
 	_, err := s.store.read(ctx, file.Key, "", file.Size, true)
 	return err
+}
+
+// ReadForWeChat 强制内网，仅供有明确大小上限的原件使用。
+func (s *Service) ReadForWeChat(ctx context.Context, id int64, dir string, maxBytes int64) ([]byte, error) {
+	if !validDir(dir) || maxBytes <= 0 {
+		return nil, ErrInvalid
+	}
+	key, err := s.lookup(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.read(ctx, key, dir, maxBytes, true)
+}
+
+func (s *Service) Delete(ctx context.Context, id int64, dir string) error {
+	if !validDir(dir) || s.test {
+		return ErrInvalid
+	}
+	key, err := s.lookup(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.store.delete(ctx, key, dir)
+}
+
+// OpenForWeChat 对大文件校验已确认的实际长度，不将整段视频载入内存。
+func (s *Service) OpenForWeChat(ctx context.Context, id int64, dir string, size int64) (io.ReadCloser, error) {
+	if !validDir(dir) || size <= 0 {
+		return nil, ErrInvalid
+	}
+	if s.cfg.Provider == "oss" && !s.cfg.Internal {
+		return nil, ErrUnavailable
+	}
+	addr, err := s.URL(ctx, id, dir, WeChat)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := internalGet(ctx, addr, false)
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength != size || strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		_ = resp.Body.Close() // read-only response
+		return nil, ErrUnavailable
+	}
+	return resp.Body, nil
 }

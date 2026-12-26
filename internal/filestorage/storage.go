@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -69,9 +70,10 @@ type File struct {
 }
 
 type Scope struct {
-	Owner, Dir string
-	MaxBytes   int64
-	Formats    []string
+	Owner, Dir  string
+	MaxBytes    int64
+	Formats     []string
+	PrivateName bool // 业务层自行加密文件名，统一文件表不保存明文
 }
 
 type Form struct {
@@ -93,6 +95,7 @@ const (
 
 type adapter interface {
 	form(key string, req Request) Form
+	delete(ctx context.Context, key, dir string) error
 	verify(ctx context.Context, key, target string, req Request) error
 	save(ctx context.Context, key, name string, data []byte) (string, error)
 	read(ctx context.Context, key, dir string, maxBytes int64, internal bool) ([]byte, error)
@@ -125,3 +128,39 @@ func verifyImage(req Request, size int64, mime, format string, width, height jso
 }
 
 func contentType(data []byte) string { return http.DetectContentType(data) }
+
+// 视频确认只取内网对象头。微信上传阶段按已确认大小直接流式传送。
+func verifyVideo(ctx context.Context, addr string) error {
+	resp, err := internalGet(ctx, addr, true)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only response
+	head, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return ErrUnavailable
+	}
+	if contentType(head) != "video/mp4" {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func internalGet(ctx context.Context, addr string, header bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	if header {
+		req.Header.Set("Range", "bytes=0-511")
+	}
+	resp, err := ossHTTP.Do(req)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if header && resp.StatusCode != http.StatusPartialContent || !header && resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close() // read-only response
+		return nil, ErrUnavailable
+	}
+	return resp, nil
+}

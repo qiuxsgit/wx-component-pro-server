@@ -145,3 +145,43 @@ func TestCheckedURLRequiresWorkspaceAndRequestedNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt, after string
+		ok                   bool
+	}{
+		{"business error", `{"code":30020}`, `{"code":10007}`, false},
+		{"still present", `{"code":0}`, `{"code":0,"data":{"fileId":42}}`, false},
+		{"malformed response", `{"code":0}`, `{"code":0,"data":{}}`, false},
+		{"unauthorized", `{"code":0}`, `{"code":10009}`, false},
+		{"absent", `{"code":0}`, `{"code":10007}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/v2/read/url/"):
+					_, _ = fmt.Fprint(w, `{"code":0,"data":{"val":"https://demo.oss-cn-hangzhou-internal.aliyuncs.com/filing/41/x.png"}}`)
+				case r.URL.Path == "/alioss/sdk/objects/delete":
+					body, _ := io.ReadAll(r.Body)
+					if r.Method != "POST" || r.Header.Get("AccessToken") == "" || string(body) != `{"ids":[42]}` {
+						t.Errorf("bad delete %s %q", r.Method, body)
+					}
+					_, _ = fmt.Fprint(w, tc.receipt)
+				case r.URL.Path == "/alioss/objects/42/metadata":
+					_, _ = fmt.Fprint(w, tc.after)
+				default:
+					t.Error("unexpected request")
+				}
+			}))
+			defer srv.Close()
+			c, err := New(Config{URL: srv.URL, AppID: "test", AppSecret: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = c.DeleteObject(t.Context(), 42, "filing/41"); (err == nil) != tc.ok {
+				t.Fatalf("delete error = %v", err)
+			}
+		})
+	}
+}

@@ -97,6 +97,16 @@ func (o *ossStore) verify(ctx context.Context, key, target string, req Request) 
 	if meta.ContentLength != req.Size || oss.ToString(meta.ContentType) != req.ContentType {
 		return ErrInvalid
 	}
+	if req.ContentType == "video/mp4" {
+		if !o.cfg.Internal {
+			return ErrUnavailable
+		}
+		addr, err := o.address(ctx, key, path.Dir(key), WeChat)
+		if err != nil {
+			return err
+		}
+		return verifyVideo(ctx, addr)
+	}
 	info, err := o.server.GetObject(ctx, &oss.GetObjectRequest{Bucket: &o.cfg.Bucket, Key: &key, Process: oss.Ptr("image/info")})
 	if err != nil {
 		return ErrUnavailable
@@ -160,4 +170,26 @@ func (o *ossStore) read(ctx context.Context, key, dir string, maxBytes int64, in
 		return nil, ErrUnavailable
 	}
 	return data, nil
+}
+
+func (o *ossStore) delete(ctx context.Context, key, dir string) error {
+	if !matchesDir(key, dir) {
+		return ErrInvalid
+	}
+	// 自定义浏览器域名可能经过 CDN，清理和复查直连原桶。
+	client := o.server
+	if !o.cfg.Internal && o.cfg.Domain != "" {
+		c := o.cfg
+		c.Domain = ""
+		client = newOSS(c).server
+	}
+	out, err := client.DeleteObject(ctx, &oss.DeleteObjectRequest{Bucket: &o.cfg.Bucket, Key: &key})
+	if err != nil || out.DeleteMarker || oss.ToString(out.VersionId) != "" {
+		return ErrUnavailable
+	}
+	exists, err := client.IsObjectExist(ctx, o.cfg.Bucket, key)
+	if err != nil || exists {
+		return ErrUnavailable
+	}
+	return nil
 }

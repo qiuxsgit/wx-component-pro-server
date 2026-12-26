@@ -43,7 +43,10 @@ func (g *gfsStore) verify(ctx context.Context, key, target string, req Request) 
 	if err != nil {
 		return err
 	}
-	addr, err := g.client.ResolveURL(ctx, id, false)
+	addr, err := g.client.CheckedURL(ctx, id, path.Dir(target), req.ContentType == "video/mp4")
+	if errors.Is(err, gfs.ErrInvalidObject) {
+		return ErrInvalid
+	}
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -58,6 +61,12 @@ func (g *gfsStore) verify(ctx context.Context, key, target string, req Request) 
 	}
 	if err != nil {
 		return ErrUnavailable
+	}
+	if req.ContentType == "video/mp4" {
+		if m.Size != req.Size || m.ContentType != req.ContentType {
+			return ErrInvalid
+		}
+		return verifyVideo(ctx, addr)
 	}
 	return verifyImage(req, m.Size, m.ContentType, m.Image.Format, m.Image.Width, m.Image.Height)
 }
@@ -100,4 +109,15 @@ func (g *gfsStore) read(ctx context.Context, key, dir string, maxBytes int64, in
 		return nil, ErrUnavailable
 	}
 	return data, nil
+}
+
+func (g *gfsStore) delete(ctx context.Context, key, dir string) error {
+	id, err := gfsID(key)
+	if err != nil {
+		return err
+	}
+	if err = g.client.DeleteObject(ctx, id, dir); err != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
