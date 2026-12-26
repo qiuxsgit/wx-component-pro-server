@@ -30,7 +30,7 @@ func TestTemplateProjectPolicyReplacement(t *testing.T) {
 		}
 	}
 	check(oldTemplate, false, false)
-	project, err := r.Create(ctx, "test-project", 2, []int64{tid, tid})
+	project, err := r.Create(ctx, "test-project", 2, []int64{tid, tid}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,20 +48,20 @@ func TestTemplateProjectPolicyReplacement(t *testing.T) {
 	if len(project.Tenants) != 1 {
 		t.Fatalf("duplicate tenant assignment: %+v", project.Tenants)
 	}
-	if _, err := r.SaveScope(ctx, project.ID, 2, []int64{tid - 1}); !errors.Is(err, mpdev.ErrInvalidTemplateTenant) {
+	if _, err := r.SaveScope(ctx, project.ID, 2, []int64{tid - 1}, nil); !errors.Is(err, mpdev.ErrInvalidTemplateTenant) {
 		t.Fatalf("assigned missing tenant: %v", err)
 	}
 	check(oldTemplate, true, true)
-	if _, err := r.SaveScope(ctx, project.ID, 2, nil); err != nil {
+	if _, err := r.SaveScope(ctx, project.ID, 2, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(oldTemplate, true, false)
 	check(0, true, false)
 	testdb.Exec(t, db, "UPDATE tenant SET status=2 WHERE id=?", tid)
-	if _, err := r.SaveScope(ctx, project.ID, 2, []int64{tid}); !errors.Is(err, mpdev.ErrInvalidTemplateTenant) {
+	if _, err := r.SaveScope(ctx, project.ID, 2, []int64{tid}, nil); !errors.Is(err, mpdev.ErrInvalidTemplateTenant) {
 		t.Fatalf("assigned deleted tenant: %v", err)
 	}
-	if _, err := r.SaveScope(ctx, project.ID, 1, []int64{tid}); err != nil {
+	if _, err := r.SaveScope(ctx, project.ID, 1, []int64{tid}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(oldTemplate, true, true)

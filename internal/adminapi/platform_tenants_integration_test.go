@@ -570,6 +570,21 @@ func TestPlatformTenantOperations(t *testing.T) {
 		t.Fatal(string(page))
 	}
 	path := "/tenants/" + tid
+	if data := decodeMap(t, call("GET", path, "", 200)); data["developer_mode"] != false {
+		t.Fatal(data)
+	}
+	for _, enabled := range []bool{true, false} {
+		if result := call("PUT", path+"/developer-mode", fmt.Sprintf(`{"developer_mode":%t}`, enabled), 200); string(result) != "null" {
+			t.Fatal(string(result))
+		}
+		if data := decodeMap(t, call("GET", path, "", 200)); data["developer_mode"] != enabled {
+			t.Fatal(data)
+		}
+	}
+	var changes int
+	if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE actor_id=? AND tenant_id=? AND action=? AND result=1", admin.ID, tid, oplog.ActionPlatformTenantDeveloperMode).Scan(&changes); err != nil || changes != 2 {
+		t.Fatalf("developer mode audits=%d err=%v", changes, err)
+	}
 	call("PATCH", path, `{"status":2}`, 400)
 	var failed int
 	if err := db.QueryRow("SELECT COUNT(*) FROM operation_log WHERE actor_type=1 AND actor_id=? AND tenant_id=? AND action=? AND result=0 AND error_code=40000", admin.ID, tid, oplog.ActionPlatformTenantStatus).Scan(&failed); err != nil || failed != 1 {

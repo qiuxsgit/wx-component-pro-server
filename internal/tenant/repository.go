@@ -160,14 +160,14 @@ func (r *Repository) nextIDs(ctx context.Context, table string, n int) ([]int64,
 	return out, nil
 }
 
-const tenantColumns = `t.id, t.name, t.owner_account_id, t.creator_account_id, t.status, t.created_at, t.updated_at, COALESCE(t.identifier, ''), t.remark`
+const tenantColumns = `t.id, t.name, t.owner_account_id, t.creator_account_id, t.status, t.created_at, t.updated_at, COALESCE(t.identifier, ''), t.remark, t.developer_mode`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanTenant(row rowScanner, extra ...any) (*Tenant, error) {
 	var tn Tenant
 	var creator sql.NullInt64
-	dest := append([]any{&tn.ID, &tn.Name, &tn.OwnerAccountID, &creator, &tn.Status, &tn.CreatedAt, &tn.UpdatedAt, &tn.Identifier, &tn.Remark}, extra...)
+	dest := append([]any{&tn.ID, &tn.Name, &tn.OwnerAccountID, &creator, &tn.Status, &tn.CreatedAt, &tn.UpdatedAt, &tn.Identifier, &tn.Remark, &tn.DeveloperMode}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -201,6 +201,13 @@ func (r *Repository) UpdateName(ctx context.Context, id int64, name string) erro
 		return fmt.Errorf("tenant.Repository.UpdateName: %w", err)
 	}
 	return nil
+}
+
+func (r *Repository) SetDeveloperMode(ctx context.Context, id int64, enabled bool) error {
+	return r.withLockedTenant(ctx, id, func(tx *sql.Tx, tn *Tenant) error {
+		_, err := tx.ExecContext(ctx, "UPDATE tenant SET developer_mode = ?, updated_at = ? WHERE id = ?", enabled, time.Now(), tn.ID)
+		return err
+	})
 }
 
 // SetStatus 锁住未注销的租户，避免并发注销后仍向运营端报告更新成功。

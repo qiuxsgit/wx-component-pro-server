@@ -116,13 +116,13 @@ func (s *Service) ListVersions(
 func (s *Service) Commit(ctx context.Context, appID string, in CommitInput) (*mpversion.Version, error) {
 	ctx, unlock, err := s.lockVersion(ctx, appID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCommitNotSent, err)
 	}
 	defer unlock()
 
 	token, err := s.miniProgramToken(ctx, appID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCommitNotSent, err)
 	}
 
 	if err := s.d.Wx.Commit(ctx, token, wxopen.CommitInput{
@@ -147,7 +147,7 @@ func (s *Service) Commit(ctx context.Context, appID string, in CommitInput) (*mp
 	if err := s.d.Versions.Insert(ctx, v); err != nil {
 		// 微信侧已经成功了，本地记账失败只能告警——不能反过来说"上传失败"。
 		s.d.Logger.Error("mpdev: 体验版已上传但本地记账失败", "appid", appID, "err", err)
-		return nil, fmt.Errorf("mpdev.Commit 落库（代码已上传成功，但本地未记账）: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrCommitSave, err)
 	}
 	s.d.Logger.Info("mpdev: 体验版已上传",
 		"appid", appID, "template_id", in.TemplateID, "user_version", in.UserVersion)

@@ -56,7 +56,7 @@ func (r *ownershipRegistry) SyncAuthorizedProfile(context.Context, string) error
 func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "callback_event", "template_project", "template_project_assignment", "template_project_tenant", "template_import")
+	ids := testdb.IDGen(t, db, "admin_user", "account", "tenant", "tenant_member", "tenant_role_permission", "operation_log", "authorizer", "callback_event", "template_project", "template_project_assignment", "template_project_tenant", "template_project_source", "template_import")
 	profiles := authorizer.NewRepository(db, ids)
 	tenants := tenant.NewRepository(db, ids)
 	accounts := account.NewRepository(db, ids)
@@ -340,10 +340,13 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	}
 
 	const templates = "/platform/templates"
-	project := decodeMap(t, req("POST", "/platform/template-projects", `{"name":"ownership-test-project"}`, 200))
+	project := decodeMap(t, req("POST", "/platform/template-projects", `{"name":"ownership-test-project","source_appids":["wx1"," wx1 ","","wx2"]}`, 200))
+	if sources := project["source_appids"].([]any); len(sources) != 2 || sources[0] != "wx1" || sources[1] != "wx2" {
+		t.Fatal(project)
+	}
 	pid := project["project_id"].(string)
 	t.Cleanup(func() {
-		for _, table := range []string{"template_import", "template_project_assignment", "template_project_tenant"} {
+		for _, table := range []string{"template_import", "template_project_assignment", "template_project_tenant", "template_project_source"} {
 			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE project_id=?", pid)
 		}
 		testdb.Exec(t, db, "DELETE FROM template_project WHERE id=?", pid)
@@ -358,7 +361,14 @@ func TestPlatformOwnershipAndVisibility(t *testing.T) {
 	}
 	req("PUT", vis, `{}`, 400)
 	req("PUT", vis, `{"visibility":2,"tenant_ids":[7]}`, 400)
-	req("PUT", vis, fmt.Sprintf(`{"visibility":2,"tenant_ids":[%q]}`, tidA), 200)
+	preserved := decodeMap(t, req("PUT", vis, fmt.Sprintf(`{"visibility":2,"tenant_ids":[%q]}`, tidA), 200))
+	if len(preserved["source_appids"].([]any)) != 2 {
+		t.Fatal(preserved)
+	}
+	cleared := decodeMap(t, req("PUT", vis, fmt.Sprintf(`{"visibility":2,"tenant_ids":[%q],"source_appids":[]}`, tidA), 200))
+	if len(cleared["source_appids"].([]any)) != 0 {
+		t.Fatal(cleared)
+	}
 	req("PUT", templates+"/9754321/project", fmt.Sprintf(`{"project_id":%q,"template_type":1}`, pid), 200)
 	if p := list()["project"].(map[string]any); p["tenants"].([]any)[0].(map[string]any)["tenant_id"] != tidA {
 		t.Fatal(p)

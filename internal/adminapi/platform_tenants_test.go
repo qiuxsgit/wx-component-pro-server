@@ -9,6 +9,7 @@ func TestTenantOperationsRequireAdmin(t *testing.T) {
 	r := newTestRouter(t, testEnv{initialized: true})
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/tenants"}, {"POST", "/tenants"}, {"GET", "/tenants/1"}, {"PATCH", "/tenants/1"},
+		{"PUT", "/tenants/1/developer-mode"},
 		{"GET", "/platform/sms-providers"}, {"PUT", "/platform/sms-providers"}, {"GET", "/accounts"}, {"PATCH", "/accounts/1"}, {"GET", "/platform/settings"}, {"PUT", "/platform/settings"},
 		{"POST", "/accounts/1/phone"},
 		{"GET", "/platform/system-settings"}, {"PATCH", "/platform/system-settings/gfs_app_secret"},
@@ -41,6 +42,14 @@ func TestCaseRequestRejectsInvalidIDAndMissingFields(t *testing.T) {
 		{"PUT", "/order", `{"ids":[1]}`}, {"PUT", "/order", `{"ids":["0"]}`}, {"PUT", "/order", `{}`},
 	} {
 		w := doAuthed(r, tc.method, "/api/admin/v1/platform/public-site/cases"+tc.path, tc.body)
+		assertSub(t, decode(t, w), 40000)
+	}
+}
+
+func TestDeveloperModeRequiresBoolean(t *testing.T) {
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true})
+	for _, body := range []string{"{}", `{"developer_mode":null}`, `{"developer_mode":1}`} {
+		w := doAuthed(r, http.MethodPut, "/api/admin/v1/tenants/1/developer-mode", body)
 		assertSub(t, decode(t, w), 40000)
 	}
 }

@@ -27,6 +27,7 @@ const (
 	ActionPlatformCallbackReplay            = "callback.replay"
 	ActionPlatformTenantCreate              = "platform.tenant.create"
 	ActionPlatformTenantStatus              = "platform.tenant.status"
+	ActionPlatformTenantDeveloperMode       = "platform.tenant.developer_mode"
 	ActionPlatformAccountUpdate             = "platform.account.update"
 	ActionPlatformAccountPhoneView          = "platform.account.phone.view"
 	ActionSMSProvidersUpdate                = "platform.sms_providers.update"

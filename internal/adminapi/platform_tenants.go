@@ -19,6 +19,7 @@ func (a *API) registerTenantOperations(g *gin.RouterGroup) {
 	g.GET("/tenants", a.listTenants)
 	g.GET("/tenants/:tid", a.getTenant)
 	a.write(g, http.MethodPost, "/tenants", oplog.ActionPlatformTenantCreate, a.createTenant)
+	a.write(g, http.MethodPut, "/tenants/:tid/developer-mode", oplog.ActionPlatformTenantDeveloperMode, a.updateDeveloperMode)
 	a.write(g, http.MethodPatch, "/tenants/:tid", oplog.ActionPlatformTenantStatus, a.updateTenant)
 	g.GET("/accounts", a.listAccounts)
 	g.POST("/accounts/:id/phone", a.revealAccountPhone)
@@ -185,10 +186,32 @@ func (a *API) getTenant(c *gin.Context) {
 		permissions[role.String()] = keys
 	}
 	data := platformTenantSummary(row, ownerPhone)
+	data["developer_mode"] = row.DeveloperMode
 	data["members"] = items
 	data["authorizers"] = profiles
 	data["role_permissions"] = permissions
 	httpx.OK(c, data)
+}
+
+func (a *API) updateDeveloperMode(c *gin.Context) {
+	id, ok := positiveParam(c, "tid")
+	if !ok {
+		return
+	}
+	oplog.SetTarget(c, oplog.Target{TenantID: &id})
+	var body struct {
+		DeveloperMode *bool `json:"developer_mode"`
+	}
+	if c.ShouldBindJSON(&body) != nil || body.DeveloperMode == nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "请指定开发者模式")
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"developer_mode": *body.DeveloperMode})
+	if err := a.d.Tenants.SetDeveloperMode(c.Request.Context(), id, *body.DeveloperMode); err != nil {
+		tenantOperationError(c, err)
+		return
+	}
+	httpx.NoData(c)
 }
 
 func (a *API) updateTenant(c *gin.Context) {

@@ -157,3 +157,20 @@ func TestAuditRecordsRawResponsesAndHandlerFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialActionFailureKeepsRecoveryData(t *testing.T) {
+	var got oplog.Record
+	writer := writerFunc(func(_ context.Context, r oplog.Record) error { got = r; return nil })
+	router := gin.New()
+	router.POST("/", oplog.Middleware(writer, "mp.import_and_commit", func(*gin.Context) (oplog.Actor, oplog.Target) {
+		return oplog.Actor{Type: oplog.ActorTenant, ID: 17}, oplog.Target{}
+	}, slog.Default()), func(c *gin.Context) {
+		oplog.SetFailure(c, httpx.SubWechatAPIError)
+		httpx.OK(c, gin.H{"template_id": "7", "status": "commit_failed"})
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("POST", "/", nil))
+	if got.Result != oplog.ResultFailure || got.ErrorCode != httpx.SubWechatAPIError || !strings.Contains(w.Body.String(), "commit_failed") {
+		t.Fatalf("%+v %s", got, w.Body)
+	}
+}

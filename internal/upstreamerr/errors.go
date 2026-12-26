@@ -24,6 +24,8 @@ import (
 func MPFail(c *gin.Context, err error) {
 	var apiErr *wxopen.APIError
 	switch {
+	case errors.Is(err, mpdev.ErrCommitSave):
+		httpx.ErrorL(c, http.StatusConflict, mpdev.ErrCommitSave.Error())
 	case errors.Is(err, mpdev.ErrApprovalChanged), errors.Is(err, mpdev.ErrReleaseSave):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
 	case errors.Is(err, mpdev.ErrVersionChanged):

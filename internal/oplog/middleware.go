@@ -36,7 +36,9 @@ func Middleware(writer Writer, action string, resolve func(*gin.Context) (Actor,
 			if record.Actor.ID == 0 || (record.Actor.Type != ActorTenant && record.Actor.Type != ActorPlatform) {
 				return
 			}
-			record.Result, record.ErrorCode = responseResult(c, completed)
+			if record.ErrorCode == 0 {
+				record.Result, record.ErrorCode = responseResult(c, completed)
+			}
 			record.CreatedAt = time.Now()
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
 			defer cancel()
@@ -83,5 +85,13 @@ func SetTarget(c *gin.Context, target Target) {
 func SetDetail(c *gin.Context, detail map[string]any) {
 	if v, ok := c.Get(recordKey); ok {
 		v.(*Record).Detail = detail
+	}
+}
+
+// SetFailure 用于部分成功时仍须返回可恢复数据的操作，避免将未完成的业务记为成功。
+func SetFailure(c *gin.Context, subCode int) {
+	if v, ok := c.Get(recordKey); ok {
+		r := v.(*Record)
+		r.Result, r.ErrorCode = ResultFailure, subCode
 	}
 }

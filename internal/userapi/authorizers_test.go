@@ -34,6 +34,8 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
+		"POST /import-and-commit":        tenantperm.MPCodeCommit,
+		"GET /template-drafts":           tenantperm.MPCodeCommit,
 		"POST /profile/refresh":          tenantperm.AuthorizerAuthorize,
 		"PUT /versions/:id/auto-release": tenantperm.MPRelease,
 		"POST /commit":                   tenantperm.MPCodeCommit,
@@ -277,6 +279,9 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 							want = httpx.SubNotFound
 						case role != tenantperm.RoleOwner && route.Perm != PermMember && !granted:
 							want = httpx.SubForbidden
+						}
+						if want == 0 && (strings.HasSuffix(route.Path, "/template-drafts") || strings.HasSuffix(route.Path, "/import-and-commit")) {
+							want = httpx.SubForbidden // 未开启开发者模式，即使有提交权限也应在访问平台草稿箱前拒绝。
 						}
 						if want == 0 && strings.HasSuffix(route.Path, "/oa-entry") && services.calls == 0 && res.Code == 200 && string(res.Data) == `{"enabled":false}` {
 							continue

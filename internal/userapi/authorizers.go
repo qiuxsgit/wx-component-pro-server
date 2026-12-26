@@ -7,6 +7,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 )
 
@@ -35,8 +36,34 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 		}
 		return true
 	}, canRelease)
-	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) { h.Templates(c, tenantID(c), a.deps.TemplatePolicies) })
+	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) {
+		h.Templates(c, tenantID(c), a.deps.TemplatePolicies, currentMembership(c).Tenant.DeveloperMode)
+	})
 	a.reg(g, "POST", list+"/:appid/commit", tenantperm.MPCodeCommit, "", h.CommitIfVisible(a.templateVisible))
+	developerMode := func(c *gin.Context) bool {
+		if !currentMembership(c).Tenant.DeveloperMode {
+			fail(c, tenant.ErrForbidden)
+			return false
+		}
+		return true
+	}
+	a.reg(g, "GET", list+"/:appid/template-drafts", tenantperm.MPCodeCommit, "", func(c *gin.Context) {
+		if developerMode(c) {
+			h.TemplateDrafts(c, tenantID(c))
+		}
+	})
+	a.reg(g, "POST", list+"/:appid/import-and-commit", tenantperm.MPCodeCommit, "mp.import_and_commit", func(c *gin.Context) {
+		if !developerMode(c) {
+			return
+		}
+		h.ImportAndCommit(c, tenantID(c), func(c *gin.Context) bool {
+			if err := a.authorize(c, tenantperm.MPCodeCommit, true); err != nil {
+				fail(c, err)
+				return false
+			}
+			return developerMode(c)
+		})
+	})
 	for _, r := range h.Routes(PermMember, tenantID) {
 		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
 	}

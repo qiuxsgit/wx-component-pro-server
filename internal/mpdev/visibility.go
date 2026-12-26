@@ -3,6 +3,7 @@ package mpdev
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ var (
 	ErrInvalidVisibility     = errors.New("模板可见性须为 1 或 2")
 	ErrInvalidTemplateTenant = errors.New("分配的租户不存在或已注销")
 	ErrInvalidProjectName    = errors.New("项目名称须为 1 至 40 字")
+	ErrInvalidSourceAppID    = errors.New("开发 AppID 须为 1 至 64 个可见 ASCII 字符")
 	ErrProjectNameTaken      = errors.New("已有同名项目")
 )
 
@@ -45,7 +47,12 @@ type TemplateProject struct {
 	Name          string          `json:"name"`
 	Visibility    int             `json:"visibility"`
 	Tenants       []ProjectTenant `json:"tenants"`
+	SourceAppIDs  []string        `json:"source_appids"`
 	TemplateCount int             `json:"template_count"`
+}
+
+func (p TemplateProject) VisibleTo(tid int64) bool {
+	return p.Visibility == TemplateCommon || (p.Visibility == TemplatePrivate && slices.ContainsFunc(p.Tenants, func(t ProjectTenant) bool { return t.ID == tid }))
 }
 
 type TemplateProjectRepository struct {
@@ -57,7 +64,8 @@ func NewTemplateProjectRepository(db *sql.DB, ids *idgen.Generator) *TemplatePro
 	return &TemplateProjectRepository{db: db, ids: ids}
 }
 
-const projectFields = `p.id,p.name,p.visibility,(SELECT COUNT(*) FROM template_project_assignment a WHERE a.project_id=p.id),t.id,t.name`
+const projectFields = `p.id,p.name,p.visibility,(SELECT COUNT(*) FROM template_project_assignment a WHERE a.project_id=p.id),t.id,t.name,
+ COALESCE((SELECT JSON_ARRAYAGG(s.source_appid) FROM template_project_source s WHERE s.project_id=p.id),JSON_ARRAY())`
 const projectTenants = ` LEFT JOIN template_project_tenant pt ON pt.project_id=p.id LEFT JOIN tenant t ON t.id=pt.tenant_id`
 
 func (r *TemplateProjectRepository) List(ctx context.Context) ([]TemplateProject, error) {
@@ -114,12 +122,18 @@ func (r *TemplateProjectRepository) readProjects(ctx context.Context, query stri
 		var project TemplateProject
 		var tenantID sql.NullInt64
 		var name sql.NullString
-		if err := rows.Scan(&key, &project.ID, &project.Name, &project.Visibility, &project.TemplateCount, &tenantID, &name); err != nil {
+		var sources []byte
+		if err := rows.Scan(&key, &project.ID, &project.Name, &project.Visibility, &project.TemplateCount, &tenantID, &name, &sources); err != nil {
 			return nil, err
 		}
+		project.SourceAppIDs = projects[key].SourceAppIDs
 		project.Tenants = projects[key].Tenants
 		if project.Tenants == nil {
 			project.Tenants = []ProjectTenant{}
+			if err := json.Unmarshal(sources, &project.SourceAppIDs); err != nil {
+				return nil, err
+			}
+			slices.Sort(project.SourceAppIDs)
 		}
 		if tenantID.Valid {
 			project.Tenants = append(project.Tenants, ProjectTenant{ID: tenantID.Int64, Name: name.String})
@@ -145,19 +159,19 @@ func (r *TemplateProjectRepository) Policies(ctx context.Context, ids []int64) (
 	return policies, nil
 }
 
-func (r *TemplateProjectRepository) Create(ctx context.Context, name string, visibility int, tenantIDs []int64) (TemplateProject, error) {
+func (r *TemplateProjectRepository) Create(ctx context.Context, name string, visibility int, tenantIDs []int64, sourceAppIDs []string) (TemplateProject, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 40 {
 		return TemplateProject{}, ErrInvalidProjectName
 	}
-	return r.saveScope(ctx, 0, name, visibility, tenantIDs)
+	return r.saveScope(ctx, 0, name, visibility, tenantIDs, sourceAppIDs)
 }
 
-func (r *TemplateProjectRepository) SaveScope(ctx context.Context, id int64, visibility int, tenantIDs []int64) (TemplateProject, error) {
-	return r.saveScope(ctx, id, "", visibility, tenantIDs)
+func (r *TemplateProjectRepository) SaveScope(ctx context.Context, id int64, visibility int, tenantIDs []int64, sourceAppIDs []string) (TemplateProject, error) {
+	return r.saveScope(ctx, id, "", visibility, tenantIDs, sourceAppIDs)
 }
 
-func (r *TemplateProjectRepository) saveScope(ctx context.Context, id int64, name string, visibility int, tenantIDs []int64) (TemplateProject, error) {
+func (r *TemplateProjectRepository) saveScope(ctx context.Context, id int64, name string, visibility int, tenantIDs []int64, sourceAppIDs []string) (TemplateProject, error) {
 	switch visibility {
 	case TemplateCommon:
 		tenantIDs = nil
@@ -168,6 +182,19 @@ func (r *TemplateProjectRepository) saveScope(ctx context.Context, id int64, nam
 	default:
 		return TemplateProject{}, ErrInvalidVisibility
 	}
+	sources := make([]string, 0, len(sourceAppIDs))
+	for _, raw := range sourceAppIDs {
+		appid := strings.TrimSpace(raw)
+		if appid == "" {
+			continue
+		}
+		if len(appid) > 64 || strings.IndexFunc(appid, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return TemplateProject{}, ErrInvalidSourceAppID
+		}
+		sources = append(sources, appid)
+	}
+	slices.Sort(sources)
+	sources = slices.Compact(sources)
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return TemplateProject{}, err
@@ -213,6 +240,20 @@ func (r *TemplateProjectRepository) saveScope(ctx context.Context, id int64, nam
 			return err
 		}); err != nil {
 			return TemplateProject{}, err
+		}
+	}
+	// 旧客户端省略来源时保留关联，显式空数组则清空。
+	if sourceAppIDs != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM template_project_source WHERE project_id=?", id); err != nil {
+			return TemplateProject{}, err
+		}
+		for _, appid := range sources {
+			if err := r.ids.Insert(ctx, "template_project_source", func(pk int64) error {
+				_, err := tx.ExecContext(ctx, "INSERT INTO template_project_source(id,project_id,source_appid) VALUES (?,?,?)", pk, id, appid)
+				return err
+			}); err != nil {
+				return TemplateProject{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

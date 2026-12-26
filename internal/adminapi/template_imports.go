@@ -45,56 +45,88 @@ func (a *API) importResult(ctx context.Context, item mpdev.TemplateImport, candi
 	return result
 }
 
+type templateDraftInput struct {
+	DraftID        string `json:"draft_id"`
+	DraftCreatedAt *int64 `json:"draft_created_at"`
+	ProjectID      string `json:"project_id"`
+}
+
 func (a *API) platformAddTemplate(c *gin.Context) {
 	var req struct {
-		DraftID        string `json:"draft_id"`
-		DraftCreatedAt *int64 `json:"draft_created_at"`
-		TemplateType   *int   `json:"template_type"`
-		ProjectID      string `json:"project_id"`
+		templateDraftInput
+		TemplateType *int `json:"template_type"`
 	}
 	if c.ShouldBindJSON(&req) != nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
 		return
 	}
+	if !validTemplateType(c, req.TemplateType) {
+		return
+	}
+	item, candidates := a.importTemplate(c, req.templateDraftInput, *req.TemplateType, nil)
+	if item != nil {
+		httpx.OK(c, a.importResult(c.Request.Context(), *item, candidates, false))
+	}
+}
+
+// importTemplate 共用微信入库与归属确认。管理端不传租户，工作台必须用微信来源或原入库记录核对项目。
+func (a *API) importTemplate(c *gin.Context, req templateDraftInput, kind int, tenantID *int64) (*mpdev.TemplateImport, []wxopen.Template) {
 	draftID, err := strconv.ParseInt(req.DraftID, 10, 64)
 	if err != nil || draftID < 0 {
 		httpx.ErrorL(c, http.StatusBadRequest, "draft_id 必填且须为非负整数")
-		return
+		return nil, nil
 	}
 	if req.DraftCreatedAt == nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "draft_created_at 必填")
-		return
+		return nil, nil
 	}
 	pid, ok := projectID(c, req.ProjectID)
-	if !ok || !validTemplateType(c, req.TemplateType) {
-		return
+	if !ok {
+		return nil, nil
 	}
-	kind := *req.TemplateType
+
 	ctx := c.Request.Context()
 	store := a.d.TemplatePolicies
 	oplog.SetDetail(c, map[string]any{"draft_id": req.DraftID, "template_type": kind, "project_id": req.ProjectID})
+	project, err := store.Project(ctx, pid)
+	if err != nil {
+		templateProjectError(c, err)
+		return nil, nil
+	}
+	allowed := func(source string) bool {
+		if tenantID != nil && !canImportDraft(project, *tenantID, source) {
+			httpx.ErrorS(c, httpx.SubNotFound, "草稿或模板项目不可用")
+			return false
+		}
+		return true
+	}
+	existing := func(item mpdev.TemplateImport) (*mpdev.TemplateImport, []wxopen.Template) {
+		if !allowed(item.SourceAppID) {
+			return nil, nil
+		}
+		if item.ProjectID != pid {
+			templateProjectError(c, mpdev.ErrTemplateImportConflict)
+			return nil, nil
+		}
+		return &item, nil
+	}
 	item, err := store.FindImport(ctx, draftID, *req.DraftCreatedAt, kind)
 	if err == nil {
-		a.respondExistingImport(c, item, pid)
-		return
+		return existing(item)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		templateProjectError(c, err)
-		return
-	}
-	if _, err := store.Project(ctx, pid); err != nil {
-		templateProjectError(c, err)
-		return
+		return nil, nil
 	}
 	svc, err := a.d.Registry.MPDev(ctx)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
-		return
+		return nil, nil
 	}
 	drafts, err := svc.Drafts(ctx)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
-		return
+		return nil, nil
 	}
 	var draft *wxopen.TemplateDraft
 	for i := range drafts {
@@ -106,16 +138,18 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 	if draft == nil {
 		// A concurrent caller may already have promoted this draft.
 		if item, err := store.FindImport(ctx, draftID, *req.DraftCreatedAt, kind); err == nil {
-			a.respondExistingImport(c, item, pid)
-			return
+			return existing(item)
 		}
 		httpx.ErrorS(c, httpx.SubNotFound, "草稿已变更或不存在，请刷新草稿箱")
-		return
+		return nil, nil
+	}
+	if !allowed(draft.SourceMiniprogramAppID) {
+		return nil, nil
 	}
 	before, err := svc.Templates(ctx, kind)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
-		return
+		return nil, nil
 	}
 	item, created, err := store.BeginImport(ctx, mpdev.TemplateImport{
 		DraftID: draftID, DraftCreatedAt: draft.CreateTime, TemplateType: kind, ProjectID: pid,
@@ -123,11 +157,10 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 	})
 	if err != nil {
 		templateProjectError(c, err)
-		return
+		return nil, nil
 	}
 	if !created {
-		a.respondExistingImport(c, item, pid)
-		return
+		return existing(item)
 	}
 
 	writeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), item.CreatedAt.Add(mpdev.TemplateImportTimeout))
@@ -142,11 +175,10 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 				a.d.Logger.ErrorContext(writeCtx, "清理微信入库失败记录", "import_id", item.ID, "err", cleanupErr)
 			}
 			upstreamerr.MPFail(c, addErr)
-			return
+			return nil, nil
 		}
 		a.d.Logger.WarnContext(writeCtx, "微信入库结果待核对", "import_id", item.ID, "err", addErr)
-		httpx.OK(c, a.importResult(finalCtx, item, nil, false))
-		return
+		return &item, nil
 	}
 	item.WechatConfirmed = true
 	if err := store.ConfirmWechatImport(finalCtx, item.ID); err != nil {
@@ -156,15 +188,7 @@ func (a *API) platformAddTemplate(c *gin.Context) {
 	if err != nil {
 		a.d.Logger.WarnContext(writeCtx, "微信已入库，模板归属待确认", "import_id", item.ID, "err", err)
 	}
-	httpx.OK(c, a.importResult(finalCtx, resolved, candidates, false))
-}
-
-func (a *API) respondExistingImport(c *gin.Context, item mpdev.TemplateImport, projectID int64) {
-	if item.ProjectID != projectID {
-		templateProjectError(c, mpdev.ErrTemplateImportConflict)
-		return
-	}
-	httpx.OK(c, a.importResult(c.Request.Context(), item, nil, false))
+	return &resolved, candidates
 }
 
 func (a *API) platformTemplateImports(c *gin.Context) {

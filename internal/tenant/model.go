@@ -73,6 +73,7 @@ type Tenant struct {
 	OwnerAccountID int64
 	// CreatorAccountID 为 nil 表示平台代建，不占任何人的创建额度。
 	CreatorAccountID *int64
+	DeveloperMode    bool
 	Status           Status
 	CreatedAt        time.Time
 	UpdatedAt        time.Time

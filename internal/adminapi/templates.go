@@ -164,7 +164,7 @@ type TemplatePolicies interface {
 	Policies(context.Context, []int64) (map[int64]mpdev.TemplatePolicy, error)
 }
 
-func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePolicies) {
+func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePolicies, developerMode bool) {
 	list, ok := h.api.templateList(c)
 	if !ok {
 		return
@@ -179,7 +179,7 @@ func (h TenantAuthorizers) Templates(c *gin.Context, tid int64, store TemplatePo
 			items = append(items, templateJSON(t))
 		}
 	}
-	httpx.OK(c, gin.H{"items": items})
+	httpx.OK(c, gin.H{"items": items, "developer_mode": developerMode})
 }
 
 func loadTemplatePolicies(c *gin.Context, list []wxopen.Template, store TemplatePolicies) (map[int64]mpdev.TemplatePolicy, bool) {

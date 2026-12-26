@@ -6,3 +6,13 @@
 -- 说明：本文件只放**上次归档之后**新增的 DDL，对存量库整份跑即可。
 --       攒够一轮后用 /sql-archive 冻结成 release/v<version>.sql，本文件重置为本占位。
 -- 上次归档：v0.0.150（已固化为 release/v0.0.150.sql）。
+
+ALTER TABLE tenant ADD COLUMN developer_mode TINYINT NOT NULL DEFAULT 0 COMMENT '工作空间开发者模式';
+
+CREATE TABLE IF NOT EXISTS template_project_source (
+  id BIGINT NOT NULL,
+  project_id BIGINT NOT NULL,
+  source_appid VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_template_project_source (project_id, source_appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模板项目关联的开发小程序';

@@ -14,7 +14,7 @@ func TestMultiTenantSchemaPresent(t *testing.T) {
 
 	tables := []string{
 		"account", "tenant", "tenant_member", "tenant_role_permission", "member_authorizer",
-		"tenant_invitation", "template_project", "template_project_tenant", "template_project_assignment", "template_import",
+		"tenant_invitation", "template_project", "template_project_source", "template_project_tenant", "template_project_assignment", "template_import",
 		"platform_setting", "operation_log",
 	}
 	for _, tb := range tables {
@@ -29,7 +29,7 @@ func TestMultiTenantSchemaPresent(t *testing.T) {
 	}
 
 	columns := [][2]string{
-		{"authorizer", "tenant_id"}, {"authorizer", "tenant_bound_at"},
+		{"tenant", "developer_mode"}, {"authorizer", "tenant_id"}, {"authorizer", "tenant_bound_at"},
 		{"callback_event", "tenant_id"}, {"admin_user", "status"}, {"admin_user", "role"}, {"admin_user", "owner_marker"},
 	}
 	var ownerIndex int

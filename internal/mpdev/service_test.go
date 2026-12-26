@@ -6,12 +6,40 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 const testAppID = "wxmini0001"
+
+func TestCommitNotSent(t *testing.T) {
+	locks := cache.NewLocal()
+	if ok, err := locks.SetNX(t.Context(), "wxcp:mp:version:"+testAppID, "other", time.Minute); err != nil || !ok {
+		t.Fatalf("lock: %v, %v", ok, err)
+	}
+	wx := &fakeWx{commitErr: context.DeadlineExceeded}
+	deps := mpdev.Deps{Wx: wx, Cache: locks, Profiles: &fakeProfiles{accountType: 2}, AuthToken: fakeAuthToken{err: context.DeadlineExceeded}}
+	_, err := mpdev.NewService(deps).Commit(t.Context(), testAppID, mpdev.CommitInput{})
+	mustErrIs(t, err, mpdev.ErrVersionBusy)
+	mustErrIs(t, err, mpdev.ErrCommitNotSent)
+
+	deps.Cache = nil
+	_, err = mpdev.NewService(deps).Commit(t.Context(), testAppID, mpdev.CommitInput{})
+	mustErrIs(t, err, context.DeadlineExceeded)
+	mustErrIs(t, err, mpdev.ErrCommitNotSent)
+	if wx.commitCalls != 0 {
+		t.Fatalf("未取得令牌时提交了 %d 次", wx.commitCalls)
+	}
+
+	deps.AuthToken = fakeAuthToken{value: "token"}
+	_, err = mpdev.NewService(deps).Commit(t.Context(), testAppID, mpdev.CommitInput{})
+	mustErrIs(t, err, context.DeadlineExceeded)
+	if errors.Is(err, mpdev.ErrCommitNotSent) || wx.commitCalls != 1 {
+		t.Fatalf("提交超时: calls=%d, err=%v", wx.commitCalls, err)
+	}
+}
 
 func TestCommitInsertsRowAfterWeixinSucceeds(t *testing.T) {
 	wx, vs := &fakeWx{}, &fakeVersions{}
@@ -58,6 +86,7 @@ func TestOfficialAccountRejected(t *testing.T) {
 
 	_, err := svc.Commit(context.Background(), "wxmp0001", mpdev.CommitInput{})
 	mustErrIs(t, err, mpdev.ErrNotMiniProgram)
+	mustErrIs(t, err, mpdev.ErrCommitNotSent)
 }
 
 // 账号信息还没拉过（授权落库时账号信息那一步可能失败过）不等于"不是小程序"，不能据此拦下。
@@ -445,3 +474,9 @@ func TestListVersionsReturnsTotal(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestCommitSaveFailureIsNotRetryable(t *testing.T) {
+	svc := newService(t, &fakeWx{}, &fakeVersions{insertErr: errors.New("db offline")})
+	_, err := svc.Commit(t.Context(), testAppID, mpdev.CommitInput{TemplateID: 99})
+	mustErrIs(t, err, mpdev.ErrCommitSave)
+}

@@ -15,9 +15,10 @@ import (
 )
 
 type projectScopeInput struct {
-	Name       string   `json:"name"`
-	Visibility int      `json:"visibility"`
-	TenantIDs  []string `json:"tenant_ids"`
+	SourceAppIDs []string `json:"source_appids"`
+	Name         string   `json:"name"`
+	Visibility   int      `json:"visibility"`
+	TenantIDs    []string `json:"tenant_ids"`
 }
 
 func projectID(c *gin.Context, raw string) (int64, bool) {
@@ -60,7 +61,7 @@ func templateProjectError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		httpx.ErrorS(c, httpx.SubNotFound, "模板项目或入库记录不存在")
-	case errors.Is(err, mpdev.ErrInvalidVisibility), errors.Is(err, mpdev.ErrInvalidTemplateTenant), errors.Is(err, mpdev.ErrInvalidProjectName):
+	case errors.Is(err, mpdev.ErrInvalidVisibility), errors.Is(err, mpdev.ErrInvalidTemplateTenant), errors.Is(err, mpdev.ErrInvalidProjectName), errors.Is(err, mpdev.ErrInvalidSourceAppID):
 		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, mpdev.ErrProjectNameTaken), errors.Is(err, mpdev.ErrTemplateImportConflict):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
@@ -91,12 +92,12 @@ func (a *API) platformCreateTemplateProject(c *gin.Context) {
 	if !ok {
 		return
 	}
-	project, err := a.d.TemplatePolicies.Create(c.Request.Context(), body.Name, body.Visibility, ids)
+	project, err := a.d.TemplatePolicies.Create(c.Request.Context(), body.Name, body.Visibility, ids, body.SourceAppIDs)
 	if err != nil {
 		templateProjectError(c, err)
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"project_id": strconv.FormatInt(project.ID, 10), "visibility": body.Visibility})
+	oplog.SetDetail(c, map[string]any{"project_id": strconv.FormatInt(project.ID, 10), "visibility": body.Visibility, "source_appids": project.SourceAppIDs})
 	httpx.OK(c, project)
 }
 
@@ -114,12 +115,14 @@ func (a *API) platformSaveTemplateProjectScope(c *gin.Context) {
 	if !ok {
 		return
 	}
-	oplog.SetDetail(c, map[string]any{"project_id": strconv.FormatInt(id, 10), "visibility": body.Visibility})
-	project, err := a.d.TemplatePolicies.SaveScope(c.Request.Context(), id, body.Visibility, ids)
+	detail := map[string]any{"project_id": strconv.FormatInt(id, 10), "visibility": body.Visibility}
+	oplog.SetDetail(c, detail)
+	project, err := a.d.TemplatePolicies.SaveScope(c.Request.Context(), id, body.Visibility, ids, body.SourceAppIDs)
 	if err != nil {
 		templateProjectError(c, err)
 		return
 	}
+	detail["source_appids"] = project.SourceAppIDs
 	httpx.OK(c, project)
 }
 

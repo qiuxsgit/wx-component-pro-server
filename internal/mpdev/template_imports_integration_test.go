@@ -13,7 +13,7 @@ func TestTemplateImportConcurrentReservationAndBinding(t *testing.T) {
 	db := testdb.Open(t)
 	r := mpdev.NewTemplateProjectRepository(db, testdb.IDGen(t, db, "template_project", "template_import", "template_project_assignment"))
 	ctx := t.Context()
-	project, err := r.Create(ctx, "concurrent-import-test", mpdev.TemplatePrivate, nil)
+	project, err := r.Create(ctx, "concurrent-import-test", mpdev.TemplatePrivate, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

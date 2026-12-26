@@ -19,6 +19,8 @@ import (
 // 哨兵错误。handler 按它们分流成 4xx，其余一律 500。
 var (
 	ErrApprovalChanged = errors.New("无法确认待发布的审核单，请先同步审核并核对版本")
+	ErrCommitNotSent   = errors.New("体验版提交请求未发出，请稍后重试")
+	ErrCommitSave      = errors.New("微信已上传体验版，但本地记账失败，请核对体验版，勿重复提交")
 	ErrReleaseSave     = errors.New("微信已发布，本地记录更新失败，请核对线上版本，勿重复发布")
 	ErrVersionBusy     = errors.New("当前版本操作正在进行，请稍后再试")
 	ErrVersionChanged  = errors.New("版本或审核状态已变化，请刷新后重试")
