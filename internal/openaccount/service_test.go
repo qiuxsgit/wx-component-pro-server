@@ -51,7 +51,23 @@ func (f *fixture) BindOpenAccount(_ context.Context, _, _, id string) error {
 	}
 	return f.writeErr
 }
-func (f *fixture) UnbindOpenAccount(context.Context, string, string, string) error { return f.writeErr }
+func (f *fixture) UnbindOpenAccount(context.Context, string, string, string) error {
+	if f.writeErr == nil {
+		f.target = ""
+	}
+	return f.writeErr
+}
+
+func TestOpenAccountAuditBefore(t *testing.T) {
+	sc := Scope{1, "wxApp", "100"}
+	f := &fixture{scope: sc, target: "A", seq: 1, b: binding{Snapshot: Snapshot{State: "unbound", BindingID: "1"}}}
+	s := NewService(f, cache.NewLocal(), f, f)
+	var before Snapshot
+	got, err := s.Apply(t.Context(), sc, Change{Action: "unbind", OpenAppID: "A", ConfirmAppID: sc.AppID, AuditBefore: &before})
+	if err != nil || before.State != "bound" || before.OpenAppID != "A" || got.State != "unbound" || got.OpenAppID != "" {
+		t.Fatal(before, got, err)
+	}
+}
 
 func TestOpenAccountRecovery(t *testing.T) {
 	sc := Scope{1, "wxApp", "100"}

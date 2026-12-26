@@ -185,13 +185,12 @@ func (a *API) changeOpenAccount(action string) gin.HandlerFunc {
 			fail(c, tenant.ErrNotFound)
 			return
 		}
-		before, err := svc.Current(ctx, scope)
-		if err != nil {
-			openAccountError(c, err)
-			return
+		var before openaccount.Snapshot
+		after, err := svc.Apply(ctx, scope, openaccount.Change{Action: action, Name: strings.TrimSpace(body.Name), OpenAppID: body.OpenAppID, ConfirmAppID: body.ConfirmAppID, AuditBefore: &before})
+		detail := gin.H{}
+		if before.State != "" {
+			detail["before_open_appid"] = before.OpenAppID
 		}
-		after, err := svc.Apply(ctx, scope, openaccount.Change{Action: action, Name: strings.TrimSpace(body.Name), OpenAppID: body.OpenAppID, ConfirmAppID: body.ConfirmAppID})
-		detail := gin.H{"before_open_appid": before.OpenAppID}
 		if after.State != "" {
 			detail["after_open_appid"] = after.OpenAppID
 			detail["state"] = after.State

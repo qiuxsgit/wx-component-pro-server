@@ -29,7 +29,11 @@ type Snapshot struct {
 	BindingID string `json:"binding_id"`
 	OpenAppID string `json:"open_appid"`
 }
-type Change struct{ Action, Name, OpenAppID, ConfirmAppID string }
+type Change struct {
+	Action, Name, OpenAppID, ConfirmAppID string
+	// AuditBefore 可选输出。刷新记录锁内原值，写操作记录微信实时确认的前值。
+	AuditBefore *Snapshot
+}
 
 type binding struct {
 	Snapshot
@@ -110,6 +114,9 @@ func (s *Service) Apply(ctx context.Context, scope Scope, in Change) (Snapshot, 
 	if sc != scope {
 		return Snapshot{}, ErrChanged
 	}
+	if in.Action == "refresh" && in.AuditBefore != nil {
+		*in.AuditBefore = old.Snapshot
+	}
 	if !allowed {
 		return s.failed(ctx, sc, old, old, ErrPermission)
 	}
@@ -127,6 +134,9 @@ func (s *Service) Apply(ctx context.Context, scope Scope, in Change) (Snapshot, 
 	}
 	if in.Action == "refresh" {
 		return current.Snapshot, nil
+	}
+	if in.AuditBefore != nil {
+		*in.AuditBefore = current.Snapshot
 	}
 	// 上一笔未决时，本次只能核实，不能重新提交。
 	if old.State == "pending" {

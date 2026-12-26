@@ -43,13 +43,16 @@ func (p *openProbe) Resolve(_ context.Context, id string) (openaccount.Scope, er
 }
 
 func (p *openProbe) Current(context.Context, openaccount.Scope) (openaccount.Snapshot, error) {
-	return openaccount.Snapshot{State: "bound", OpenAppID: "wxX"}, nil
+	return openaccount.Snapshot{State: "unbound"}, nil
 }
 
 func (p *openProbe) Apply(_ context.Context, sc openaccount.Scope, in openaccount.Change) (openaccount.Snapshot, error) {
 	p.changes = append(p.changes, in)
 	if sc.AppID == "appid" {
 		return openaccount.Snapshot{}, openaccount.ErrUpstream
+	}
+	if in.AuditBefore != nil {
+		*in.AuditBefore = openaccount.Snapshot{State: "bound", OpenAppID: "wxX"}
 	}
 	return openaccount.Snapshot{State: "unbound"}, nil
 }
