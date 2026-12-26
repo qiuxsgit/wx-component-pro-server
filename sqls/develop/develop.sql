@@ -37,6 +37,22 @@ CREATE TABLE IF NOT EXISTS open_account_binding (
   KEY idx_open_binding_tenant (tenant_id,active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS mp_union_identity (
+  id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  ownership VARCHAR(32) NOT NULL,
+  binding_id BIGINT NOT NULL,
+  open_appid VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  openid VARBINARY(128) NOT NULL,
+  unionid VARBINARY(128) NOT NULL,
+  conflict TINYINT NOT NULL DEFAULT 0,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mp_union_identity (binding_id,openid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 账号同一时间只有一份在办申请（包括草稿）。终态释放 active_appid，清除敏感快照与引用。
 CREATE TABLE IF NOT EXISTS mp_filing_application (
   id BIGINT NOT NULL,

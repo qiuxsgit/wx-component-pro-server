@@ -15,6 +15,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -318,7 +319,7 @@ func TestOATaskAccess(t *testing.T) {
 	accounts := &fakeAccounts{row: &account.Account{ID: 7, Status: account.StatusActive, Nickname: "任务创建人"}}
 	st := &oaTaskStore{oaTestStores: &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, ServiceType: 2, FuncIDs: []int{7}, AuthStatus: 1, RawInfo: []byte(`{"verify_type_info":{"id":0}}`)}, binding: "current"}, assigned: true, keys: []tenantperm.Key{"oa.mass.send"}}
 	router := gin.New()
-	New(Deps{Accounts: accounts, Management: st, Ownership: st, Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: st, Platform: st}}).Register(router.Group("/api/v1"))
+	New(Deps{OpenAccounts: &openProbe{}, Accounts: accounts, Management: st, Ownership: st, Cache: cache.NewLocal(), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: st, Platform: st}}).Register(router.Group("/api/v1"))
 	call := func(endpoint, tid, binding string, want int) string {
 		t.Helper()
 		body := fmt.Sprintf(`{"tenant_id":"%s","user_id":"7","appid":"wx_a","binding":"%s","capability":"operations"}`, tid, binding)
@@ -335,7 +336,7 @@ func TestOATaskAccess(t *testing.T) {
 		return string(resp.Data)
 	}
 	result := call("task-access", "1", "current", 200)
-	for _, value := range []string{`"actor":"任务创建人"`, `"operator_id":"7"`, `"permissions":["oa.mass.send"]`, `"func_ids":[7]`, `"binding":"current"`, `"service_account":true`, `"verified":true`} {
+	for _, value := range []string{`"open_account":{"state":"unbound"`, `"actor":"任务创建人"`, `"operator_id":"7"`, `"permissions":["oa.mass.send"]`, `"func_ids":[7]`, `"binding":"current"`, `"service_account":true`, `"verified":true`} {
 		if !strings.Contains(result, value) {
 			t.Errorf("missing %s from %s", value, result)
 		}
@@ -344,7 +345,7 @@ func TestOATaskAccess(t *testing.T) {
 		t.Error("returned session data")
 	}
 	info := call("account", "1", "current", 200)
-	if !strings.Contains(info, `"verified":true`) || !strings.Contains(info, `"func_ids":[7]`) || strings.Contains(info, "permissions") {
+	if !strings.Contains(info, `"open_account":{"state":"unbound"`) || !strings.Contains(info, `"verified":true`) || !strings.Contains(info, `"func_ids":[7]`) || strings.Contains(info, "permissions") {
 		t.Error(info)
 	}
 	st.keys = nil
@@ -390,6 +391,51 @@ func TestOASyncAccountsSigned(t *testing.T) {
 		var res response
 		if json.Unmarshal(w.Body.Bytes(), &res) != nil || !signed && res.Code != 401 || signed && (res.Code != 200 || !strings.Contains(string(res.Data), `"binding":"bound"`)) {
 			t.Fatal(w.Body)
+		}
+	}
+}
+
+type oaSnapshotProbe struct {
+	OpenAccountService
+	snap openaccount.Snapshot
+}
+
+func (p *oaSnapshotProbe) Current(_ context.Context, sc openaccount.Scope) (openaccount.Snapshot, error) {
+	if sc.TenantID != 1 || sc.AppID != "wx_a" || sc.Ownership != "fixture-binding" {
+		return openaccount.Snapshot{}, tenant.ErrForbidden
+	}
+	return p.snap, nil
+}
+func TestOAUnionIDExchange(t *testing.T) {
+	for _, tc := range []struct {
+		state  string
+		change bool
+		want   int
+	}{
+		{"pending", false, 409}, {"bound", true, 409}, {"bound", false, 200}, {"unmanaged", false, 200}, {"unbound", false, 200},
+	} {
+		stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1, FuncIDs: []int{4}}, binding: "fixture-binding"}
+		p := &oaSnapshotProbe{snap: openaccount.Snapshot{State: tc.state, BindingID: "7"}}
+		r := gin.New()
+		New(Deps{OpenAccounts: p, Cache: cache.NewLocal(), Management: stores, Ownership: stores, OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores, Exchange: func(context.Context, string, string) (wxopen.OfficialIdentity, error) {
+			if tc.state == "pending" {
+				t.Fatal("pending reached exchange")
+			}
+			if tc.change {
+				p.snap.BindingID = "8"
+			}
+			return wxopen.OfficialIdentity{OpenID: "oA"}, nil
+		}}}).Register(r.Group("/api/v1"))
+		const body = `{"tenant_id":"1","appid":"wx_a","binding":"fixture-binding","code":"test-code"}`
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/oauth-exchange", strings.NewReader(body))
+		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var res response
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Code != tc.want || (tc.want == 200 && (!strings.Contains(w.Body.String(), `"open_account":{"state":"`+tc.state+`"`) || !strings.Contains(w.Body.String(), `"openid":"oA"`))) {
+			t.Fatal(tc, w.Body)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 )
 
 type fixture struct {
+	identityStore
 	scope             Scope
 	b                 binding
 	seq, creates      int

@@ -42,6 +42,7 @@ type binding struct {
 }
 type groupInfo struct{ name, source string }
 type store interface {
+	identityStore
 	load(context.Context, string) (Scope, binding, bool, error)
 	save(context.Context, Scope, binding, binding, groupInfo) (binding, error)
 }

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,6 +20,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -58,6 +60,10 @@ type SessionProvider interface {
 
 // Deps 是 innerapi 的依赖。
 type Deps struct {
+	OpenAccounts interface {
+		Capture(context.Context, string) (openaccount.Scope, openaccount.Snapshot, error)
+		SaveMP(context.Context, openaccount.Scope, openaccount.Snapshot, string, string) error
+	}
 	ComponentToken    ComponentTokenProvider
 	AuthorizerToken   AuthorizerTokenProvider
 	AuthFlow          AuthFlowProvider
@@ -294,7 +300,16 @@ func (a *API) code2Session(c *gin.Context) {
 		return
 	}
 
-	result, err := a.deps.Session.Code2Session(c.Request.Context(), req.AppID, req.JsCode)
+	ctx := c.Request.Context()
+	var sc openaccount.Scope
+	var snap openaccount.Snapshot
+	var captureErr error
+	if a.deps.OpenAccounts != nil {
+		read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		sc, snap, captureErr = a.deps.OpenAccounts.Capture(read, req.AppID)
+		cancel()
+	}
+	result, err := a.deps.Session.Code2Session(ctx, req.AppID, req.JsCode)
 	if err != nil {
 		if errors.Is(err, component.ErrTicketNotReady) {
 			a.deps.Logger.Warn("inner: code2session 请求时 ticket 尚未就绪", "appid", req.AppID)
@@ -303,11 +318,39 @@ func (a *API) code2Session(c *gin.Context) {
 		}
 		// js_code 与 session_key 都不打日志：js_code 是一次性登录凭据，session_key
 		// 是能解密用户数据的敏感值；appid 可以记，是定位"哪个授权方在报错"的唯一信号。
-		a.deps.Logger.Error("inner: code2session 失败", "appid", req.AppID, "err", err)
+		a.deps.Logger.Error("inner: code2session 失败", "appid", req.AppID)
 		httpx.InnerFail(c, httpx.InnerCodeWechatAPIFailed, wechatFailureMsg(err, "code2session 失败"))
 		return
 	}
 
+	if a.deps.OpenAccounts != nil {
+		reason := ""
+		switch {
+		case errors.Is(captureErr, openaccount.ErrChanged):
+			reason = "unavailable"
+		case captureErr != nil:
+			reason = "read_failed"
+		case snap.State != "bound":
+			reason = snap.State
+		case result.OpenID == "" || result.UnionID == "":
+			reason = "empty"
+		default:
+			write, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			err = a.deps.OpenAccounts.SaveMP(write, sc, snap, result.OpenID, result.UnionID)
+			cancel()
+			switch {
+			case errors.Is(err, openaccount.ErrChanged):
+				reason = "changed"
+			case errors.Is(err, openaccount.ErrConflict):
+				reason = "conflict"
+			case err != nil:
+				reason = "write_failed"
+			}
+		}
+		if reason != "" {
+			a.deps.Logger.Info("inner: 跳过小程序身份采集", "reason", reason, "count", 1)
+		}
+	}
 	// session_key 是该接口的正当返回值（调用方要用它解密用户数据），可以回传，
 	// 但绝不能进日志——上面的成功路径也刻意不打它。
 	httpx.InnerOK(c, gin.H{

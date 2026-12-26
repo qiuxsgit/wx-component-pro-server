@@ -138,6 +138,7 @@ func run() error {
 	openGroups := openaccount.NewRepository(db, ids)
 	openAccounts := openaccount.NewService(openGroups, mc, registry.AuthorizerTokenProvider(), registry.OpenAccountClient())
 	innerAPI := innerapi.New(innerapi.Deps{
+		OpenAccounts:      openAccounts,
 		ComponentToken:    registry.ComponentTokenProvider(),
 		AuthorizerToken:   registry.AuthorizerTokenProvider(),
 		AuthFlow:          registry.AuthFlowProvider(),

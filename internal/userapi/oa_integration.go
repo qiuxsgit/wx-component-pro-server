@@ -19,6 +19,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
@@ -231,6 +232,15 @@ func (a *API) checkOAAccount(ctx context.Context, in oaScope) (string, *authoriz
 	return binding, p, err
 }
 
+// 仅在 checkOAAccount 核验后使用，归属取已经核验的版本。
+func (a *API) oaSnapshot(ctx context.Context, in oaScope, binding string) (openaccount.Snapshot, error) {
+	if a.deps.OpenAccounts == nil {
+		return openaccount.Snapshot{State: "unmanaged"}, nil
+	}
+	tid, _ := positiveID(in.TenantID)
+	return a.deps.OpenAccounts.Current(ctx, openaccount.Scope{TenantID: tid, AppID: in.AppID, Ownership: binding})
+}
+
 func (a *API) oaAccount(c *gin.Context) {
 	var in oaScope
 	if !a.readOARequest(c, &in) {
@@ -246,7 +256,12 @@ func (a *API) oaAccount(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	result := gin.H{"component_appid": a.deps.OA.Platform.ComponentAppID(), "binding": binding}
+	snap, err := a.oaSnapshot(ctx, in, binding)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	result := gin.H{"component_appid": a.deps.OA.Platform.ComponentAppID(), "binding": binding, "open_account": snap}
 	if in.Capability == "operations" {
 		result["func_ids"] = profile.FuncIDs
 		result["service_account"] = profile.ServiceType == 2
@@ -323,6 +338,15 @@ func (a *API) oaOAuthExchange(c *gin.Context) {
 		fail(c, err)
 		return
 	}
+	before, err := a.oaSnapshot(ctx, in.oaScope, in.Binding)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if before.State == "pending" {
+		httpx.ErrorL(c, 409, "开放平台绑定待核实，请稍后重试")
+		return
+	}
 	id, err := a.deps.OA.Exchange(ctx, in.AppID, in.Code)
 	if errors.Is(err, wxopen.ErrOfficialOAuthIdentity) {
 		httpx.ErrorS(c, httpx.SubOAInvalidIdentity, "微信网页授权身份校验失败")
@@ -336,7 +360,16 @@ func (a *API) oaOAuthExchange(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	httpx.OK(c, id)
+	after, err := a.oaSnapshot(ctx, in.oaScope, in.Binding)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if before != after {
+		httpx.ErrorL(c, 409, "开放平台绑定已变化，请重新授权")
+		return
+	}
+	httpx.OK(c, gin.H{"openid": id.OpenID, "unionid": id.UnionID, "open_account": after})
 }
 
 type oaSessionRequest struct {
@@ -441,12 +474,17 @@ func (a *API) oaOperatorData(c *gin.Context, in oaScope) (gin.H, error) {
 	if err != nil {
 		return nil, err
 	}
+	snap, err := a.oaSnapshot(c.Request.Context(), in, binding)
+	if err != nil {
+		return nil, err
+	}
 	actor := row.Nickname
 	if actor == "" {
 		actor = tenantActor(row).Name
 	}
 	return gin.H{
-		"actor": actor, "permissions": perms, "func_ids": profile.FuncIDs, "binding": binding,
+		"open_account": snap,
+		"actor":        actor, "permissions": perms, "func_ids": profile.FuncIDs, "binding": binding,
 		"operator_id": strconv.FormatInt(row.ID, 10), "service_account": profile.ServiceType == 2, "verified": oaVerified(profile),
 	}, nil
 }

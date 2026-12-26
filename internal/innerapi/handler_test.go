@@ -18,6 +18,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/component"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/innerapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
@@ -842,5 +843,28 @@ func TestCode2SessionErrorDoesNotLeakUpstreamOrLogJsCode(t *testing.T) {
 	// 只是不回传给调用方；这与 js_code/session_key 这类我们自己决定要不要打的字段不同。）
 	if strings.Contains(buf.String(), "MYSECRETJSCODE") {
 		t.Fatalf("日志泄露了 js_code: %s", buf.String())
+	}
+}
+
+type loginProbe struct {
+	session *fakeSessionProvider
+	saved   bool
+}
+
+func (p *loginProbe) Capture(context.Context, string) (openaccount.Scope, openaccount.Snapshot, error) {
+	return openaccount.Scope{AppID: "wxA"}, openaccount.Snapshot{State: "bound", BindingID: "7", OpenAppID: "A"}, nil
+}
+func (p *loginProbe) SaveMP(_ context.Context, sc openaccount.Scope, snap openaccount.Snapshot, o, u string) error {
+	p.saved = p.session.calls == 1 && sc.AppID == "wxA" && snap.BindingID == "7" && o == "oA" && u == "u1"
+	return errors.New("oA u1")
+}
+func TestUnionIDLogin(t *testing.T) {
+	var buf bytes.Buffer
+	p := &loginProbe{session: &fakeSessionProvider{result: &wxopen.SessionResult{OpenID: "oA", UnionID: "u1", SessionKey: "session"}}}
+	r := newFullAPI(innerapi.Deps{Session: p.session, OpenAccounts: p, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/inner/code2session", strings.NewReader(`{"appid":"wxA","js_code":"js123"}`)))
+	if !p.saved || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"u1"}}` || strings.Contains(buf.String(), "oA") || strings.Contains(buf.String(), "u1") {
+		t.Fatal(p.saved, w.Body, buf.String())
 	}
 }
