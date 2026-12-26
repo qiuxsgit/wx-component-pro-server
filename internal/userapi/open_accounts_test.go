@@ -72,9 +72,10 @@ func TestOpenAccountScope(t *testing.T) {
 		Accounts []struct {
 			OpenAppID string `json:"open_appid"`
 			Actions   []string
+			Allowed   bool
 		}
 	}
-	if err := json.Unmarshal(res.Data, &data); err != nil || p.uid == nil || *p.uid != f.accounts.row.ID || p.owner || p.tenant != 1 || !slices.Equal(p.apps, []string{"wxA"}) || len(data.Groups) != 1 || data.Groups[0].ID != "99" || len(data.Accounts) != 1 || data.Accounts[0].OpenAppID != "wxX" || len(data.Accounts[0].Actions) != 0 {
+	if err := json.Unmarshal(res.Data, &data); err != nil || p.uid == nil || *p.uid != f.accounts.row.ID || p.owner || p.tenant != 1 || !slices.Equal(p.apps, []string{"wxA"}) || len(data.Groups) != 1 || data.Groups[0].ID != "99" || len(data.Accounts) != 1 || data.Accounts[0].OpenAppID != "wxX" || !data.Accounts[0].Allowed || len(data.Accounts[0].Actions) != 0 {
 		t.Fatal(err, string(res.Data), p)
 	}
 	const path = "/tenants/1/authorizers/wxA/open-account/unbind"

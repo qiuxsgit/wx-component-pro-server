@@ -143,7 +143,7 @@ type Relation struct {
 	OpenAppID     string     `json:"open_appid"`
 	CheckedAt     *time.Time `json:"checked_at"`
 	CheckFailed   bool       `json:"check_failed"`
-	Allowed       bool       `json:"-"`
+	Allowed       bool       `json:"allowed"`
 }
 
 // List 只按当前成员可见的绑定计算分组和核实时间，所有者另可查看空组。
