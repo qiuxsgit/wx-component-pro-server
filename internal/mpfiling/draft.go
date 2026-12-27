@@ -250,6 +250,10 @@ func (a *application) edit(next wxopen.CombinedData) error {
 }
 
 func (r *Repository) SaveDraft(ctx context.Context, s Scope, in DraftInput) (Draft, error) {
+	return r.saveDraft(ctx, s, in, nil)
+}
+
+func (r *Repository) saveDraft(ctx context.Context, s Scope, in DraftInput, subjects []wxopen.FilingOption) (Draft, error) {
 	if in.Step < 1 || in.Step > 4 || !slices.Contains([]string{"icp", "auth", "combined", "annual"}, in.Kind) {
 		return Draft{}, ErrInvalidDraft
 	}
@@ -288,6 +292,12 @@ func (r *Repository) SaveDraft(ctx context.Context, s Scope, in DraftInput) (Dra
 		}
 		if err := r.lockMaterials(ctx, tx, s, a, in.Reuse); err != nil {
 			return err
+		}
+		if subjects != nil {
+			a.Form.AuthData.CustomerType = combinedCustomerType(option(subjects, a.Form.ICPSubject.BaseInfo.Type).Name)
+			if a.Form.AuthData.CustomerType == 0 {
+				return invalid("二合一仅支持个人、企业和个体工商户，请重新选择主体")
+			}
 		}
 		if err := r.storeProfiles(ctx, tx, s, a); err != nil {
 			return err
@@ -395,6 +405,9 @@ func validatedProfile(form wxopen.CombinedData, slot string) (wxopen.CombinedDat
 func (a *application) useProfile(slot, from string, profile wxopen.CombinedData) {
 	switch slot {
 	case "subject":
+		if a.Kind == "combined" {
+			a.Form.AuthData.CustomerType = 0
+		}
 		a.Form.ICPSubject.BaseInfo = profile.ICPSubject.BaseInfo
 		a.Form.ICPSubject.OrganizeInfo = profile.ICPSubject.OrganizeInfo
 	case "subject_principal", "applet_principal":

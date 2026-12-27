@@ -15,24 +15,25 @@ import (
 )
 
 type Progress struct {
-	ID           string                    `json:"id"`
-	Revision     int64                     `json:"revision"`
-	Kind         string                    `json:"kind"`
-	State        string                    `json:"state"`
-	Reason       string                    `json:"reason,omitempty"`
-	UpdatedBy    string                    `json:"updated_by"`
-	UpdatedAt    time.Time                 `json:"updated_at"`
-	Paid         bool                      `json:"paid"`
-	AuthPassed   bool                      `json:"auth_passed"`
-	SMSStatus    int                       `json:"sms_verify_status,omitempty"`
-	Verification string                    `json:"verification,omitempty"`
-	VerifyAt     *time.Time                `json:"verify_at,omitempty"`
-	VerifyURL    string                    `json:"verify_url,omitempty"`
-	AuthURL      string                    `json:"auth_url,omitempty"`
-	PayURL       string                    `json:"pay_url,omitempty"`
-	Actions      []string                  `json:"actions"`
-	Hints        []wxopen.FilingAuditField `json:"hints,omitempty"`
-	Draft        *Draft                    `json:"draft,omitempty"`
+	ID              string                    `json:"id"`
+	Revision        int64                     `json:"revision"`
+	Kind            string                    `json:"kind"`
+	State           string                    `json:"state"`
+	Reason          string                    `json:"reason,omitempty"`
+	UpdatedBy       string                    `json:"updated_by"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+	Paid            bool                      `json:"paid"`
+	AuthPassed      bool                      `json:"auth_passed"`
+	SMSStatus       int                       `json:"sms_verify_status,omitempty"`
+	Verification    string                    `json:"verification,omitempty"`
+	VerifyAt        *time.Time                `json:"verify_at,omitempty"`
+	VerifyURL       string                    `json:"verify_url,omitempty"`
+	AuthURL         string                    `json:"auth_url,omitempty"`
+	PayURL          string                    `json:"pay_url,omitempty"`
+	Actions         []string                  `json:"actions"`
+	ResolveEvidence []string                  `json:"resolve_evidence,omitempty"`
+	Hints           []wxopen.FilingAuditField `json:"hints,omitempty"`
+	Draft           *Draft                    `json:"draft,omitempty"`
 }
 
 type Overview struct {
@@ -80,8 +81,11 @@ func (a application) progress(s Scope) Progress {
 		return p
 	}
 	p.Hints = a.Hints
-	if a.State == "unknown" && s.Platform && !now.Before(a.PaymentProtectedUntil) {
-		p.Actions = append(p.Actions, "resolve")
+	if s.Platform {
+		p.ResolveEvidence = a.resolveEvidence(now)
+		if len(p.ResolveEvidence) > 0 {
+			p.Actions = append(p.Actions, "resolve")
+		}
 	}
 	if a.editable() {
 		d := a.draft(s)

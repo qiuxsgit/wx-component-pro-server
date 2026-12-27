@@ -142,6 +142,25 @@ func (svc *Service) Options(ctx context.Context, s Scope, key string) (any, erro
 	return data, nil
 }
 
+// 资料库只存备案主体。复用二合一主体时先取微信字典，锁定实际资料后再匹配认证类型。
+func (svc *Service) SaveDraft(ctx context.Context, s Scope, in DraftInput) (Draft, error) {
+	if in.Kind != "combined" || in.Reuse["subject"] == "" {
+		return svc.Repository.SaveDraft(ctx, s, in)
+	}
+	if !s.View {
+		return Draft{}, ErrScope
+	}
+	options, err := svc.Options(ctx, s, "subjects")
+	if err != nil {
+		return Draft{}, err
+	}
+	subjects := options.([]wxopen.FilingOption)
+	if len(subjects) == 0 {
+		return Draft{}, ErrWeChat
+	}
+	return svc.saveDraft(ctx, s, in, subjects)
+}
+
 func (svc *Service) Refresh(ctx context.Context, s Scope) (Overview, error) {
 	var o Overview
 	s, err := svc.check(ctx, s, false)
@@ -448,33 +467,37 @@ func (a *application) reject(err error, hints []wxopen.FilingHint) error {
 	return fmt.Errorf("%w（%d）", ErrRejected, api.ErrCode)
 }
 
+func (a application) recoveringRefill() bool {
+	return a.Paid || a.AuthPassed || a.ProcedureID != "" || a.OrderID != "" || a.Kind == "icp" && !a.SubmittedAt.IsZero()
+}
+
+func (a application) resolveEvidence(now time.Time) []string {
+	switch {
+	case a.State != "unknown" || a.Sending || now.Before(a.PaymentProtectedUntil):
+		return nil
+	case a.pendingPayment():
+		return []string{"closed_by_wechat"}
+	case a.recoveringRefill():
+		return []string{"not_received"}
+	default:
+		return []string{"not_received", "closed_by_wechat"}
+	}
+}
+
 func (a *application) resolve(s Scope, in ActionInput) error {
-	if !s.Platform || !in.Confirm || a.State != "unknown" || a.Sending {
+	if !s.Platform || !in.Confirm || !slices.Contains(a.resolveEvidence(time.Now()), in.Evidence) {
 		return ErrConflict
 	}
-	if a.pendingPayment() {
-		if time.Now().Before(a.PaymentProtectedUntil) || in.Evidence != "closed_by_wechat" {
-			return ErrConflict
-		}
+	switch {
+	case a.pendingPayment():
 		a.State, a.Reason = "closed", "经平台与微信核实，支付超时且原订单已结束"
-		return nil
-	}
-	if a.Paid || a.AuthPassed || a.ProcedureID != "" || a.OrderID != "" || a.Kind == "icp" && !a.SubmittedAt.IsZero() {
-		if in.Evidence != "not_received" {
-			return ErrConflict
-		}
+	case a.recoveringRefill():
 		a.State, a.Reason = "refill", "经平台与微信核实，补件未受理，请按原申请继续办理"
-		return nil
-	}
-	switch in.Evidence {
-	case "not_received":
-		a.Reason = "经平台与微信核实，申请未受理"
-	case "closed_by_wechat":
-		a.Reason = "经平台与微信核实，流程已结束"
+	case in.Evidence == "not_received":
+		a.State, a.Reason = "closed", "经平台与微信核实，申请未受理"
 	default:
-		return ErrInvalidDraft
+		a.State, a.Reason = "closed", "经平台与微信核实，流程已结束"
 	}
-	a.State = "closed"
 	return nil
 }
 

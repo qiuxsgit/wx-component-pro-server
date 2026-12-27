@@ -369,6 +369,14 @@ func TestFilingPaymentClosure(t *testing.T) {
 		t.Fatal(err)
 	}
 	testdb.Exec(t, db, "UPDATE mp_filing_application SET snapshot_enc=? WHERE id=?", encrypted, in.ID)
+	o, err = svc.Refresh(ctx, admin)
+	if err != nil || o.Current == nil {
+		t.Fatal("payment closure unavailable", err)
+	}
+	options, err := json.Marshal(o.Current)
+	if err != nil || !strings.Contains(string(options), `"resolve_evidence":["closed_by_wechat"]`) {
+		t.Fatal("payment closure evidence", string(options), err)
+	}
 	f.err = context.DeadlineExceeded
 	if _, err = svc.Action(ctx, admin, in); !errors.Is(err, mpfiling.ErrWeChat) {
 		t.Fatal("closure without query", err)
@@ -410,5 +418,40 @@ func TestFilingPayTimeoutThenRefill(t *testing.T) {
 	p, err := svc.Action(ctx, s, in)
 	if err != nil || p.State != "auth_review" || !p.Paid || p.AuthURL != "" || p.PayURL != "" || f.submit != 2 {
 		t.Fatal("original order was not refilled", err, p.State)
+	}
+}
+
+func (f *authServiceFake) ICPSubjectTypes(context.Context, string) ([]wxopen.FilingOption, error) {
+	return []wxopen.FilingOption{{Type: 17, Name: "个体工商户"}}, f.err
+}
+
+func TestFilingCombinedSubjectReuse(t *testing.T) {
+	db, r, s := filingDB(t)
+	testdb.Exec(t, db, "INSERT INTO admin_user(id,username,password_hash,created_at,updated_at) VALUES (?,'filing_admin','x',NOW(6),NOW(6))", s.Actor)
+	t.Cleanup(func() { testdb.Exec(t, db, "DELETE FROM admin_user WHERE id=?", s.Actor) })
+	ctx := t.Context()
+	svc := mpfiling.NewService(mpfiling.NewMaterialLibrary(r, nil), &authServiceFake{}, func(context.Context, string) (string, error) { return "mock", nil }, nil)
+	workspace := s
+	workspace.AppID = ""
+	subject := mpfiling.MaterialInput{Slot: "subject"}
+	subject.Form.ICPSubject.BaseInfo = wxopen.FilingSubjectBase{Type: 17, Name: "个体店", Province: "10", City: "11", District: "12", Address: "测试地址"}
+	subject.Form.ICPSubject.OrganizeInfo = wxopen.FilingOrganization{CertificateType: 8, CertificateNumber: "123456789", CertificateAddress: "注册地址"}
+	m, err := svc.AddMaterial(ctx, workspace, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := mpfiling.DraftInput{Kind: "combined", Step: 1, Reuse: map[string]string{"subject": m.ID}}
+	in.Form.AuthData.CustomerType = 1
+	d, err := svc.SaveDraft(ctx, s, in)
+	if err != nil || d.Form.AuthData.CustomerType != 12 {
+		t.Fatal("customer reused merchant as enterprise", d.Form.AuthData.CustomerType, err)
+	}
+	admin, err := svc.ScopeFor(ctx, mpfiling.Scope{Actor: s.Actor, AppID: s.AppID, Platform: true, UpdatedBy: "平台"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetDraft(ctx, admin)
+	if err != nil || got.Form.AuthData.CustomerType != 12 || got.Form.ICPSubject.BaseInfo.Type != 17 || got.Refs["subject"] != m.ID {
+		t.Fatal("platform did not resume merchant", err)
 	}
 }

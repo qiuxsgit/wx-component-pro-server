@@ -138,10 +138,10 @@ func (filingOptions) CheckMPName(context.Context, string, string) (*wxopen.MPNam
 }
 
 func (filingOptions) ICPSubjectTypes(context.Context, string) ([]wxopen.FilingOption, error) {
-	return []wxopen.FilingOption{{Type: 5, Name: "个人"}, {Type: 4, Name: "企业"}}, nil
+	return []wxopen.FilingOption{{Type: 5, Name: "个人"}, {Type: 4, Name: "企业"}, {Type: 17, Name: "个体工商户"}}, nil
 }
 func (filingOptions) ICPCertificateTypes(context.Context, string) ([]wxopen.FilingOption, error) {
-	return []wxopen.FilingOption{{Type: 2, SubjectType: num(5)}, {Type: 1, SubjectType: num(4)}}, nil
+	return []wxopen.FilingOption{{Type: 2, SubjectType: num(5)}, {Type: 1, SubjectType: num(4)}, {Type: 8, SubjectType: num(17)}}, nil
 }
 func (filingOptions) ICPDistricts(context.Context, string) ([]wxopen.FilingDistrict, error) {
 	return []wxopen.FilingDistrict{{Code: 10, SubList: []wxopen.FilingDistrict{{Code: 11, SubList: []wxopen.FilingDistrict{{Code: 12}}}}}}, nil
@@ -172,6 +172,16 @@ func TestFilingMediaAndValidation(t *testing.T) {
 	ctx := t.Context()
 	if err := svc.validate(ctx, a, permissions{name: true}, v, "mock"); err != nil {
 		t.Fatal(err)
+	}
+	merchant := a
+	merchant.Form.ICPSubject.BaseInfo.Type = 17
+	merchant.Form.ICPSubject.OrganizeInfo.CertificateType = 8
+	if err := svc.validate(ctx, merchant, permissions{name: true}, v, "mock"); !errors.Is(err, ErrInvalidDraft) {
+		t.Fatal("individual merchant accepted as enterprise", err)
+	}
+	merchant.Form.AuthData.CustomerType = 12
+	if err := svc.validate(ctx, merchant, permissions{name: true}, v, "mock"); err != nil {
+		t.Fatal("individual merchant rejected", err)
 	}
 	d, err := svc.materials(ctx, Scope{}, &a, "mock")
 	if err != nil || d.AuthData.Qualification != d.ICPSubject.OrganizeInfo.CertificatePhoto || d.ICPApplets.BaseInfo.NRLXDetails[0].Media != "media-approval:0" || a.Form.ICPApplets.BaseInfo.NRLXDetails[0].Media != "" || d.ICPMaterials.PromiseVideo[0] != "media-promise_video" {
@@ -399,5 +409,23 @@ func TestFilingDeletedIdentityFailure(t *testing.T) {
 				t.Fatal("leaked deleted contact or lost safe summary")
 			}
 		}
+	}
+}
+
+func TestFilingResolveEvidence(t *testing.T) {
+	admin := Scope{Platform: true, Manage: true}
+	a := application{Kind: "icp", State: "unknown"}
+	a.SubmittedAt = time.Now().Add(-time.Hour)
+	raw, err := json.Marshal(a.progress(admin))
+	if err != nil || !strings.Contains(string(raw), `"resolve_evidence":["not_received"]`) {
+		t.Fatal("refill recovery should allow not_received only", string(raw), err)
+	}
+	if err := a.resolve(admin, ActionInput{Confirm: true, Evidence: "closed_by_wechat"}); !errors.Is(err, ErrConflict) {
+		t.Fatal("accepted wrong evidence", err)
+	}
+	p := a.progress(Scope{Manage: true})
+	raw, err = json.Marshal(p)
+	if err != nil || strings.Contains(string(raw), "resolve") {
+		t.Fatal("customer can see platform recovery", err)
 	}
 }

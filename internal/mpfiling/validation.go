@@ -341,6 +341,18 @@ func option(options []wxopen.FilingOption, code int) wxopen.FilingOption {
 	return wxopen.FilingOption{}
 }
 
+func combinedCustomerType(name string) int {
+	switch name {
+	case "个人":
+		return 15
+	case "企业":
+		return 1
+	case "个体工商户":
+		return 12
+	}
+	return 0
+}
+
 func (svc *Service) validateOptions(ctx context.Context, tok string, a application, v AccountStatus) error {
 	sub, app := a.Form.ICPSubject, a.Form.ICPApplets
 	subjects, err := svc.wx.ICPSubjectTypes(ctx, tok)
@@ -349,8 +361,11 @@ func (svc *Service) validateOptions(ctx context.Context, tok string, a applicati
 	}
 	name := option(subjects, sub.BaseInfo.Type).Name
 	personal := name == "个人"
-	if name == "" || v.PrincipalType != nil && personal != (*v.PrincipalType == 0) || a.Kind == "combined" && !personal && name != "企业" && name != "个体工商户" {
+	if name == "" || v.PrincipalType != nil && personal != (*v.PrincipalType == 0) {
 		return invalid("单位性质与微信主体不符")
+	}
+	if a.Kind == "combined" && combinedCustomerType(name) != a.Form.AuthData.CustomerType {
+		return invalid("认证主体类型与单位性质不符，请返回主体资料核对")
 	}
 	if personal {
 		if sub.PrincipalInfo.Name != sub.BaseInfo.Name || sub.PrincipalInfo.CertificateNumber != sub.OrganizeInfo.CertificateNumber || sub.PrincipalInfo.CertificateType != sub.OrganizeInfo.CertificateType {
