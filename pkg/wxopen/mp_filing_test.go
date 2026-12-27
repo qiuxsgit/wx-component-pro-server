@@ -47,12 +47,14 @@ func TestFilingQueryWire(t *testing.T) {
 	const token = "test-secret"
 	for _, along := range []bool{false, true} {
 		req := `{"along_with_auth":false}`
+		resp, url := `{"task_id":"face"}`, ""
 		if along {
+			resp, url = `{"task_id":"face","verify_url":"url"}`, "url"
 			req = `{"along_with_auth":true}`
 		}
-		c := filingMock(t, "/wxa/icp/create_icp_verifytask", "POST", `{"task_id":"face","verify_url":"url"}`, filingPayload(t, req))
+		c := filingMock(t, "/wxa/icp/create_icp_verifytask", "POST", resp, filingPayload(t, req))
 		result, err := c.CreateICPVerifyTask(ctx, token, along)
-		if err != nil || result.TaskID != "face" || result.VerifyURL != "url" {
+		if err != nil || result.TaskID != "face" || result.VerifyURL != url {
 			t.Fatal(result, err)
 		}
 	}

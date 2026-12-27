@@ -30,6 +30,7 @@ type MPFilingService interface {
 	BindMaterial(context.Context, mpfiling.Scope, mpfiling.MaterialInput) (mpfiling.Material, error)
 	ListMaterials(context.Context, mpfiling.Scope, mpfiling.MaterialFilter) ([]mpfiling.Material, int, error)
 	GetMaterial(context.Context, mpfiling.Scope, int64) (mpfiling.Material, error)
+	MaterialImpact(context.Context, mpfiling.Scope, int64) (mpfiling.Material, error)
 	AddMaterial(context.Context, mpfiling.Scope, mpfiling.MaterialInput) (mpfiling.Material, error)
 	DeleteMaterial(context.Context, mpfiling.Scope, int64) error
 }
@@ -274,6 +275,9 @@ func filingMaterial(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any,
 	id, err := filingID(c.Param("id"))
 	if err != nil {
 		return nil, err
+	}
+	if c.Query("impact") == "1" {
+		return svc.MaterialImpact(c.Request.Context(), s, id)
 	}
 	return svc.GetMaterial(c.Request.Context(), s, id)
 }

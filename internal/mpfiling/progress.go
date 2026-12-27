@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -485,7 +486,42 @@ func failureReason(raw string) string {
 	return failed
 }
 
+// 删除资料后不能再靠表单比对微信返回的旧值，只保留受控的字段定位。
+func hintLabel(key string) string {
+	switch {
+	case strings.Contains(key, "legal_person"), strings.Contains(key, "法人"):
+		return "法人"
+	case strings.Contains(key, "contact"), strings.Contains(key, "联系人"):
+		return "认证联系人"
+	case strings.Contains(key, "principal"), strings.Contains(key, "负责人"):
+		if strings.Contains(key, "applet") || strings.Contains(key, "小程序") {
+			return "小程序负责人"
+		}
+		if strings.Contains(key, "subject") || strings.Contains(key, "主体") {
+			return "主体负责人"
+		}
+		return "负责人"
+	case strings.Contains(key, "subject"), strings.Contains(key, "主体"), strings.Contains(key, "license"), strings.Contains(key, "营业执照"):
+		return "主体资料"
+	case strings.Contains(key, "认证"):
+		return "认证"
+	default:
+		return "备案"
+	}
+}
+
 func (a *application) redactHints() {
+	if a.RestrictHints {
+		var safe []wxopen.FilingAuditField
+		for _, h := range a.Hints {
+			hint := wxopen.FilingAuditField{KeyName: hintLabel(h.KeyName), Error: "请核对并补正资料", Suggest: "部分资料已移除，请向微信核实具体原因"}
+			if !slices.Contains(safe, hint) {
+				safe = append(safe, hint)
+			}
+		}
+		a.Hints = safe
+		return
+	}
 	for i, h := range a.Hints {
 		a.Hints[i] = wxopen.FilingAuditField{KeyName: a.redact(h.KeyName), Error: a.redact(h.Error), Suggest: a.redact(h.Suggest)}
 	}

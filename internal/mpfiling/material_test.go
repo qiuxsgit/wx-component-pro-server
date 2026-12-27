@@ -3,6 +3,7 @@
 package mpfiling_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -112,12 +113,22 @@ func TestDeleteMaterial(t *testing.T) {
 	if err != nil || !strings.HasPrefix(m.URL, srv.URL+"/v2/read/") || len(m.Applications) != 1 {
 		t.Fatal("preview/impact", err)
 	}
+	unavailable := mpfiling.NewMaterialLibrary(r, func(context.Context) (*filestorage.Service, error) {
+		return nil, errors.New("offline")
+	})
+	if _, err = unavailable.GetMaterial(ctx, library, id); err == nil {
+		t.Fatal("preview still available")
+	}
+	impact, err := unavailable.MaterialImpact(ctx, library, id)
+	if err != nil || impact.URL != "" || len(impact.Applications) != 1 {
+		t.Fatal("impact requires storage", err)
+	}
 	platform := library
 	platform.Platform = true
 	if err = lib.DeleteMaterial(ctx, platform, id); !errors.Is(err, mpfiling.ErrScope) {
 		t.Fatal("platform delete", err)
 	}
-	if err = lib.DeleteMaterial(ctx, library, id); !errors.Is(err, mpfiling.ErrCleanup) {
+	if err = unavailable.DeleteMaterial(ctx, library, id); !errors.Is(err, mpfiling.ErrCleanup) {
 		t.Fatal("failed delete", err)
 	}
 	if _, err = r.SaveDraft(ctx, s, mpfiling.DraftInput{ID: d.ID, Revision: d.Revision, Kind: d.Kind, Step: 1}); !errors.Is(err, mpfiling.ErrConflict) {
@@ -130,6 +141,9 @@ func TestDeleteMaterial(t *testing.T) {
 	items, total, err := lib.ListMaterials(ctx, library, mpfiling.MaterialFilter{})
 	if err != nil || total != 1 || items[0].State != "deleting" || items[0].URL != "" {
 		t.Fatal("cleanup status", err)
+	}
+	if err = lib.DeleteMaterial(ctx, library, id); !errors.Is(err, mpfiling.ErrCleanup) {
+		t.Fatal("storage failed to remove", err)
 	}
 	ready.Store(true)
 	if err = lib.DeleteMaterial(ctx, library, id); err != nil || !removed.Load() {

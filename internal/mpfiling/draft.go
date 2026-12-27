@@ -85,6 +85,29 @@ func (a *application) clearVerification() {
 	a.VerifyTaskID, a.VerifyURL, a.VerifyAt, a.SMSVerified = "", "", time.Time{}, false
 }
 
+func (a *application) phoneChanged() {
+	a.SMSVerified = false
+	if a.Kind == "combined" && !a.AuthPassed {
+		a.clearVerification()
+	}
+}
+
+func (a *application) clearAuthorizations() {
+	a.unbind("subject_authorization")
+	a.unbind("applet_authorization")
+	a.clearVerification()
+}
+
+func (a *application) clearPrincipalProof(role string) {
+	for _, slot := range []string{role + "_front", role + "_back", role + "_authorization", "holding_photo"} {
+		a.unbind(slot)
+	}
+	if role == "subject" && a.Form.ICPSubject.LegalPersonInfo == nil {
+		a.unbind("applet_authorization")
+	}
+	a.clearVerification()
+}
+
 func (a *application) unbind(slot string) {
 	delete(a.Refs, slot)
 	delete(a.Media, slot)
@@ -102,19 +125,16 @@ func (a *application) changePrincipal(role string, old wxopen.FilingPrincipal, p
 		return
 	}
 	a.unbind(role + "_principal")
-	if old.Mobile != p.Mobile {
-		a.SMSVerified = false
-	}
 	if old.Name == p.Name && old.CertificateType == p.CertificateType && old.CertificateNumber == p.CertificateNumber {
+		if old.Mobile != p.Mobile {
+			a.phoneChanged()
+		}
 		return
 	}
 	// 分步补齐身份也必须撤销之前的证件与核验。首次填写不打断已录入的联系方式。
 	hadProof := old.CertificateNumber != "" || a.VerifyTaskID != ""
 	before := len(a.Refs)
-	a.clearVerification()
-	for _, slot := range []string{role + "_front", role + "_back", role + "_authorization", "holding_photo"} {
-		a.unbind(slot)
-	}
+	a.clearPrincipalProof(role)
 	if !hadProof && before == len(a.Refs) && (old.Name == "" || old.Name == p.Name) && (old.CertificateType == 0 || old.CertificateType == p.CertificateType) {
 		return
 	}
@@ -173,7 +193,7 @@ func (a *application) clearSubjectLinks(old wxopen.CombinedData, f *wxopen.Combi
 		contact.Mobile = ""
 	}
 	for _, slot := range []string{
-		"license", "legal_person", "contact", "holding_photo",
+		"license", "legal_person", "contact", "holding_photo", "residence_permit",
 		"subject_principal", "subject_front", "subject_back", "subject_authorization",
 		"applet_principal", "applet_front", "applet_back", "applet_authorization",
 	} {
@@ -234,13 +254,13 @@ func (a *application) edit(next wxopen.CombinedData) error {
 			}
 		}
 		if old.AuthData.ContactInfo.Mobile != next.AuthData.ContactInfo.Mobile {
-			a.SMSVerified = false
+			a.phoneChanged()
 		}
 	}
 	before, after := old.ICPSubject.LegalPersonInfo, next.ICPSubject.LegalPersonInfo
 	if (before == nil) != (after == nil) || (before != nil && *before != *after) {
 		a.unbind("legal_person")
-		a.clearVerification()
+		a.clearAuthorizations()
 		if before != nil && after != nil && before.Name != after.Name && before.CertificateNumber == after.CertificateNumber {
 			after.CertificateNumber = ""
 		}
@@ -380,7 +400,7 @@ func validatedProfile(form wxopen.CombinedData, slot string) (wxopen.CombinedDat
 	case "subject":
 		base, org := form.ICPSubject.BaseInfo, form.ICPSubject.OrganizeInfo
 		profile.ICPSubject.BaseInfo, profile.ICPSubject.OrganizeInfo = base, org
-		return profile, base.Type > 0 && base.Name != "" && base.Province != "" && base.City != "" && base.District != "" && base.Address != "" && org.CertificateType > 0 && org.CertificateNumber != "" && org.CertificateAddress != ""
+		return profile, base.Type > 0 && strings.TrimSpace(base.Name) != "" && base.Province != "" && base.City != "" && base.District != "" && strings.TrimSpace(base.Address) != "" && org.CertificateType > 0 && strings.TrimSpace(org.CertificateNumber) != "" && strings.TrimSpace(org.CertificateAddress) != ""
 	case "applet_principal", "subject_principal":
 		p := form.ICPApplets.PrincipalInfo
 		if slot == "subject_principal" {
@@ -389,15 +409,15 @@ func validatedProfile(form wxopen.CombinedData, slot string) (wxopen.CombinedDat
 		} else {
 			profile.ICPApplets.PrincipalInfo = p
 		}
-		return profile, p.Name != "" && mobileRE.MatchString(p.Mobile) && strings.Contains(p.Email, "@") && p.EmergencyContact != "" && p.CertificateType > 0 && p.CertificateNumber != "" && p.CertificateValidityDateStart != "" && p.CertificateValidityDateEnd != ""
+		return profile, validatePrincipal(p) == nil
 	case "legal_person":
 		p := form.ICPSubject.LegalPersonInfo
 		profile.ICPSubject.LegalPersonInfo = p
-		return profile, p != nil && p.Name != "" && p.CertificateNumber != ""
+		return profile, p != nil && strings.TrimSpace(p.Name) != "" && strings.TrimSpace(p.CertificateNumber) != ""
 	case "contact":
 		c := form.AuthData.ContactInfo
 		profile.AuthData.ContactInfo = c
-		return profile, c.Name != "" && strings.Contains(c.Email, "@") && mobileRE.MatchString(c.Mobile)
+		return profile, strings.TrimSpace(c.Name) != "" && validEmail(c.Email) && mobileRE.MatchString(c.Mobile)
 	}
 	return profile, false
 }
@@ -421,20 +441,23 @@ func (a *application) useProfile(slot, from string, profile wxopen.CombinedData)
 		} else {
 			a.Form.ICPApplets.PrincipalInfo = p
 		}
-		for _, key := range []string{role + "_front", role + "_back", role + "_authorization", "holding_photo"} {
-			a.unbind(key)
-		}
-		a.clearVerification()
+		a.clearPrincipalProof(role)
 	case "legal_person":
 		a.Form.ICPSubject.LegalPersonInfo = profile.ICPSubject.LegalPersonInfo
-		a.clearVerification()
+		a.clearAuthorizations()
 	case "contact":
+		if a.Form.AuthData.ContactInfo.Mobile != profile.AuthData.ContactInfo.Mobile {
+			a.phoneChanged()
+		}
 		a.Form.AuthData.ContactInfo = profile.AuthData.ContactInfo
-		a.SMSVerified = false
 	}
 }
 
 func (a *application) removeSlot(slot string) {
+	if a.State != "draft" && a.State != "preparing" && a.Refs[slot] != "" {
+		a.RestrictHints = true
+		a.redactHints()
+	}
 	a.unbind(slot)
 	if slot == "subject" {
 		a.clearSubjectLinks(a.Form, &a.Form)
@@ -442,9 +465,7 @@ func (a *application) removeSlot(slot string) {
 	if slot == "legal_person" {
 		// nil 表示法人就是主体负责人。删除独立资料后应等待补填，不能代替办理人作此选择。
 		a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{}
-		a.unbind("subject_authorization")
-		a.unbind("applet_authorization")
-		a.clearVerification()
+		a.clearAuthorizations()
 	} else if profileCategory(slot) != "" {
 		a.useProfile(slot, slot, wxopen.CombinedData{})
 	}

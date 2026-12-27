@@ -49,6 +49,7 @@ type snapshot struct {
 	Form                       wxopen.CombinedData
 	Media                      map[string]string
 	SMSVerified                bool
+	RestrictHints              bool
 	SubmittedAt                time.Time
 	Reservation                int64
 	PaymentProtectedUntil      time.Time

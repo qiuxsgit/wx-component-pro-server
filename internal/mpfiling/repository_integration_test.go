@@ -332,3 +332,41 @@ func TestFilingSubjectAutosave(t *testing.T) {
 		t.Fatal("new personnel missing after reload", err)
 	}
 }
+
+func TestFilingProfileAutosave(t *testing.T) {
+	db, r, s := filingDB(t)
+	in := mpfiling.DraftInput{Kind: "icp", Step: 2}
+	p := wxopen.FilingPrincipal{Name: "负责人", Mobile: "13900000000", EmergencyContact: "13800000000", Email: "a@example.org", CertificateType: 1, CertificateNumber: "12345678", CertificateValidityDateStart: "20200101", CertificateValidityDateEnd: "长期"}
+	for _, field := range []string{"2", "20", "20200230", "expired", "emergency", "email", "complete", "repeat"} {
+		next := p
+		switch field {
+		case "expired":
+			next.CertificateValidityDateEnd = "20200102"
+		case "emergency":
+			next.EmergencyContact = "123"
+		case "email":
+			next.Email = "a@"
+		case "complete", "repeat":
+		default:
+			next.CertificateValidityDateStart = field
+		}
+		in.Form.ICPApplets.PrincipalInfo = next
+		in.Form.AuthData.ContactInfo = wxopen.AuthContact{Name: "联系", Email: "a@", Mobile: "13800000000"}
+		d, err := r.SaveDraft(t.Context(), s, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.ID, in.Revision = d.ID, d.Revision
+		var count int
+		if err = db.QueryRow("SELECT COUNT(*) FROM mp_filing_material WHERE tenant_id=?", s.TenantID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if field == "complete" || field == "repeat" {
+			want = 1
+		}
+		if count != want {
+			t.Errorf("after %s: stored %d want %d", field, count, want)
+		}
+	}
+}

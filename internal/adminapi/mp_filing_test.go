@@ -103,7 +103,7 @@ func TestFilingRoutes(t *testing.T) {
 	if e := get(library); e.Code != 200 || reg.last.TenantID != 8 || reg.last.AppID != "" || !strings.Contains(string(e.Data), `"id":"9007199254740993"`) || !strings.Contains(string(e.Data), `"delete":false`) {
 		t.Fatalf("library %+v %+v", reg.last, e)
 	}
-	if e := get("/api/admin/v1/authorizers/revoked/filing?tenant_id=8"); e.Code == 200 || e.Code == 500 {
+	if e := get("/api/admin/v1/authorizers/revoked/filing?tenant_id=8"); e.Code != 409 || e.SubCode != 40900 {
 		t.Fatal(e)
 	}
 	for _, extra := range []string{`"confirm":false,"evidence":"not_received"`, `"confirm":true`, `"confirm":true,"evidence":"free text"`, `"confirm":true,"evidence":"not_received"`} {

@@ -429,3 +429,36 @@ func TestFilingResolveEvidence(t *testing.T) {
 		t.Fatal("customer can see platform recovery", err)
 	}
 }
+
+func TestFilingDeletedIdentityRefill(t *testing.T) {
+	a := application{Kind: "combined", State: "icp_review", Refs: map[string]string{"subject": "1"}}
+	a.Form.ICPSubject.BaseInfo.Address = "甲市乙路"
+	a.Hints = []wxopen.FilingAuditField{{KeyName: "主体地址", Error: "甲市乙路地址不正确"}}
+	a.removeSlot("subject")
+	if len(a.Hints) != 1 || strings.Contains(a.Hints[0].Error, "乙路") {
+		t.Fatal("existing hint retained a deleted address")
+	}
+	for _, key := range []string{"主体地址", "icp_subject.principal_info.name", "小明 甲市乙路"} {
+		hint := wxopen.FilingAuditField{KeyName: key, Error: "甲市乙路地址不正确", Suggest: "联系小明"}
+		a.combinedResult(wxopen.CombinedResult{ProcedureStatus: num(23), ICPAudit: &wxopen.FilingAudit{AuditData: []wxopen.FilingAuditField{hint, hint}}})
+		a.redactHints()
+		if len(a.Hints) != 1 {
+			t.Fatal("missing controlled hint")
+		}
+		h := a.Hints[0]
+		if strings.Contains(h.KeyName, "小明") || strings.Contains(h.Error, "乙路") || strings.Contains(h.Suggest, "小明") || h.Error == "" || (key == "主体地址" && !strings.Contains(h.KeyName, "主体")) || (key == "icp_subject.principal_info.name" && !strings.Contains(h.KeyName, "负责人")) {
+			t.Fatal("unsafe or missing field summary")
+		}
+	}
+}
+
+func TestFilingDraftRemovalKeepsFutureHints(t *testing.T) {
+	a := application{State: "draft", Refs: map[string]string{"license": "1"}}
+	a.removeSlot("license")
+	a.State = "auth_review"
+	a.authResult(wxopen.VerificationResult{ApplyStatus: num(3), RefillReason: "请补充营业执照"})
+	a.redactHints()
+	if len(a.Hints) != 1 || a.Hints[0].Error != "请补充营业执照" {
+		t.Fatal("suppressed feedback for an unrelated submission")
+	}
+}

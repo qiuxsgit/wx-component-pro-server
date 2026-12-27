@@ -1,7 +1,12 @@
 package mpfiling
 
 import (
+	"errors"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -161,12 +166,12 @@ func TestFilingPartialIdentity(t *testing.T) {
 }
 
 func TestFilingRemoveSubject(t *testing.T) {
-	a := application{Refs: map[string]string{"subject": "1", "subject_principal": "2", "applet_principal": "3", "subject_back": "4", "applet_front:1": "5", "legal_person": "6", "contact": "7", "holding_photo": "8", "license": "9"}, VerifyTaskID: "old"}
+	a := application{Refs: map[string]string{"subject": "1", "subject_principal": "2", "applet_principal": "3", "subject_back": "4", "applet_front:1": "5", "legal_person": "6", "contact": "7", "holding_photo": "8", "license": "9", "residence_permit": "10"}, VerifyTaskID: "old"}
 	a.Form.ICPSubject.PrincipalInfo.Name = "甲"
 	a.Form.ICPApplets.PrincipalInfo.Name = "乙"
 	a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "丙"}
 	a.Form.AuthData.ContactInfo.Name = "丁"
-	a.Media = map[string]string{"applet_front:1": "media", "license": "media"}
+	a.Media = map[string]string{"applet_front:1": "media", "license": "media", "residence_permit": "permit"}
 	a.removeSlot("subject")
 	if len(a.Refs) != 0 || len(a.Media) != 0 || a.VerifyTaskID != "" || a.Form.ICPSubject.PrincipalInfo.Name != "" || a.Form.ICPApplets.PrincipalInfo.Name != "" || a.Form.ICPSubject.LegalPersonInfo != nil || a.Form.AuthData.ContactInfo.Name != "" {
 		t.Fatal("removed subject retained identity")
@@ -212,5 +217,107 @@ func TestFilingRemovedLegalPersonStaysRequired(t *testing.T) {
 	next.ICPSubject.LegalPersonInfo = nil
 	if err := a.edit(next); err != nil || a.Form.ICPSubject.LegalPersonInfo != nil {
 		t.Fatal("explicitly choosing the principal as legal person failed", err)
+	}
+}
+
+func TestFilingPhoneChange(t *testing.T) {
+	for _, field := range []string{"subject", "applet", "contact", "reuse"} {
+		for _, stage := range []string{"combined", "passed", "icp"} {
+			t.Run(field+"/"+stage, func(t *testing.T) {
+				a := application{State: "preparing", Kind: "combined", VerifyTaskID: "old", Refs: map[string]string{"subject_front": "1", "applet_front": "2"}}
+				a.VerifyAt, a.VerifiedTask, a.SMSVerified = time.Now(), "old", true
+				if stage == "icp" {
+					a.Kind = "icp"
+				}
+				a.AuthPassed = stage == "passed"
+				a.Form.AuthData.ContactInfo.Mobile = "13000000000"
+				next := a.draft(Scope{Manage: true}).Form
+				switch field {
+				case "subject":
+					next.ICPSubject.PrincipalInfo.Mobile = "13800000000"
+				case "applet":
+					next.ICPApplets.PrincipalInfo.Mobile = "13800000000"
+				case "contact", "reuse":
+					next.AuthData.ContactInfo.Mobile = "13800000000"
+				}
+				if field == "reuse" {
+					a.useProfile("contact", "contact", next)
+				} else if err := a.edit(next); err != nil {
+					t.Fatal(err)
+				}
+				if len(a.Refs) != 2 {
+					t.Fatal("mobile edit removed certificates")
+				}
+				if stage != "combined" {
+					if a.VerifyTaskID != "old" {
+						t.Fatal("unnecessary new face verification")
+					}
+					return
+				}
+				if a.VerifyTaskID != "" || a.VerifiedTask != "" || !slices.Contains(a.progress(Scope{Manage: true}).Actions, "verify") {
+					t.Fatal("old verification survived phone change")
+				}
+			})
+		}
+	}
+}
+
+func TestFilingLegalIdentityChange(t *testing.T) {
+	for _, field := range []string{"name", "number", "reuse", "switch", "principal", "reusePrincipal"} {
+		t.Run(field, func(t *testing.T) {
+			a := application{Refs: map[string]string{"subject_authorization": "1", "applet_authorization": "2", "applet_front": "3"}, VerifyTaskID: "old"}
+			a.Media = map[string]string{"subject_authorization": "m1", "applet_authorization": "m2", "applet_front": "m3"}
+			if field != "principal" && field != "reusePrincipal" {
+				a.Form.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: "甲", CertificateNumber: "123456"}
+			}
+			next := a.draft(Scope{Manage: true}).Form
+			switch field {
+			case "name":
+				next.ICPSubject.LegalPersonInfo.Name = "乙"
+			case "number":
+				next.ICPSubject.LegalPersonInfo.CertificateNumber = "345678"
+			case "switch":
+				next.ICPSubject.LegalPersonInfo = nil
+			case "principal":
+				next.ICPSubject.PrincipalInfo.Name = "乙"
+			case "reuse":
+				a.useProfile("legal_person", "legal_person", wxopen.CombinedData{})
+			case "reusePrincipal":
+				a.useProfile("subject_principal", "subject_principal", wxopen.CombinedData{})
+			}
+			if field != "reuse" && field != "reusePrincipal" {
+				if err := a.edit(next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if a.VerifyTaskID != "" || len(a.Refs) != 1 || len(a.Media) != 1 || a.Refs["applet_front"] != "3" || a.Media["applet_front"] != "m3" {
+				t.Fatal("old authorization survived")
+			}
+		})
+	}
+}
+
+func TestFilingStaleConditionalSave(t *testing.T) {
+	db, m, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	m.ExpectBegin()
+	m.ExpectExec("UPDATE mp_filing_application").WillReturnResult(sqlmock.NewResult(0, 0))
+	m.ExpectRollback()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := application{State: "discarded", Revision: 3}
+	if err := new(Repository).save(t.Context(), tx, Scope{}, &a); !errors.Is(err, ErrConflict) || a.Revision != 3 {
+		t.Error("empty update accepted", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -412,7 +412,7 @@ func materialRefs(rows *sql.Rows, err error) ([]reference, error) {
 	return refs, rows.Err()
 }
 
-func (l *MaterialLibrary) GetMaterial(ctx context.Context, s Scope, id int64) (Material, error) {
+func (l *MaterialLibrary) MaterialImpact(ctx context.Context, s Scope, id int64) (Material, error) {
 	if err := l.canView(ctx, s); err != nil {
 		return Material{}, err
 	}
@@ -438,6 +438,14 @@ func (l *MaterialLibrary) GetMaterial(ctx context.Context, s Scope, id int64) (M
 				m.Hidden++
 			}
 		}
+	}
+	return m, nil
+}
+
+func (l *MaterialLibrary) GetMaterial(ctx context.Context, s Scope, id int64) (Material, error) {
+	m, err := l.MaterialImpact(ctx, s, id)
+	if err != nil {
+		return Material{}, err
 	}
 	if m.fileID > 0 && m.State == "active" {
 		files, err := l.files(ctx)

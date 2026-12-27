@@ -215,15 +215,23 @@ func (r *Repository) save(ctx context.Context, tx *sql.Tx, s Scope, a *applicati
 	}
 	a.UpdatedAt = time.Now().Truncate(time.Microsecond)
 	a.UpdatedBy = s.UpdatedBy
-	_, err = tx.ExecContext(ctx, `UPDATE mp_filing_application SET active_appid=?,revision=revision+1,state=?,step=?,material_refs=?,snapshot_enc=?,
+	result, err := tx.ExecContext(ctx, `UPDATE mp_filing_application SET active_appid=?,revision=revision+1,state=?,step=?,material_refs=?,snapshot_enc=?,
  task_id=?,verify_task_id=?,procedure_id=?,order_id=?,reason=?,updated_by=?,actor_id=?,platform=?,updated_at=?,sending=?
  WHERE id=? AND tenant_id=? AND active_appid=? AND ownership=? AND revision=?`, active, a.State, a.Step, refs, cipher,
 		a.TaskID, a.VerifyTaskID, a.ProcedureID, a.OrderID, a.Reason, a.UpdatedBy, s.Actor, s.Platform, a.UpdatedAt, a.Sending,
 		a.ID, s.TenantID, s.AppID, s.Ownership, a.Revision)
-	if err == nil {
-		a.Revision++
+	if err != nil {
+		return err
 	}
-	return err
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	a.Revision++
+	return nil
 }
 
 // 先锁定全部新旧资料，按 ID 升序处理跨申请共用的原件，之后才修改关联。

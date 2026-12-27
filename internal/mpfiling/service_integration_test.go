@@ -52,7 +52,7 @@ func (f *authServiceFake) QueryMiniProgramAuth(_ context.Context, _ string, id s
 	if f.onQuery != nil {
 		f.onQuery()
 	}
-	return wxopen.VerificationResult{TaskID: id, AppID: "filing_race", ApplyStatus: &f.status, TaskStatus: &f.task, OrderID: f.order, FailReason: f.fail, RefillReason: "证件号码 123456789012345678 请更正"}, f.err
+	return wxopen.VerificationResult{TaskID: id, AppID: "filing_race", ApplyStatus: &f.status, TaskStatus: &f.task, OrderID: f.order, FailReason: f.fail, RefillReason: "证件号码 123456789012345678 小明 甲市乙路 请更正"}, f.err
 }
 
 func authService(t *testing.T, r *mpfiling.Repository, s mpfiling.Scope, f *authServiceFake) (*mpfiling.Service, mpfiling.ActionInput) {
@@ -220,6 +220,11 @@ func TestFilingDeleteDuringNotice(t *testing.T) {
 	draft, err = svc.GetDraft(ctx, s)
 	if err != nil || draft.State != "refill" || draft.Refs["contact"] != "" || draft.Form.AuthData.ContactInfo.Name != "" {
 		t.Fatal("contact recovered by callback", err)
+	}
+	applicationID, _ := strconv.ParseInt(in.ID, 10, 64)
+	p, err := svc.Application(ctx, s, applicationID)
+	if err != nil || len(p.Hints) != 1 || p.Hints[0].KeyName != "认证" || strings.Contains(p.Hints[0].Error, "小明") || strings.Contains(p.Hints[0].Error, "乙路") {
+		t.Fatal("refill restored deleted contact", err)
 	}
 	f.status, f.fail = 5, "证件过期 小明 13000000000 甲市乙路"
 	if err = svc.Handle(ctx, m); err != nil {
@@ -453,5 +458,30 @@ func TestFilingCombinedSubjectReuse(t *testing.T) {
 	got, err := svc.GetDraft(ctx, admin)
 	if err != nil || got.Form.AuthData.CustomerType != 12 || got.Form.ICPSubject.BaseInfo.Type != 17 || got.Refs["subject"] != m.ID {
 		t.Fatal("platform did not resume merchant", err)
+	}
+}
+
+func TestFilingOldVerificationNotice(t *testing.T) {
+	db, r, s := filingDB(t)
+	ctx := t.Context()
+	svc, in := authService(t, r, s, &authServiceFake{})
+	testdb.Exec(t, db, "UPDATE mp_filing_application SET kind='combined',state='preparing',verify_task_id='old' WHERE id=?", in.ID)
+	d, err := r.GetDraft(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Form.AuthData.ContactInfo.Mobile = "13900000000"
+	d, err = r.SaveDraft(ctx, s, mpfiling.DraftInput{Kind: d.Kind, Step: d.Step, ID: d.ID, Revision: d.Revision, Form: d.Form})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &callback.Message{InfoType: "notify_icpfiling_verify_result", Raw: []byte("<xml><verify_appid>filing_race</verify_appid><task_id>old</task_id></xml>")}
+	if err = svc.Handle(ctx, m); err == nil || !strings.Contains(err.Error(), "核身任务不匹配") {
+		t.Fatal("old notification matched", err)
+	}
+	id, _ := strconv.ParseInt(d.ID, 10, 64)
+	p, err := svc.Application(ctx, s, id)
+	if err != nil || p.Revision != d.Revision || p.Verification != "" {
+		t.Fatal("old notification changed verification", err)
 	}
 }

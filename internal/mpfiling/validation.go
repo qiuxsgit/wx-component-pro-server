@@ -234,6 +234,21 @@ func hasIdentity(items []wxopen.AuthIdentity, name string) bool {
 	return false
 }
 
+func validatePrincipal(person wxopen.FilingPrincipal) error {
+	if strings.TrimSpace(person.Name) == "" || !mobileRE.MatchString(person.Mobile) || person.CertificateType <= 0 || strings.TrimSpace(person.CertificateNumber) == "" {
+		return invalid("请完整填写两位负责人的资料")
+	}
+	start, e1 := time.Parse("20060102", person.CertificateValidityDateStart)
+	end, e2 := time.Parse("20060102", person.CertificateValidityDateEnd)
+	if e1 != nil || start.After(time.Now()) || person.CertificateValidityDateEnd != "长期" && (e2 != nil || !end.After(time.Now().AddDate(0, 3, 0))) {
+		return invalid("负责人证件有效期须大于三个月，长期证件请填长期")
+	}
+	if !validEmail(person.Email) || !mobileRE.MatchString(person.EmergencyContact) {
+		return invalid("请核对负责人邮箱和应急联系电话")
+	}
+	return nil
+}
+
 func (svc *Service) validate(ctx context.Context, a application, p permissions, v AccountStatus, tok string) error {
 	auth := a.Form.AuthData
 	if a.Kind != "icp" {
@@ -288,24 +303,14 @@ func (svc *Service) validate(ctx context.Context, a application, p permissions, 
 	if _, ok := validatedProfile(a.Form, "subject"); !ok || sub.BaseInfo.Name != v.Subject {
 		return invalid("请补全主体资料，名称须与微信主体一致")
 	}
-	for _, slot := range []string{"subject_principal", "applet_principal"} {
-		if _, ok := validatedProfile(a.Form, slot); !ok {
-			return invalid("请完整填写两位负责人的资料")
+	for _, person := range []wxopen.FilingPrincipal{sub.PrincipalInfo, app.PrincipalInfo} {
+		if err := validatePrincipal(person); err != nil {
+			return err
 		}
 	}
 	for _, slot := range []string{"subject_front", "subject_back", "applet_front", "applet_back"} {
 		if a.Refs[slot] == "" {
 			return invalid("请上传两位负责人的证件正反面")
-		}
-	}
-	for _, person := range []wxopen.FilingPrincipal{sub.PrincipalInfo, app.PrincipalInfo} {
-		start, e1 := time.Parse("20060102", person.CertificateValidityDateStart)
-		end, e2 := time.Parse("20060102", person.CertificateValidityDateEnd)
-		if e1 != nil || start.After(time.Now()) || person.CertificateValidityDateEnd != "长期" && (e2 != nil || !end.After(time.Now().AddDate(0, 3, 0))) {
-			return invalid("负责人证件有效期须大于三个月，长期证件请填长期")
-		}
-		if !validEmail(person.Email) || !mobileRE.MatchString(person.EmergencyContact) {
-			return invalid("请核对负责人邮箱和应急联系电话")
 		}
 	}
 	if n := utf8.RuneCountInString(strings.TrimSpace(app.BaseInfo.Comment)); n < 20 || n > 200 {
