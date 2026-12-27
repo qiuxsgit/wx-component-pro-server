@@ -452,6 +452,65 @@ func TestFilingDeletedIdentityRefill(t *testing.T) {
 	}
 }
 
+func TestFilingReplacedProfileHints(t *testing.T) {
+	for _, slot := range []string{"subject", "subject_principal", "applet_principal", "legal_person", "contact"} {
+		profile := func(value string) (f wxopen.CombinedData) {
+			switch slot {
+			case "subject":
+				f.ICPSubject.BaseInfo.Address = value
+			case "subject_principal":
+				f.ICPSubject.PrincipalInfo.Name = value
+			case "applet_principal":
+				f.ICPApplets.PrincipalInfo.Name = value
+			case "legal_person":
+				f.ICPSubject.LegalPersonInfo = &wxopen.FilingLegalPerson{Name: value}
+			case "contact":
+				f.AuthData.ContactInfo.Name = value
+			}
+			return f
+		}
+		for _, mode := range []string{"edit", "reuse"} {
+			for _, stage := range []string{"refill", "preparing", "draft"} {
+				t.Run(slot+"/"+mode+"/"+stage, func(t *testing.T) {
+					a := application{State: stage, Refs: map[string]string{slot: "1"}}
+					a.Form = profile("旧值")
+					if mode == "reuse" {
+						a.useProfile(slot, slot, profile("新值"))
+					} else if err := a.edit(profile("新值")); err != nil {
+						t.Fatal(err)
+					}
+					reason := "请补充营业执照"
+					if stage == "refill" {
+						reason = "请补充旧值的证明"
+					}
+					a.authHint(reason)
+					a.redactHints()
+					wantOriginal := stage == "preparing" || stage == "draft"
+					if len(a.Hints) != 1 || strings.Contains(a.Hints[0].Error, "旧值") || (a.Hints[0].Error == reason) != wantOriginal {
+						t.Fatal("unexpected handling of WeChat feedback", a.Hints)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestFilingEmergencyContactHints(t *testing.T) {
+	for key, want := range map[string]string{
+		"icp_applets.emergency_contact":                "小程序负责人",
+		"主体紧急联系人":                                      "主体负责人",
+		"icp_applets.principal_info.emergency_contact": "小程序负责人",
+		"icp_subject.principal_info.emergency_contact": "主体负责人",
+		"小程序负责人紧急联系人":                                  "小程序负责人",
+		"主体负责人紧急联系人":                                   "主体负责人",
+		"auth_data.contact_info.mobile":                "认证联系人",
+	} {
+		if got := hintLabel(key); got != want {
+			t.Errorf("%s mapped to %s, want %s", key, got, want)
+		}
+	}
+}
+
 func TestFilingDraftRemovalKeepsFutureHints(t *testing.T) {
 	a := application{State: "draft", Refs: map[string]string{"license": "1"}}
 	a.removeSlot("license")

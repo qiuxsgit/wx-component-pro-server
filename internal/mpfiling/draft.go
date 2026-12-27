@@ -109,6 +109,11 @@ func (a *application) clearPrincipalProof(role string) {
 }
 
 func (a *application) unbind(slot string) {
+	// 补件替换后再从资料库删除旧条目时，已无法通过引用找到本申请。
+	if a.State != "draft" && a.State != "preparing" && a.Refs[slot] != "" {
+		a.RestrictHints = true
+		a.redactHints()
+	}
 	delete(a.Refs, slot)
 	delete(a.Media, slot)
 	for key := range a.Refs {
@@ -423,6 +428,7 @@ func validatedProfile(form wxopen.CombinedData, slot string) (wxopen.CombinedDat
 }
 
 func (a *application) useProfile(slot, from string, profile wxopen.CombinedData) {
+	a.unbind(slot)
 	switch slot {
 	case "subject":
 		if a.Kind == "combined" {
@@ -454,10 +460,6 @@ func (a *application) useProfile(slot, from string, profile wxopen.CombinedData)
 }
 
 func (a *application) removeSlot(slot string) {
-	if a.State != "draft" && a.State != "preparing" && a.Refs[slot] != "" {
-		a.RestrictHints = true
-		a.redactHints()
-	}
 	a.unbind(slot)
 	if slot == "subject" {
 		a.clearSubjectLinks(a.Form, &a.Form)

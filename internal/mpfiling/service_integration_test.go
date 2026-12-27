@@ -185,6 +185,74 @@ func TestFilingServiceAbandoned(t *testing.T) {
 	}
 }
 
+func TestFilingDeleteReplacedContact(t *testing.T) {
+	for _, mode := range []string{"edit", "reuse"} {
+		t.Run(mode, func(t *testing.T) {
+			db, r, s := filingDB(t)
+			testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
+			ctx := t.Context()
+			f := &authServiceFake{status: 3}
+			svc, in := authService(t, r, s, f)
+			if _, err := svc.Action(ctx, s, in); err != nil {
+				t.Fatal(err)
+			}
+			o, err := svc.Refresh(ctx, s)
+			if err != nil || o.Current == nil || o.Current.State != "refill" || o.Current.Draft == nil || len(o.Current.Hints) != 1 || !strings.Contains(o.Current.Hints[0].Error, "请更正") {
+				t.Fatal("missing original refill advice", err)
+			}
+			d := o.Current.Draft
+			old, err := strconv.ParseInt(d.Refs["contact"], 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			workspace := s
+			workspace.AppID, workspace.Ownership = "", ""
+			next := mpfiling.DraftInput{Kind: d.Kind, Step: d.Step, ID: d.ID, Revision: d.Revision, Form: d.Form}
+			contact := wxopen.AuthContact{Name: "小红", Mobile: "13800000001", Email: "new@example.org"}
+			if mode == "reuse" {
+				material := mpfiling.MaterialInput{Slot: "contact"}
+				material.Form.AuthData.ContactInfo = contact
+				m, err := svc.AddMaterial(ctx, workspace, material)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next.Reuse = map[string]string{"contact": m.ID}
+			} else {
+				next.Form.AuthData.ContactInfo = contact
+			}
+			saved, err := svc.SaveDraft(ctx, s, next)
+			if err != nil || saved.Refs["contact"] == "" || saved.Refs["contact"] == d.Refs["contact"] || saved.Form.AuthData.ContactInfo.Name != contact.Name {
+				t.Fatal("replacement was not bound", err)
+			}
+			box, err := secretbox.New(strings.Repeat("ab", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSnapshot := func() {
+				t.Helper()
+				var encrypted string
+				if err := db.QueryRow("SELECT snapshot_enc FROM mp_filing_application WHERE id=?", d.ID).Scan(&encrypted); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := box.Open(encrypted)
+				if err != nil || !strings.Contains(raw, contact.Name) || strings.Contains(raw, "小明") || strings.Contains(raw, "乙路") {
+					t.Error("snapshot retained obsolete details", err)
+				}
+			}
+			checkSnapshot()
+			if err := svc.DeleteMaterial(ctx, workspace, old); err != nil {
+				t.Fatal(err)
+			}
+			queries := f.query
+			o, err = svc.Refresh(ctx, s)
+			if err != nil || f.query <= queries || o.Current == nil || len(o.Current.Hints) != 1 || o.Current.Hints[0].KeyName != "认证" || strings.Contains(o.Current.Hints[0].Error, "小明") || strings.Contains(o.Current.Hints[0].Error, "乙路") {
+				t.Error("re-query restored obsolete contact in refill hint", err)
+			}
+			checkSnapshot()
+		})
+	}
+}
+
 func TestFilingDeleteDuringNotice(t *testing.T) {
 	db, r, s := filingDB(t)
 	testdb.Exec(t, db, "UPDATE authorizer SET func_ids='[18,30,31]' WHERE appid=?", s.AppID)
