@@ -316,11 +316,22 @@ func TestPersonalMCPProfile(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	testdb.Exec(t, db, "UPDATE tenant_member SET role=3 WHERE id=977651")
-	if got := call(writer, read, args, true); got != "FORBIDDEN" {
-		t.Fatal(got)
+	// 降级后重新按成员权限注册工具，旧客户端即使记住名称也不能继续调用。
+	if w := send(writer, "tools/list", "{}"); w.Code != 200 || !strings.Contains(w.Body.String(), `"tools":`) ||
+		strings.Contains(w.Body.String(), read) || strings.Contains(w.Body.String(), update) {
+		t.Fatal(w.Code, w.Body)
 	}
-	if got := call(writer, update, change, true); got != "FORBIDDEN" {
-		t.Fatal(got)
+	for name, params := range map[string]string{read: args, update: strings.Replace(change, `"version":1`, `"version":4`, 1)} {
+		w := send(writer, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, params))
+		var out struct {
+			Error struct {
+				Code    int
+				Message string
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Error.Code != -32602 || out.Error.Message != fmt.Sprintf("unknown tool %q", name) {
+			t.Fatalf("降级后调用 %s: %d %s", name, w.Code, w.Body)
+		}
 	}
 	if err := s.Revoke(ctx, a, writerToken.ID); err != nil {
 		t.Fatal(err)

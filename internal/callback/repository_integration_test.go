@@ -5,16 +5,12 @@ package callback_test
 import (
 	"context"
 	"database/sql"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
-
-	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
 // 本文件专盯 InsertOrReclaim 的四条撞键分支与那条 CAS 抢占 —— 它们全在 SQL 里，
@@ -27,27 +23,6 @@ import (
 //
 // 目标库要先跑过 sqls/develop/develop.sql。**不要指向生产库**：
 // 每个用例都会按自己的幂等键前缀清行。
-
-// testDSNEnv 是测试库连接串的环境变量名。没配就整包跳过 ——
-// 让 `go test -tags integration ./...` 在没有库的机器上是跳过而不是红。
-const testDSNEnv = "WXC_TEST_DSN"
-
-func openTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv(testDSNEnv)
-	if dsn == "" {
-		t.Skipf("未设置 %s，跳过集成测试", testDSNEnv)
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open() error = %v", err)
-	}
-	if err := db.PingContext(context.Background()); err != nil {
-		t.Fatalf("连不上测试库: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
 
 // newIntegrationRepo 建一个真连库的仓储，并把本用例可能留下的行先清掉。
 // 取号走 local 计数器不行（它从 1 开始会撞满整张表的主键），所以按当前 MAX(id) 起步。
@@ -63,13 +38,7 @@ func newIntegrationRepo(t *testing.T, db *sql.DB, keyPrefix string) *callback.Re
 	clean()
 	t.Cleanup(clean)
 
-	var maxID int64
-	if err := db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM callback_event`).Scan(&maxID); err != nil {
-		t.Fatalf("读 MAX(id) 失败: %v", err)
-	}
-	// offset 从 MAX(id)+1 起：local 计数器每次测试从 0 开始 INCR，
-	// 不抬起点就会撞上已有行的主键。
-	return callback.NewRepository(db, idgen.New(cache.NewLocal(), maxID+1, 1))
+	return callback.NewRepository(db, testdb.IDGen(t, db, "callback_event"))
 }
 
 func newTestEvent(key string, status int8) *callback.Event {
@@ -87,7 +56,7 @@ func newTestEvent(key string, status int8) *callback.Event {
 
 // 首次插入 → ModeFresh，且 id 被回填。
 func TestInsertOrReclaimFreshInsert(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db, "itest-fresh:")
 	ctx := context.Background()
 
@@ -107,7 +76,7 @@ func TestInsertOrReclaimFreshInsert(t *testing.T) {
 // 撞键后的四条分支：received / succeeded / skipped 一律 ModeSkip，
 // 只有 failed 才 ModeReclaimed 并复用原行 id。
 func TestInsertOrReclaimBranchesByExistingStatus(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -188,7 +157,7 @@ func TestInsertOrReclaimBranchesByExistingStatus(t *testing.T) {
 // 这是这段 SQL 唯一真正难写对的地方，也是全仓唯一允许用 RowsAffected 判命中的理由 ——
 // 没有它，多实例部署下一条重推会被两台机器同时处理。
 func TestInsertOrReclaimCASAllowsOnlyOneWinner(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db, "itest-cas:")
 	ctx := context.Background()
 
@@ -239,7 +208,7 @@ func TestInsertOrReclaimCASAllowsOnlyOneWinner(t *testing.T) {
 
 // 状态筛选要能筛出 skipped —— 管理端「有商户漏配下推」那条告警全靠它。
 func TestListFiltersSkippedStatus(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db, "itest-list:")
 	ctx := context.Background()
 

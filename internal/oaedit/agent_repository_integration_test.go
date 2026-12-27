@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -199,9 +200,18 @@ func TestAgentLifecycle(t *testing.T) {
 		t.Fatalf("delete stopped Agent: %v", err)
 	}
 
+	// 公共片段会随种子升级。按本库写作快照找出四项等长技能能容纳的最大长度，
+	// 保证当前人设能启用，扩展人设后才超限。
+	const skillCount = 4
+	snapshot := before.Prompts
+	skillSize := sort.Search(4000, func(i int) bool {
+		body := strings.Repeat("字", i+1)
+		snapshot.Skills = map[string]string{"write": strings.Repeat(body+"\n\n", skillCount-1) + body}
+		return errors.Is(validateAgentLength(snapshot, "write"), ErrPromptTooLong)
+	})
 	var skillIDs []string
-	for i := 0; i < 4; i++ {
-		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能"+strconv.Itoa(i), strings.Repeat("字", 3550))
+	for i := 0; i < skillCount; i++ {
+		skill, err := repo.SaveAsset(ctx, 0, "skill", "长技能"+strconv.Itoa(i), strings.Repeat("字", skillSize))
 		if err != nil {
 			t.Fatal(err)
 		}

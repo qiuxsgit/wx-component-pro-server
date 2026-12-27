@@ -7,16 +7,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql"
-
-	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
-	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
 // 本文件专盯 Repository 的「先查后写」与撞唯一键转 UPDATE —— 两者都是数据库行为，
@@ -30,26 +26,7 @@ import (
 //
 // 目标库要先跑过 sqls/develop/develop.sql。**不要指向生产库**。
 
-const testDSNEnv = "WXC_TEST_DSN"
-
 const repoAppID = "wxdispatchitest01"
-
-func openTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv(testDSNEnv)
-	if dsn == "" {
-		t.Skipf("未设置 %s，跳过集成测试", testDSNEnv)
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open() error = %v", err)
-	}
-	if err := db.PingContext(context.Background()); err != nil {
-		t.Fatalf("连不上测试库: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
 
 // newIntegrationRepo 建一个真连库的仓储，并清掉本用例的测试行。
 // 取号起点抬到当前 MAX(id)+1：local 计数器每次从 0 开始，不抬就会撞主键。
@@ -65,16 +42,12 @@ func newIntegrationRepo(t *testing.T, db *sql.DB) *dispatch.Repository {
 	clean()
 	t.Cleanup(clean)
 
-	var maxID int64
-	if err := db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM authorizer_endpoint`).Scan(&maxID); err != nil {
-		t.Fatalf("读 MAX(id) 失败: %v", err)
-	}
-	return dispatch.NewRepository(db, idgen.New(cache.NewLocal(), maxID+1, 1))
+	return dispatch.NewRepository(db, testdb.IDGen(t, db, "authorizer_endpoint"))
 }
 
 // 无行时 Get 返回 ErrNoEndpoint，而不是零值行或 sql.ErrNoRows。
 func TestRepositoryGetOnMissingRow(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 
 	if _, err := repo.Get(context.Background(), repoAppID); !errors.Is(err, dispatch.ErrNoEndpoint) {
@@ -85,7 +58,7 @@ func TestRepositoryGetOnMissingRow(t *testing.T) {
 // 先查后写：第一次 Save 走 INSERT（created=true 且取了号），
 // 第二次走 UPDATE（created=false、不取号、**不碰 secret_enc**）。
 func TestRepositorySaveInsertThenUpdate(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 	ctx := context.Background()
 
@@ -162,7 +135,7 @@ func TestRepositorySaveInsertThenUpdate(t *testing.T) {
 // 断言两件事：created=true 恰好一个（否则会有人拿到一个没落库的明文密钥），
 // 且库里只有一行（否则唯一键或回查逻辑没生效）。
 func TestRepositorySaveRecoversFromDuplicateKey(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 	ctx := context.Background()
 
@@ -213,7 +186,7 @@ func TestRepositorySaveRecoversFromDuplicateKey(t *testing.T) {
 
 // SaveSecret 只改密钥列，不动地址与启用状态。
 func TestRepositorySaveSecretOnlyTouchesSecret(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 	ctx := context.Background()
 
@@ -245,7 +218,7 @@ func TestRepositorySaveSecretOnlyTouchesSecret(t *testing.T) {
 // 无行时 SaveSecret / Delete 返回 ErrNoEndpoint —— 让调用方能把
 // 「本来就没有」和「删掉了」区分开，而不是一律回成功。
 func TestRepositorySaveSecretAndDeleteOnMissingRow(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 	ctx := context.Background()
 
@@ -258,7 +231,7 @@ func TestRepositorySaveSecretAndDeleteOnMissingRow(t *testing.T) {
 }
 
 func TestRepositoryDelete(t *testing.T) {
-	db := openTestDB(t)
+	db := testdb.Open(t)
 	repo := newIntegrationRepo(t, db)
 	ctx := context.Background()
 
@@ -285,7 +258,7 @@ func TestPlatformTogglePreservesTenantDestinationPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	svc := dispatch.NewService(newIntegrationRepo(t, openTestDB(t)), box)
+	svc := dispatch.NewService(newIntegrationRepo(t, testdb.Open(t)), box)
 	for i, step := range []struct {
 		save                func(context.Context, string, string, bool) (*dispatch.SaveResult, error)
 		url                 string

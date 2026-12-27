@@ -296,8 +296,9 @@ func TestReplaceRolePermissions(t *testing.T) {
 		t.Fatalf("RolePermissions() = %v, %v, want %v", got, err, want)
 	}
 	// 只动 user，admin 保持默认。
-	if adm, _ := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); len(adm) != 17 {
-		t.Errorf("admin 权限被波及：%v", adm)
+	defaults := tenantperm.Defaults(tenantperm.RoleAdmin)
+	if adm, err := e.tenants.RolePermissions(ctx, tn.ID, tenantperm.RoleAdmin); err != nil || !reflect.DeepEqual(adm, defaults) {
+		t.Errorf("admin 权限被波及：got %v, %v, want %v", adm, err, defaults)
 	}
 
 	if ok, err := e.tenants.HasPermission(ctx, tn.ID, tenantperm.RoleUser, tenantperm.MPRelease); err != nil || !ok {

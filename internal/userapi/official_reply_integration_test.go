@@ -5,6 +5,7 @@ package userapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -97,11 +98,15 @@ func TestOfficialReplyAPI(t *testing.T) {
 	if cfg, err := repo.Get(t.Context(), 940961, app); err != nil || cfg.Version != 2 || cfg.Enabled || len(cfg.Rules) != 1 {
 		t.Fatal("lost disabled rules", cfg, err)
 	}
+	// 先恢复启用，确保解绑后无法命中是因为归属失效。
+	check("PUT", "", strings.Replace(body, `"version":0`, `"version":2`, 1), 200)
 	if _, err := authorizer.NewRepository(db, ids).UnbindOwnership(t.Context(), app, 940961); err != nil {
 		t.Fatal(err)
 	}
-	var n int
-	if err := db.QueryRow("SELECT COUNT(*) FROM official_reply WHERE authorizer_appid=?", app).Scan(&n); err != nil || n != 0 {
-		t.Fatal(n, err)
+	if _, err := repo.Get(t.Context(), 940961, app); !errors.Is(err, tenant.ErrNotFound) {
+		t.Fatalf("解绑后读取回复规则：%v", err)
+	}
+	if cfg, err := repo.Live(t.Context(), 940961, app, "gh_test"); err != nil || cfg.Enabled || len(cfg.Rules) != 0 {
+		t.Fatalf("解绑后仍可触发回复：%+v, %v", cfg, err)
 	}
 }

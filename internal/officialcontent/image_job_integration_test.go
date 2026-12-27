@@ -117,7 +117,7 @@ func setupImageJob(t *testing.T, allowUpload bool, started, resume chan struct{}
 	jobs := ImageJobs{
 		Content: content, Credits: wallet,
 		Model: func(context.Context) (oaedit.SelectedImageModel, error) {
-			return oaedit.SelectedImageModel{ID: 3, Name: "Seedream", Model: "doubao-seedream-4-0-250828",
+			return oaedit.SelectedImageModel{ID: 3, Name: "Seedream", Model: "doubao-seedream-4-0-250828", Adapter: "seedream",
 				Endpoint: server.URL + "/images/generations", Key: "test", HTTPClient: server.Client(),
 				Spec: oaedit.ImageSpec{Width: 2, Height: 3}, Meter: oaedit.ImageCount}, nil
 		},
@@ -187,7 +187,7 @@ func TestImageJobDeduplicatesAndReleasesFailedSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := waitImageJob(t, jobs, scope, job.ID)
-	if done.State != "failed" || done.ChargedPoints != 0 || done.AssetID != 0 {
+	if done.State != "failed" || done.Failure != "图片已生成，保存失败，请重试" || done.ChargedPoints != 0 || done.AssetID != 0 {
 		t.Fatalf("job=%+v", done)
 	}
 	duplicate, err := jobs.Start(t.Context(), scope, 7, input)
