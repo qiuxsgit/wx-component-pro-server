@@ -22,6 +22,10 @@ import (
 // [重要] 代码模板库归**平台区**不归账号区（设计 §6）：它用 component_access_token，
 // 是服务商级能力，不属于任何单个授权方。账号区的发布页只是去引用模板库里的条目。
 func (a *API) registerPlatformOps(g *gin.RouterGroup) {
+	g.GET("/platform/domains/:kind", a.platformDomains)
+	g.GET("/platform/domains/business/confirm-file", a.platformDomainFile)
+	a.write(g, http.MethodPost, "/platform/domains/:kind", oplog.ActionPlatformDomainChange, a.platformDomains)
+	a.write(g, http.MethodPost, "/platform/domains/publish", oplog.ActionPlatformDomainPublish, a.publishPlatformDomains)
 	g.GET("/platform/template-projects", a.platformTemplateProjects)
 	a.write(g, http.MethodPost, "/platform/template-projects", oplog.ActionPlatformTemplateProjectCreate, a.platformCreateTemplateProject)
 	a.write(g, http.MethodPut, "/platform/template-projects/:id/visibility", oplog.ActionPlatformTemplateProjectVisibility, a.platformSaveTemplateProjectScope)

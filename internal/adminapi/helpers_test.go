@@ -26,6 +26,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
@@ -55,6 +56,7 @@ const testMaxPageSize = 200
 
 // testEnv 描述一次测试要造出的世界。
 type testEnv struct {
+	oplog oplog.Writer
 	// initialized 决定 fakeSetup 表现为「已初始化」还是「等待初始化」。
 	initialized bool
 	// setupToken 是有效的初始 token 明文；非空时其 SHA-256 摘要会预置进缓存。
@@ -607,6 +609,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	}
 
 	api := adminapi.New(adminapi.Deps{
+		Oplog:             env.oplog,
 		Setup:             &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
 		Users:             users,
 		Registry:          reg,
@@ -874,4 +877,17 @@ func (*fakeMPDev) ChangeCategory(ctx context.Context, appID, action string, in w
 
 func (*fakeMPDev) UploadCategoryFile(ctx context.Context, appID, name string, file io.Reader) (string, error) {
 	return "temp", nil
+}
+
+func (*fakeMPDev) ComponentDomains(_ context.Context, _ string, _ mpdev.ComponentDomainChange) (*wxopen.ComponentDomains, error) {
+	return &wxopen.ComponentDomains{Testing: []string{}}, nil
+}
+func (*fakeMPDev) DomainConfirmFile(context.Context) (*wxopen.DomainFile, error) {
+	return &wxopen.DomainFile{FileName: "check.txt", FileContent: "secret"}, nil
+}
+func (*fakeMPDev) PublishComponentDomains(context.Context, mpdev.PublishInput) (*mpdev.PublishResult, error) {
+	out := new(mpdev.PublishResult)
+	out.Server.Status = "unknown"
+	out.Business.Status = "not_run"
+	return out, nil
 }

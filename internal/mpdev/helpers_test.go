@@ -131,6 +131,7 @@ func (f fakeAuthToken) Token(context.Context, string) (string, error) { return f
 
 // fakeWx 记录调用并返回预置结果。零值表示"调用成功、返回零值"。
 type fakeWx struct {
+	componentDomain func(token, kind, action string, d []string, both bool) (*wxopen.ComponentDomains, error)
 	mpdev.ProfileClient
 	commitErr     error
 	commitCalls   int
@@ -330,4 +331,11 @@ func (*fakeWx) ChangeCategory(ctx context.Context, appID, action string, in wxop
 
 func (*fakeWx) UploadCategoryFile(ctx context.Context, appID, name string, file io.Reader) (string, error) {
 	return "temp", nil
+}
+
+func (f *fakeWx) ModifyComponentDomains(_ context.Context, token, kind, action string, d []string, both bool) (*wxopen.ComponentDomains, error) {
+	return f.componentDomain(token, kind, action, d, both)
+}
+func (*fakeWx) DomainConfirmFile(context.Context, string) (*wxopen.DomainFile, error) {
+	return &wxopen.DomainFile{FileName: "check.txt", FileContent: "secret"}, nil
 }

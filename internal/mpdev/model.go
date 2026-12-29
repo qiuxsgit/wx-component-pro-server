@@ -52,6 +52,8 @@ type AuthorizerTokenProvider interface {
 // WxClient 是本域用到的全部微信接口。收成接口是为了让 service 层能用 fake 单测，
 // 不真打微信服务器（*wxopen.Client 天然满足）。
 type WxClient interface {
+	ModifyComponentDomains(ctx context.Context, token, kind, action string, domains []string, together bool) (*wxopen.ComponentDomains, error)
+	DomainConfirmFile(ctx context.Context, token string) (*wxopen.DomainFile, error)
 	ProfileClient
 	Categories(ctx context.Context, token string) (*wxopen.CategoryList, error)
 	CategoryOptions(ctx context.Context, token string) ([]wxopen.CategoryOption, error)

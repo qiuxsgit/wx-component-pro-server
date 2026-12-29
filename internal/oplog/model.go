@@ -13,6 +13,8 @@ const (
 
 // 没有对应权限点的操作使用固定动作名。
 const (
+	ActionPlatformDomainChange              = "platform.domain.change"
+	ActionPlatformDomainPublish             = "platform.domain.publish"
 	ActionPlatformOwnershipMove             = "platform.ownership.move"
 	ActionPlatformReconcile                 = "platform.reconcile"
 	ActionPlatformTemplateAdd               = "platform.template.add"
