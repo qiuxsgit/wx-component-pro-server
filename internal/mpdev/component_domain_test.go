@@ -64,13 +64,14 @@ func TestComponentDomainChange(t *testing.T) {
 		{"server", []string{da}, snapshot{}}, {"server", []string{da}, snapshot{Testing: []string{da}, Published: before.Published}},
 		{"server", []string{da}, snapshot{Testing: before.Testing, Published: []string{da}}},
 		{"server", nil, before}, {"business", []string{"a.cn:443"}, before},
+		{"business", []string{"https://a.cn:443/"}, before}, {"business", []string{"wss://a.cn"}, before},
 	} {
 		_, err := svc.ComponentDomains(ctx, v.kind, mpdev.ComponentDomainChange{Action: "set", Domains: v.d, Expected: v.expected, IncludePublished: &together})
 		if err == nil {
 			t.Fatal(v)
 		}
 	}
-	for _, bad := range []string{"a.cn:0", "a.cn:65536", "a.cn:+1", "127.0.0.1", "a.cn/b", "*.a.cn", "https://a.cn", "a.cn?b", "a.cn;b.cn", "a..cn"} {
+	for _, bad := range []string{"a.cn:0", "a.cn:65536", "a.cn:+1", "127.0.0.1", "a.cn/b", "*.a.cn", "https://a.cn/path", "https://a.cn?x", "https://user@a.cn", "a.cn?b", "a.cn;b.cn", "a..cn"} {
 		_, err := svc.ComponentDomains(ctx, "server", mpdev.ComponentDomainChange{Action: "add", Domains: []string{bad}, IncludePublished: &together})
 		if err == nil {
 			t.Fatal(bad)
@@ -85,6 +86,63 @@ func TestComponentDomainChange(t *testing.T) {
 		if err == nil {
 			t.Fatal(k)
 		}
+	}
+}
+
+func TestComponentDomainMixedFormats(t *testing.T) {
+	for _, input := range []string{"gateway.example.cn", "https://Gateway.example.cn/"} {
+		t.Run(input, func(t *testing.T) {
+			both := true
+			writes := 0
+			wx := &fakeWx{componentDomain: func(_, kind, action string, domains []string, together bool) (*snapshot, error) {
+				if action != "get" {
+					writes++
+					if kind != "server" || action != "add" || !together || !slices.Equal(domains, []string{"gateway.example.cn"}) {
+						t.Fatal(kind, action, domains, together)
+					}
+					return &snapshot{}, nil
+				}
+				list := []string{"a.cn", "https://B.cn/", "b.cn", "wss://socket.example.cn:443"}
+				if writes > 0 {
+					list = append(list, "https://gateway.example.cn/")
+				}
+				return &snapshot{Testing: list, Published: list}, nil
+			}}
+			got, err := newService(t, wx, nil).ComponentDomains(t.Context(), "server", mpdev.ComponentDomainChange{
+				Action: "add", Domains: []string{input}, IncludePublished: &both,
+			})
+			want := []string{"a.cn", "b.cn", "socket.example.cn:443", "gateway.example.cn"}
+			if err != nil || writes != 1 || !slices.Equal(got.Testing, want) || !slices.Equal(got.Published, want) {
+				t.Fatal(got, err, writes)
+			}
+		})
+	}
+}
+
+func TestPublishComponentDomainsMixedFormats(t *testing.T) {
+	writes := 0
+	wx := &fakeWx{componentDomain: func(_, kind, action string, domains []string, both bool) (*snapshot, error) {
+		if kind == "business" {
+			return &snapshot{Testing: []string{"https://shop.cn/"}, Published: []string{"shop.cn"}}, nil
+		}
+		if action != "get" {
+			writes++
+			if action != "set" || !both || !slices.Equal(domains, []string{da, db}) {
+				t.Fatal(action, domains, both)
+			}
+		}
+		out := &snapshot{Testing: []string{"https://a.cn/", db}, Published: []string{da}}
+		if writes > 0 {
+			out.Published = []string{da, "https://b.cn"}
+		}
+		return out, nil
+	}}
+	got, err := newService(t, wx, nil).PublishComponentDomains(t.Context(), mpdev.PublishInput{
+		Server:   snapshot{Testing: []string{da, db}, Published: []string{da}},
+		Business: snapshot{Testing: []string{"shop.cn"}, Published: []string{"shop.cn"}},
+	})
+	if err != nil || writes != 1 || got.Server.Status != "published" || got.Business.Status != "unchanged" {
+		t.Fatal(got, err, writes)
 	}
 }
 

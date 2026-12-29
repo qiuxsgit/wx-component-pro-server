@@ -122,13 +122,43 @@ func matchesDomains(current, expected wxopen.ComponentDomains, both bool) bool {
 	return same(current.Testing, expected.Testing) && (!both || same(current.Published, expected.Published))
 }
 
-func validateDomains(kind string, list []string) error {
+// 微信开放平台已有记录可能包含协议和根路径，服务商接口只提交主机和显式端口。
+func componentHosts(kind string, list []string) []string {
+	if list == nil {
+		return nil
+	}
+	hosts := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, value := range list {
+		host := strings.ToLower(strings.TrimSpace(value))
+		if strings.HasPrefix(host, "https://") {
+			host = strings.TrimPrefix(host, "https://")
+		} else if kind == "server" {
+			host = strings.TrimPrefix(host, "wss://")
+		}
+		host = strings.TrimSuffix(host, "/")
+		if !seen[host] {
+			seen[host] = true
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+func checkDomainCount(kind string, list []string) error {
 	limit := 1000
 	if kind == "business" {
 		limit = 300
 	}
 	if len(list) == 0 || len(list) > limit {
 		return fmt.Errorf("%w：请提交 1 至 %d 个域名", ErrDomainInvalid, limit)
+	}
+	return nil
+}
+
+func validateDomains(kind string, list []string) error {
+	if err := checkDomainCount(kind, list); err != nil {
+		return err
 	}
 	for _, d := range list {
 		if !validComponentDomain(kind, strings.ToLower(d)) {
@@ -148,6 +178,7 @@ func (s *Service) ComponentDomains(ctx context.Context, kind string, in Componen
 			if in.IncludePublished == nil {
 				return ErrDomainInvalid
 			}
+			in.Domains = componentHosts(kind, in.Domains)
 			if err := validateDomains(kind, in.Domains); err != nil {
 				return err
 			}
@@ -183,11 +214,11 @@ func (s *Service) ComponentDomains(ctx context.Context, kind string, in Componen
 			target.Published = change(current.Published)
 		}
 		if in.Action == "add" {
-			if err := validateDomains(kind, target.Testing); err != nil {
+			if err := checkDomainCount(kind, target.Testing); err != nil {
 				return err
 			}
 			if both {
-				if err := validateDomains(kind, target.Published); err != nil {
+				if err := checkDomainCount(kind, target.Published); err != nil {
 					return err
 				}
 			}
@@ -225,6 +256,8 @@ func (s *Service) readDomains(ctx context.Context, token, kind string) (*wxopen.
 	if err != nil {
 		return nil, domainAPIError(err, token, out)
 	}
+	out.Testing = componentHosts(kind, out.Testing)
+	out.Published = componentHosts(kind, out.Published)
 	redactInvalid(out.Invalid, token)
 	return out, nil
 }
