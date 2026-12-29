@@ -241,8 +241,6 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 // unconfirmed amounts as yuan or mix them with daily publisher_income.
 func settlements(f Filter, route string, accounts []Account) Result {
 	r := newResult(f)
-	r.Message = "结算金额单位待核实"
-	r.State = "partial"
 	if strings.Contains(route, "totals/") {
 		return r
 	}

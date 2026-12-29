@@ -99,12 +99,15 @@ func TestSettlementsOverlap(t *testing.T) {
 	a := testAccount(f)
 	a.Days = append(a.Days, Day{Date: "2026-12-01", Kind: "settlements", State: "ok", Groups: map[string][]Item{"settlements": {v, v}}})
 	r := report(f, "ads/settlements", []Account{a})
-	if r.Total != 1 || r.Items[0].Labels["status"] != "已结算" {
+	if r.Total != 1 || r.State != "ok" || r.Message != "" || r.Items[0].Labels["status"] != "已结算" {
 		t.Fatalf("%+v", r)
 	}
 	b, _ := json.Marshal(r)
 	if strings.Contains(string(b), "193003") {
 		t.Fatal("unverified amount leaked")
+	}
+	if totals := report(f, "ads/settlement-totals/revenue", []Account{a}); totals.Message != "" || totals.Value != nil || totals.State != "empty" {
+		t.Fatalf("unexpected totals: %+v", totals)
 	}
 	f.End = "2026-12-22"
 	if report(f, "ads/settlements", []Account{a}).Total != 0 {
