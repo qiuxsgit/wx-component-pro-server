@@ -59,6 +59,7 @@ const (
 	ActionInvitationAccept                  = "invitation.accept"
 	ActionInvitationDecline                 = "invitation.decline"
 	ActionRolePermissionsUpdate             = "role.permissions.update"
+	ActionOpenAccountDelete                 = "open_account.delete"
 	ActionOpenAccountRename                 = "open_account.rename"
 	ActionOpenAccountRefresh                = "open_account.refresh"
 	ActionOpenAccountCreate                 = "open_account.create"

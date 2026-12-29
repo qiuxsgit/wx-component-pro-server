@@ -27,6 +27,7 @@ type OpenAccountService interface {
 type OpenAccountStore interface {
 	List(context.Context, int64, []string, bool) ([]openaccount.Group, []openaccount.Relation, error)
 	Rename(context.Context, int64, int64, string) error
+	Delete(context.Context, int64, int64) error
 }
 
 func (a *API) registerOpenAccounts(g *gin.RouterGroup) {
@@ -37,6 +38,7 @@ func (a *API) registerOpenAccounts(g *gin.RouterGroup) {
 	const base = "/tenants/:tid/authorizers/:appid/open-account/"
 	a.reg(g, "GET", list, PermMember, "", a.listOpenAccounts)
 	a.reg(g, "PUT", list+"/:id", PermOwner, oplog.ActionOpenAccountRename, a.renameOpenAccount)
+	a.reg(g, "DELETE", list+"/:id", PermOwner, oplog.ActionOpenAccountDelete, a.deleteOpenAccount)
 	a.reg(g, "POST", base+"refresh", PermCustom, oplog.ActionOpenAccountRefresh, a.changeOpenAccount("refresh"))
 	a.reg(g, "POST", base+"create", tenantperm.OpenAccountManage, oplog.ActionOpenAccountCreate, a.changeOpenAccount("create"))
 	a.reg(g, "POST", base+"bind", tenantperm.OpenAccountManage, oplog.ActionOpenAccountBind, a.changeOpenAccount("bind"))
@@ -145,6 +147,27 @@ func (a *API) renameOpenAccount(c *gin.Context) {
 	}
 	oplog.SetDetail(c, gin.H{"group_id": c.Param("id")})
 	err := a.deps.OpenGroups.Rename(c.Request.Context(), tenantID(c), id, strings.TrimSpace(body.Name))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tenant.ErrNotFound
+	}
+	finish(c, err)
+}
+
+func (a *API) deleteOpenAccount(c *gin.Context) {
+	if c.GetHeader("X-Workspace-Request") != "1" {
+		httpx.ErrorL(c, 400, "请在工作台内操作")
+		return
+	}
+	id, ok := parseID(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	oplog.SetDetail(c, gin.H{"group_id": c.Param("id")})
+	err := a.deps.OpenGroups.Delete(c.Request.Context(), tenantID(c), id)
+	if errors.Is(err, openaccount.ErrInUse) {
+		httpx.ErrorL(c, 409, err.Error())
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = tenant.ErrNotFound
 	}

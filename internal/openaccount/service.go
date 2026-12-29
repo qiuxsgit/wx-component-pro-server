@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrInUse      = errors.New("该开放平台账号仍有绑定或待核实的微信账号，请先核实或解绑")
 	ErrChanged    = errors.New("账号归属或绑定关系已变化，请刷新")
 	ErrPermission = errors.New("缺少开放平台账号管理权限，请重新授权")
 	ErrBusy       = errors.New("该账号正在核实")
@@ -154,8 +155,11 @@ func (s *Service) Apply(ctx context.Context, scope Scope, in Change) (Snapshot, 
 	pending.State = "pending"
 	pending.previous = actual
 	pending.action = in.Action
-	if in.Action == "create" {
+	switch in.Action {
+	case "create":
 		pending.name = in.Name
+	case "bind":
+		pending.OpenAppID = in.OpenAppID
 	}
 	pending, err = s.repo.save(ctx, sc, current, pending, groupInfo{})
 	if err != nil {

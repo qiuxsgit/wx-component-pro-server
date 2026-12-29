@@ -2,6 +2,7 @@ package userapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
@@ -21,11 +22,12 @@ import (
 
 type openProbe struct {
 	OpenAccountStore
-	uid     *int64
-	apps    []string
-	tenant  int64
-	owner   bool
-	changes []openaccount.Change
+	uid       *int64
+	apps      []string
+	tenant    int64
+	owner     bool
+	changes   []openaccount.Change
+	deleteErr error
 }
 
 func (p *openProbe) ListProfilesForTenant(_ context.Context, _ int64, uid *int64) ([]authorizer.TenantSummary, error) {
@@ -59,6 +61,46 @@ func (p *openProbe) Apply(_ context.Context, sc openaccount.Scope, in openaccoun
 
 func (p *openProbe) Rename(context.Context, int64, int64, string) error {
 	return nil
+}
+
+func (p *openProbe) Delete(_ context.Context, tid, id int64) error {
+	if tid != 1 || id != 99 {
+		return sql.ErrNoRows
+	}
+	return p.deleteErr
+}
+
+func TestOpenAccountDelete(t *testing.T) {
+	f := newFixture(t)
+	f.router = gin.New()
+	header := "1"
+	f.router.Use(func(c *gin.Context) { c.Request.Header.Set("X-Workspace-Request", header) })
+	scopes := &scopeData{role: tenantperm.RoleAdmin, granted: true, status: tenant.StatusActive, owner: 1}
+	p := &openProbe{}
+	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Ownership: scopes, OpenGroups: p, OpenAccounts: p, Oplog: f.logs})
+	a.Register(f.router.Group("/api/v1"))
+	sid := f.loginSMS(t)
+	check := func(id string, code int) {
+		t.Helper()
+		res, _ := f.request(t, "DELETE", "/tenants/1/open-accounts/"+id, "", sid)
+		if res.Code != code {
+			t.Fatalf("got %+v, want %d", res, code)
+		}
+	}
+	check("99", 403)
+	scopes.role = tenantperm.RoleOwner
+	header = ""
+	check("99", 400)
+	header = "1"
+	check("98", 404)
+	p.deleteErr = openaccount.ErrInUse
+	check("99", 409)
+	p.deleteErr = nil
+	check("99", 200)
+	last := f.logs.rows[len(f.logs.rows)-1]
+	if last.Action != "open_account.delete" || last.Detail["group_id"] != "99" {
+		t.Fatal(last)
+	}
 }
 
 func TestOpenAccountScope(t *testing.T) {

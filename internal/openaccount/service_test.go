@@ -134,7 +134,7 @@ func TestOpenAccountRecovery(t *testing.T) {
 	f.target = ""
 	f.late = true
 	apply(Change{Action: "bind", OpenAppID: "D"}, ErrChanged)
-	if f.b.State != "pending" {
+	if f.b.State != "pending" || f.b.OpenAppID != "D" {
 		t.Fatal("late commit")
 	}
 }

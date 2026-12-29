@@ -89,6 +89,15 @@ func (r *Repository) save(ctx context.Context, sc Scope, old, next binding, grou
 	if !allowed && !next.failed {
 		return binding{}, ErrPermission
 	}
+	// 绑定回查前只保留本空间已有目标，手填的新 AppID 须经微信核实后才能入库。
+	if next.action == "bind" && !next.failed {
+		err = tx.QueryRowContext(ctx, `SELECT open_appid FROM open_account WHERE tenant_id=? AND open_appid=? FOR UPDATE`, sc.TenantID, next.OpenAppID).Scan(&next.OpenAppID)
+		if errors.Is(err, sql.ErrNoRows) {
+			next.OpenAppID = ""
+		} else if err != nil {
+			return binding{}, err
+		}
+	}
 	if next.State == "bound" && !next.failed {
 		if err := r.touchGroup(ctx, tx, sc.TenantID, next.OpenAppID, group); err != nil {
 			return binding{}, err
@@ -120,7 +129,7 @@ func (r *Repository) save(ctx context.Context, sc Scope, old, next binding, grou
 
 func (r *Repository) touchGroup(ctx context.Context, tx *sql.Tx, tenant int64, target string, g groupInfo) error {
 	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM open_account WHERE tenant_id=? AND open_appid=?`, tenant, target).Scan(&id)
+	err := tx.QueryRowContext(ctx, `SELECT id FROM open_account WHERE tenant_id=? AND open_appid=? FOR UPDATE`, tenant, target).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = r.ids.Insert(ctx, "open_account", func(id int64) error {
 			_, e := tx.ExecContext(ctx, `INSERT INTO open_account (id,tenant_id,open_appid,name,source,checked_at) VALUES(?,?,?,?,?,NOW(6))`, id, tenant, target, g.name, g.source)
@@ -231,4 +240,44 @@ func (r *Repository) Rename(ctx context.Context, tenantID, id int64, name string
 		err = r.db.QueryRowContext(ctx, `SELECT 1 FROM open_account WHERE tenant_id=? AND id=?`, tenantID, id).Scan(&exists)
 	}
 	return err
+}
+
+// Delete 与 touchGroup 锁同一分组。等待同步提交后再读取当前绑定，保留历史版本。
+func (r *Repository) Delete(ctx context.Context, tenantID, id int64) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // 提交后已结束
+	var target string
+	if err := tx.QueryRowContext(ctx, `SELECT open_appid FROM open_account WHERE tenant_id=? AND id=? FOR UPDATE`, tenantID, id).Scan(&target); err != nil {
+		return err
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT b.ownership,a.tenant_bound_at FROM open_account_binding b
+ JOIN authorizer a ON b.appid=CAST(a.appid AS BINARY) AND a.tenant_id=b.tenant_id
+ WHERE b.tenant_id=? AND b.open_appid=? AND b.active=1 AND b.state IN ('bound','pending')
+ AND a.account_type IN (1,2) AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
+ AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)`, tenantID, target)
+	if err != nil {
+		return err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	for rows.Next() {
+		var ownership string
+		var bound time.Time
+		if err := rows.Scan(&ownership, &bound); err != nil {
+			return err
+		}
+		if ownership == strconv.FormatInt(bound.UnixMicro(), 10) {
+			return ErrInUse
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM open_account WHERE tenant_id=? AND id=?`, tenantID, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
