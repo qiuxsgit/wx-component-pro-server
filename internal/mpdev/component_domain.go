@@ -240,13 +240,17 @@ func (s *Service) writeDomains(ctx context.Context, token, kind, action string, 
 		}
 		return nil, fmt.Errorf("%w：未收到微信确认", ErrDomainUnknown)
 	}
+	redactInvalid(written.Invalid, token)
 	after, err := s.readDomains(ctx, token, kind)
 	if err != nil {
-		return nil, fmt.Errorf("%w：回读失败，%v", ErrDomainUnknown, err)
+		reason := fmt.Sprintf("回读失败，%v", err)
+		if len(written.Invalid) > 0 {
+			reason += "，无效域名 " + strings.Join(written.Invalid, "、")
+		}
+		return nil, fmt.Errorf("%w：%s", ErrDomainUnknown, reason)
 	}
 	if len(written.Invalid) > 0 {
 		after.Invalid = written.Invalid
-		redactInvalid(after.Invalid, token)
 	}
 	if len(after.Invalid) > 0 {
 		return after, fmt.Errorf("%w：无效域名 %s", ErrDomainUnknown, strings.Join(after.Invalid, "、"))

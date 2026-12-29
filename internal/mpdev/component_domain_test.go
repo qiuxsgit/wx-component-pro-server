@@ -229,3 +229,25 @@ func TestComponentDomainRedactsInvalidItems(t *testing.T) {
 		t.Fatal("invalid items exposed credential")
 	}
 }
+
+func TestComponentDomainInvalidItemsOnReadFailure(t *testing.T) {
+	written := false
+	wx := &fakeWx{componentDomain: func(token, _, action string, _ []string, _ bool) (*snapshot, error) {
+		if action != "get" {
+			written = true
+			return &snapshot{Invalid: []string{da, token}}, nil
+		}
+		if written {
+			return nil, &wxopen.APIError{ErrCode: 1234, ErrMsg: "read failed " + token}
+		}
+		return &snapshot{Testing: []string{}}, nil
+	}}
+	got, err := newService(t, wx, nil).ComponentDomains(t.Context(), "business", mpdev.ComponentDomainChange{Action: "add", Domains: []string{da}, IncludePublished: new(bool)})
+	if got != nil || !errors.Is(err, mpdev.ErrDomainUnknown) {
+		t.Fatal("expected unknown outcome without readback")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, da) || !strings.Contains(msg, "1234") || !strings.Contains(msg, "回读失败") || strings.Contains(msg, "comp-token") {
+		t.Fatal("expected invalid domain and read failure without credentials")
+	}
+}
