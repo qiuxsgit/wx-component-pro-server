@@ -59,6 +59,15 @@ func TestPublicOriginSettings(t *testing.T) {
 	}
 }
 
+func TestAgencyMenu(t *testing.T) {
+	for _, v := range []string{"0", "1", "true", "", "2"} {
+		_, err := normalizeSettingValue("show_agency_ads", v)
+		if (err == nil) != (v == "0" || v == "1") {
+			t.Fatalf("value %q: %v", v, err)
+		}
+	}
+}
+
 func TestFilingPhone(t *testing.T) {
 	for _, v := range []string{"13800000000", "010-87654321", ""} {
 		got, err := normalizeSettingValue(KeyMPFilingPhone, " "+v+" ")

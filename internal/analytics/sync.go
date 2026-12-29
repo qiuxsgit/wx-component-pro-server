@@ -17,9 +17,9 @@ type window struct{ begin, end string }
 
 func windows(f Filter, kind string, days []Day, full bool) []window {
 	switch kind {
-	case "ads", "units", "settlements":
+	case "ads", "units", "settlements", "publisher_ads", "publisher_units", "publisher_settlements":
 		return []window{{f.date(-59), f.End}}
-	case "portrait":
+	case "portrait", "publisher_inventory":
 		return []window{{f.End, f.End}}
 	case "oa":
 		n := 60
@@ -203,7 +203,7 @@ func (s *Service) syncAccount(parent context.Context, a Account, manual bool, un
 	}
 }
 func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual bool) error {
-	kinds := []string{"mp", "sources", "pages", "retention", "portrait", "ads", "units", "settlements"}
+	kinds := []string{"mp", "sources", "pages", "retention", "portrait", "publisher_ads", "publisher_units", "publisher_inventory", "publisher_settlements", "ads", "units", "settlements"}
 	if a.Type == 1 {
 		kinds = []string{"oa"}
 	}
@@ -224,15 +224,19 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 			current = append(current, d)
 		}
 	}
-	if a.permits("ads") {
+	if a.Type == 2 {
 		// 即使重新授权，也要核对同一归属下旧日报是否仍在微信本次返回的范围中。
-		if err := s.Store.ReadStatus(ctx, list, []string{"ads", "units"}, f.date(-59), f.End); err != nil {
+		previous := []string{"publisher_ads", "publisher_units"}
+		if a.permits("ads") {
+			previous = append(previous, "ads", "units")
+		}
+		if err := s.Store.ReadStatus(ctx, list, previous, f.date(-59), f.End); err != nil {
 			return err
 		}
 	}
 	var token string
 	var tokenErr error
-	if a.Type == 2 && (a.permits("mp") || a.permits("ads")) {
+	if a.Type == 2 {
 		token, tokenErr = s.Tokens.Token(ctx, a.AppID)
 	}
 	var incomplete bool
@@ -293,13 +297,29 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 				incomplete = incomplete || state != "blocked"
 				break
 			}
-			if len(rows) == 0 && kind != "settlements" {
+			base, own := strings.CutPrefix(kind, "publisher_")
+			if len(rows) == 0 && base != "settlements" {
 				rows = []Day{{Date: span.end, Kind: kind, State: "empty"}}
 			}
-			if kind == "ads" || kind == "units" {
+			if base == "ads" || base == "units" {
 				present := make(map[string]bool, len(rows))
 				for _, d := range rows {
 					present[d.Date] = true
+				}
+				// 分页完整返回时，空白日期表示微信未列出广告记录，区别于接口异常。
+				if own && base == "ads" {
+					for _, old := range list[0].Days {
+						if old.Kind == kind && old.Attempt == "empty" {
+							present[old.Date] = true
+						}
+					}
+					for date := range 60 {
+						day := f.date(-date)
+						if !present[day] {
+							rows = append(rows, Day{Date: day, Kind: kind, State: "empty"})
+							present[day] = true
+						}
+					}
 				}
 				for _, old := range list[0].Days {
 					if old.Kind == kind && !present[old.Date] && old.Attempt != "empty" {
@@ -320,7 +340,7 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 						d.Message = "微信统计不完整，等待补齐"
 					}
 				}
-				if d.State == "empty" && d.Date == f.End && kind != "ads" && kind != "units" && d.Kind != "articles" && d.Kind != "portrait" && d.Kind != "retention" {
+				if !own && d.State == "empty" && d.Date == f.End && kind != "ads" && kind != "units" && d.Kind != "articles" && d.Kind != "portrait" && d.Kind != "retention" {
 					incomplete = true
 				}
 				if err := s.Store.Save(ctx, a, d); err != nil {

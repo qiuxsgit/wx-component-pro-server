@@ -53,8 +53,20 @@ func TestAnalyticsGrants(t *testing.T) {
 		}
 	}
 	check("ads/settlements", 403)
+	check("publisher/metrics/income", 403)
+	check("publisher/inventory", 403)
 	p.perms = []tenantperm.Key{tenantperm.MPAdRevenueView}
 	check("ads/metrics/income", 200)
+	check("publisher/metrics/income", 200)
+	if len(p.kinds) != 1 || p.kinds[0] != "publisher_ads" {
+		t.Fatal(p.kinds)
+	}
+	check("publisher/units", 200)
+	check("publisher/inventory", 200)
+	check("publisher/daily", 200)
+	check("publisher/efficiency?appid=wx", 403)
+	check("publisher/settlements", 200)
+	check("publisher/insights/traffic_income/evidence?appid=wx", 403)
 	check("ads/settlements", 200)
 	check("ads/insights", 200)
 	if len(p.kinds) != 1 || p.kinds[0] != "ads" {

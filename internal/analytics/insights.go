@@ -99,7 +99,12 @@ func insights(f Filter, accounts []Account, route string) Result {
 			compareRow(&row, v)
 			fields = append(fields, row)
 		}
-		field("广告分账收入", income)
+		incomeName := "广告分账收入"
+		if f.publisher {
+			incomeName = "自营广告收入"
+		}
+		field(incomeName, income)
+		fields[0].Labels["metric"] = "income"
 		field("曝光量", views)
 		ecpm := metric(af, one, "ecpm")
 		field("千次曝光收益", ecpm)
@@ -113,7 +118,7 @@ func insights(f Filter, accounts []Account, route string) Result {
 				}
 			}
 		}
-		add(rule, "广告分账收入", income, fields, "两期曝光均至少 1,000 次，分账收入变化达到 8%。")
+		add(rule, incomeName, income, fields, "两期曝光均至少 1,000 次，分账收入变化达到 8%。")
 		if !evidence && math.Abs(*income.Change) >= 8 && rule == "income" {
 			i := &r.Items[len(r.Items)-1]
 			if ecpm.Change != nil && math.Abs(*ecpm.Change) > 12 {

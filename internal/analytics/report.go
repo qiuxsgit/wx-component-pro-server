@@ -39,7 +39,9 @@ func report(f Filter, route string, accounts []Account) Result {
 			primary := metric(f, []Account{a}, m)
 			row := accountRow(a)
 			row.State = primary.State
-			row.Message = primary.Message
+			if primary.State != "blocked" {
+				row.Message = primary.Message
+			}
 			put(row.Values, m, primary.Value)
 			put(row.Values, second, metric(f, []Account{a}, second).Value)
 			compareRow(&row, primary)
@@ -169,6 +171,13 @@ func metric(f Filter, accounts []Account, m string) Result {
 			if d.Kind != kind {
 				continue
 			}
+			if f.publisher && kind == "ads" && d.State == "empty" {
+				values[d.Date] = bucket{}
+				if d.Date >= first {
+					n++
+				}
+				continue
+			}
 			v, w, ok := reading(d, m, f.Source)
 			if !ok {
 				continue
@@ -210,6 +219,9 @@ func metric(f Filter, accounts []Account, m string) Result {
 		t := &totals[period]
 		t.n++
 		t.sum += b.sum
+		if b.weight == 0 {
+			return nil
+		}
 		if weighted {
 			t.weight += b.weight
 			return b.average()
@@ -223,7 +235,7 @@ func metric(f Filter, accounts []Account, m string) Result {
 	}
 	for i, dest := range []**float64{&r.Value, &r.Previous} {
 		b := totals[i]
-		if b.n == f.Days {
+		if b.n == f.Days && b.weight > 0 {
 			if weighted || strings.HasSuffix(m, "_daily_avg") {
 				*dest = b.average()
 			} else {
@@ -241,12 +253,18 @@ func metric(f Filter, accounts []Account, m string) Result {
 		if r.Total == 1 {
 			r.Message = accounts[0].blockedReason(kind)
 		}
+	case f.publisher && kind == "ads" && totals[0].n == f.Days && totals[0].weight == 0:
+		r.State = "empty"
+		r.Message = "所选日期暂无广告记录"
 	case totals[0].n == 0:
 		r.State = "empty"
 		r.Message = "暂无完整统计日"
 	case stale:
 		r.State = "delayed"
 		r.Message = "部分日期沿用上次成功数据，暂不比较"
+	case f.publisher && kind == "ads" && r.Value != nil && totals[1].n == f.Days && r.Total == r.Covered:
+		// 没有对照期广告记录时仅展示本期值。
+		r.State = "ok"
 	case r.Value == nil || r.Previous == nil || r.Total != r.Covered:
 		r.State = "partial"
 		r.Message = "部分日期或账号数据不完整"

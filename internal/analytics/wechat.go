@@ -61,7 +61,7 @@ func FetchWeChat(ctx context.Context, client *wxopen.Client, token, kind, begin,
 		return nil, ErrInput
 	}
 	switch kind {
-	case "ads", "units", "settlements":
+	case "ads", "units", "settlements", "publisher_ads", "publisher_units", "publisher_inventory", "publisher_settlements":
 		return fetchAds(ctx, client, token, kind, begin, end)
 	case "portrait":
 		// 微信画像只支持昨天、最近 7 天或最近 30 天。日快照仅取昨天。

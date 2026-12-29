@@ -55,7 +55,47 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 		return settlements(f, route, accounts)
 	}
 	r := newResult(f)
+	if route == "ads/inventory" {
+		for _, a := range accounts {
+			for _, d := range a.Days {
+				if d.Kind != "inventory" || d.State != "ok" || d.Date != f.End {
+					continue
+				}
+				for _, item := range d.Groups["inventory"] {
+					item.AppID = a.AppID
+					item.Labels["account"] = a.Name
+					r.Items = append(r.Items, item)
+				}
+			}
+		}
+		sortItems(r.Items, "")
+		return r
+	}
 	first := f.date(1 - f.Days)
+	if route == "ads/daily" {
+		for _, a := range accounts {
+			for _, d := range a.Days {
+				if d.Kind != "ads" || d.Date < first || d.State != "ok" {
+					continue
+				}
+				item := accountRow(a)
+				item.ID = a.AppID + "/" + d.Date
+				item.Labels["date"] = d.Date
+				var totals adTotals
+				totals.add(d.Values)
+				item.Values = totals.values()
+				if d.stale() {
+					r.State = "delayed"
+					r.Message = "部分日期沿用上次成功数据"
+				}
+				r.Items = append(r.Items, item)
+			}
+		}
+		slices.SortFunc(r.Items, func(a, b Item) int {
+			return cmp.Or(cmp.Compare(b.Labels["date"], a.Labels["date"]), cmp.Compare(a.AppID, b.AppID))
+		})
+		return r
+	}
 	type entry struct {
 		row       Item
 		now, prev adTotals
@@ -66,15 +106,21 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 	for _, a := range accounts {
 		if route == "ads/contributions" {
 			// 和收入卡使用同一批本期收入完整的账号，先排除再按广告位汇总。
-			days := 0
+			days, empty := 0, 0
 			for _, d := range a.Days {
 				if d.Kind == "ads" && d.Date >= first {
+					if f.publisher && d.State == "empty" {
+						empty++
+					}
 					if _, _, ok := reading(d, "income", ""); ok {
 						days++
 					}
 				}
 			}
-			if !a.permits("ads") || days != f.Days {
+			if empty == f.Days {
+				continue
+			}
+			if !a.permits("ads") || days+empty != f.Days {
 				excluded++
 				if f.Group != "slot" {
 					row := accountRow(a)
@@ -143,13 +189,14 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 		if f.Group == "slot" {
 			expected *= len(accounts) - excluded
 		}
+
 		if row.State == "delayed" {
 			r.State = "delayed"
 			r.Message = "部分广告统计沿用上次成功结果"
 		} else if e.now.days == expected && e.prev.days == expected && !e.prev.missing["income"] && !e.now.missing["income"] {
 			row.Values["previous"] = e.prev.income
 			put(row.Values, "change", percent(e.now.income, e.prev.income))
-		} else {
+		} else if !f.publisher || e.prev.missing["income"] || e.now.missing["income"] {
 			r.State = "partial"
 			r.Message = "仅汇总微信已返回的广告数据"
 		}

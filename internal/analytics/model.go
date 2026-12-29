@@ -60,6 +60,7 @@ type Result struct {
 type Access struct{ MP, OA, Ads bool }
 type Filter struct {
 	Access
+	publisher                                                      bool
 	TenantID, UserID, ProjectID                                    int64
 	Owner, Assigned                                                bool
 	AppID, Kind, End, Metric, Group, Slot, Scope, Rule, Source, ID string
@@ -79,9 +80,17 @@ type Account struct {
 	FuncIDs              []int
 	Authorized           time.Time
 	Days                 []Day
+	publisher            bool
+	denied               map[string]bool
 }
 
 func (a Account) permits(k string) bool {
+	if a.denied[k] {
+		return false
+	}
+	if strings.HasPrefix(k, "publisher_") || a.publisher && adKind(k) {
+		return a.Type == 2
+	}
 	var perm int
 	switch k {
 	case "oa", "articles":
@@ -97,6 +106,9 @@ func (a Account) permits(k string) bool {
 		return a.Verified && (perm == 7 || perm == 2) && slices.Contains(a.FuncIDs, perm)
 	}
 	return perm >= 18 && slices.Contains(a.FuncIDs, perm)
+}
+func adKind(k string) bool {
+	return k == "ads" || k == "units" || k == "settlements" || k == "inventory"
 }
 func (a Account) blockedReason(kind string) string {
 	if a.Type == 1 {

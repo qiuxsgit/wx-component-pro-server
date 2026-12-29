@@ -98,6 +98,8 @@ func (f Filter) kinds(route string) []string {
 		return []string{kindOf(f.Metric)}
 	case strings.HasPrefix(route, "ads/settlement"):
 		return []string{"settlements"}
+	case route == "ads/inventory":
+		return []string{"inventory"}
 	case route == "ads/units":
 		return []string{"units"}
 	case route == "ads/efficiency" || strings.HasPrefix(route, "ads/insights") && f.MP:
@@ -141,6 +143,17 @@ func (f Filter) visible(a Account, route string) bool {
 	return (f.MP || allowAds && f.Ads) && f.Kind != "oa"
 }
 func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, error) {
+	// 自营与代运营使用相同的展示契约，只有持久化类别和上游接口不同。
+	if strings.HasPrefix(route, "publisher/") {
+		f.publisher = true
+		route = "ads/" + strings.TrimPrefix(route, "publisher/")
+	} else if strings.HasPrefix(route, "sync") && f.Scope == "publisher" {
+		f.publisher = true
+		f.Scope = "ads"
+	} else if route == "insights" {
+		// 综合洞察只使用自营收益，防止同一广告被重复计算。
+		f.publisher = true
+	}
 	if err := f.validate(route); err != nil {
 		return Result{}, err
 	}
@@ -164,19 +177,60 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 	if strings.HasPrefix(route, "ads/settlements") {
 		begin = f.date(-f.Days - 15)
 	}
-	if strings.HasPrefix(route, "sync/") {
-		readKinds := kinds
+	read := s.Store.Read
+	readKinds := slices.Clone(kinds)
+	status := strings.HasPrefix(route, "sync/")
+	if status {
+		read = s.Store.ReadStatus
 		if f.Scope == "ads" {
-			readKinds = []string{"ads", "units", "settlements"}
+			readKinds = append(readKinds, "units", "settlements")
+			if f.publisher {
+				readKinds = append(readKinds, "inventory")
+			}
 		}
-		if err := s.Store.ReadStatus(ctx, accounts, readKinds, begin, f.End); err != nil {
-			return Result{}, err
-		}
-		return s.status(ctx, f, accounts, kinds, route == "sync/accounts")
 	}
-	if err := s.Store.Read(ctx, accounts, kinds, begin, f.End); err != nil {
+	if route == "ads/inventory" {
+		begin = f.End
+	}
+	if f.publisher {
+		for i, k := range readKinds {
+			if adKind(k) {
+				readKinds[i] = "publisher_" + k
+			}
+		}
+	}
+	if err := read(ctx, accounts, readKinds, begin, f.End); err != nil {
 		return Result{}, err
 	}
+	details := route == "sync/accounts"
+	for i := range accounts {
+		a := &accounts[i]
+		a.publisher = f.publisher
+		a.Days = slices.Clone(a.Days)
+		if f.publisher {
+			for j := range a.Days {
+				a.Days[j].Kind = strings.TrimPrefix(a.Days[j].Kind, "publisher_")
+			}
+		}
+		if !details {
+			a.excludeDenied()
+		}
+	}
+	if !details {
+		accounts = slices.DeleteFunc(accounts, func(a Account) bool {
+			if strings.HasPrefix(route, "ads/") {
+				return !a.permits(kinds[0])
+			}
+			return !slices.ContainsFunc(kinds, a.permits)
+		})
+		if len(accounts) == 0 {
+			return Result{State: "empty", End: f.End, Items: []Item{}}, nil
+		}
+	}
+	if status {
+		return s.status(ctx, f, accounts, kinds, details)
+	}
+
 	result := report(f, route, accounts)
 	if len(accounts) == 1 && (result.State == "empty" || result.State == "partial" || result.State == "delayed") {
 		for _, d := range accounts[0].Days {
@@ -194,6 +248,25 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 		}
 	}
 	return result, nil
+}
+
+// 只忽略该类数据最新一次明确的拒绝。空结果、缺日及暂时错误仍按原口径展示。
+func (a *Account) excludeDenied() {
+	latest := map[string]Day{}
+	for _, d := range a.Days {
+		if d.Date > latest[d.Kind].Date {
+			latest[d.Kind] = d
+		}
+	}
+	for k, d := range latest {
+		if d.State == "blocked" || d.Attempt == "blocked" {
+			if a.denied == nil {
+				a.denied = map[string]bool{}
+			}
+			a.denied[k] = true
+		}
+	}
+	a.Days = slices.DeleteFunc(a.Days, func(d Day) bool { return !a.permits(d.Kind) })
 }
 func issueMessage(d Day) string {
 	if d.Message == "小程序尚未完成流量主签约" {
@@ -226,13 +299,19 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		var issue Day
 		var auxiliary string
 		for _, d := range a.Days {
-			if f.Scope == "ads" && d.Date == f.End && (d.Kind == "units" || d.Kind == "settlements") {
+			if !a.permits(d.Kind) {
+				continue
+			}
+			if f.Scope == "ads" && d.Date == f.End && (d.Kind == "units" || d.Kind == "settlements" || d.Kind == "inventory") {
 				attempt := d.Attempt
 				if attempt == "" {
 					attempt = d.State
 				}
 				if attempt == "error" || attempt == "blocked" || attempt == "delayed" {
 					label := "广告单元"
+					if d.Kind == "inventory" {
+						label = "广告位清单"
+					}
 					if d.Kind == "settlements" {
 						label = "结算记录"
 					}
@@ -245,6 +324,10 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			}
 			if !d.Updated.IsZero() && d.Updated.Format(time.RFC3339) > r.UpdatedAt {
 				r.UpdatedAt = d.Updated.Format(time.RFC3339)
+			}
+			if f.publisher && d.Kind == "ads" && d.State == "empty" {
+				complete++
+				continue
 			}
 			if d.State == "ok" && !d.stale() && hasCoreMetrics(d) {
 				complete++

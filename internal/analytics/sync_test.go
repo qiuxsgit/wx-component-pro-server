@@ -83,6 +83,8 @@ func TestCollectMarksMissingAdDaysAfterReauthorization(t *testing.T) {
 	f := Filter{Days: 7, End: "2020-03-11"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Query().Get("action") {
+		case "publisher_adpos_general", "publisher_adunit_general", "get_adunit_list", "publisher_settlement":
+			_, _ = io.WriteString(w, `{"total_num":0,"list":[]}`)
 		case "agency_get_adpos_genenral":
 			_, _ = io.WriteString(w, `{"total_num":1,"list":[{"date":"2020-03-11","ad_slot":"banner","publisher_income":0}]}`)
 		case "agency_get_adunit_general":
@@ -101,7 +103,7 @@ func TestCollectMarksMissingAdDaysAfterReauthorization(t *testing.T) {
 	if err := s.collect(t.Context(), a, f, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(store.read, []string{"ads", "units"}) || store.begin != f.date(-59) || store.end != f.End {
+	if !slices.Equal(store.read, []string{"publisher_ads", "publisher_units", "ads", "units"}) || store.begin != f.date(-59) || store.end != f.End {
 		t.Fatalf("previous range not checked: %+v", store)
 	}
 	var missing []string
@@ -118,7 +120,7 @@ func TestCollectMarksMissingAdDaysAfterReauthorization(t *testing.T) {
 		if d.Kind == "settlements" {
 			t.Fatal("fabricated settlement", d)
 		}
-		if d.Date == "2020-03-09" && d.State == "empty" && d.Values == nil && d.Groups == nil {
+		if !strings.HasPrefix(d.Kind, "publisher_") && d.Date == "2020-03-09" && d.State == "empty" && d.Values == nil && d.Groups == nil {
 			missing = append(missing, d.Kind)
 		}
 	}
@@ -145,7 +147,7 @@ func TestSyncAccountReasons(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	status, err := svc.Query(t.Context(), f, "sync/status")
-	if err != nil || strings.Contains(status.Message, "失败") || !strings.Contains(status.Message, "2 个账号") {
+	if err != nil || status.State != "empty" || status.Total != 0 || status.Message != "" {
 		t.Fatalf("summary %+v %v", status, err)
 	}
 }
@@ -158,6 +160,12 @@ func TestSyncStatusRequiresCompletePermittedPeriods(t *testing.T) {
 		s := Service{Store: store, Cache: cache.NewLocal()}
 		for _, route := range []string{"sync/status", "sync/accounts"} {
 			r, err := s.Query(t.Context(), f, route)
+			if route == "sync/status" && want == "blocked" {
+				if err != nil || r.State != "empty" || r.Total != 0 {
+					t.Fatal(r, err)
+				}
+				continue
+			}
 			if err != nil || store.begin != f.date(-13) || store.end != f.End || (r.Covered == 1) != (want == "ok") || (r.State == "ok") != (want == "ok") || want != "ok" && r.Message == "" {
 				t.Fatalf("%s want %s, read %s to %s: %+v, %v", route, want, store.begin, store.end, r, err)
 			}

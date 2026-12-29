@@ -13,6 +13,7 @@ import (
 )
 
 func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, end string) ([]Day, error) {
+	base, own := strings.CutPrefix(kind, "publisher_")
 	days := map[string]*Day{}
 	at := func(date string) *Day {
 		if days[date] == nil {
@@ -31,6 +32,9 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 			return errors.New("微信广告日期或类型不符")
 		}
 		seenStats[key] = true
+		if own {
+			r.Income = r.OwnIncome
+		}
 		item.Values = adValues(r)
 		if len(item.Values) == 0 {
 			return errors.New("微信广告记录缺少全部统计指标")
@@ -39,9 +43,13 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 		d.Groups[group] = append(d.Groups[group], item)
 		return nil
 	}
-	switch kind {
+	switch base {
 	case "ads":
-		rows, err := client.AdStats(ctx, token, begin, end)
+		stats := client.AdStats
+		if own {
+			stats = client.PublisherStats
+		}
+		rows, err := stats(ctx, token, begin, end)
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +62,11 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 			d.Values = slotTotals(d.Groups["slots"])
 		}
 	case "units":
-		rows, err := client.AdUnitStats(ctx, token, begin, end)
+		units := client.AdUnitStats
+		if own {
+			units = client.PublisherUnits
+		}
+		rows, err := units(ctx, token, begin, end)
 		if err != nil {
 			return nil, err
 		}
@@ -66,8 +78,29 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 				}
 			}
 		}
+	case "inventory":
+		rows, err := client.PublisherInventory(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		d := at(end)
+		for _, r := range rows {
+			if r.ID == "" {
+				return nil, errors.New("微信未返回广告单元编号")
+			}
+			var sizes []string
+			for _, sz := range r.Sizes {
+				sizes = append(sizes, strconv.Itoa(sz.Width)+" × "+strconv.Itoa(sz.Height))
+			}
+			item := Item{ID: r.ID, Name: r.Name, Labels: map[string]string{"slot": r.Slot, "slot_name": slotName(r.Slot), "size": strings.Join(sizes, "、"), "status": r.Status, "type": r.Type}, Values: presentStats(map[string]*float64{"duration_min": r.Min, "duration_max": r.Max})}
+			d.Groups[base] = append(d.Groups[base], item)
+		}
 	case "settlements":
-		bills, totals, err := client.Settlements(ctx, token, begin, end)
+		settlements := client.Settlements
+		if own {
+			settlements = client.PublisherSettlements
+		}
+		bills, totals, err := settlements(ctx, token, begin, end)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +119,7 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 				continue
 			}
 			d := at(item.Labels["begin"])
-			items := d.Groups[kind]
+			items := d.Groups[base]
 			if i, ok := seen[item.ID]; ok {
 				if bill.Date > items[i].Labels["updated_at"] {
 					items[i] = item
@@ -94,7 +127,7 @@ func fetchAds(ctx context.Context, client *wxopen.Client, token, kind, begin, en
 				continue
 			}
 			seen[item.ID] = len(items)
-			d.Groups[kind] = append(items, item)
+			d.Groups[base] = append(items, item)
 		}
 	}
 
@@ -191,6 +224,10 @@ func slotName(id string) string {
 		return "视频贴片广告"
 	case "SLOT_ID_WEAPP_COVER":
 		return "封面广告"
+	case "SLOT_ID_WEAPP_BOX":
+		return "格子广告"
+	case "SLOT_ID_WEAPP_WEPAY_BOTTOM":
+		return "支付订单详情页广告"
 	case "SLOT_ID_WEAPP_TEMPLATE":
 		return "模板广告"
 	}

@@ -6,3 +6,7 @@
 -- 说明：本文件只放**上次归档之后**新增的 DDL，对存量库整份跑即可。
 --       攒够一轮后用 /sql-archive 冻结成 release/v<version>.sql，本文件重置为本占位。
 -- 上次归档：v0.0.200（已固化为 release/v0.0.200.sql）。
+
+INSERT INTO system_config (id, singleton, config_key, config_value, remark, created_at, updated_at)
+SELECT -18, NULL, 'show_agency_ads', '0', '控制所有工作空间的代运营收益入口，默认隐藏', NOW(6), NOW(6)
+WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE config_key='show_agency_ads');

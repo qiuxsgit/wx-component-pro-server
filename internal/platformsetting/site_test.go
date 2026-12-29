@@ -153,7 +153,7 @@ func (d *siteReadDB) Close() error                                 { return nil 
 func (d *siteReadDB) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	switch {
 	case strings.Contains(q, "FROM platform_setting"):
-		return &siteReadRows{{"", "", "", "平台", "", "", "", "", "示例备案", "", "", "", ""}}, nil
+		return &siteReadRows{{"", "", "", "平台", "", "", "", "", "示例备案", "", "", "", "", true}}, nil
 	case strings.Contains(q, "FROM storage_config"):
 		if d.configErr != nil {
 			return nil, d.configErr
@@ -214,7 +214,7 @@ func TestSiteHasCasesRequiresCurrentGFSOrigin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			source.appID, source.secret, source.configErr = tc.appID, tc.secret, tc.configErr
 			got, err := repo.PublicSite(t.Context())
-			if err != nil || got.PlatformName != "平台" || got.ICPNumber != "示例备案" || got.HasCases != tc.visible {
+			if err != nil || !got.ShowAgencyAds || got.PlatformName != "平台" || got.ICPNumber != "示例备案" || got.HasCases != tc.visible {
 				t.Fatalf("站点信息 = %+v, %v", got, err)
 			}
 		})

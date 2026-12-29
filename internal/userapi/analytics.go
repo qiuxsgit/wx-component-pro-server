@@ -18,11 +18,15 @@ func (a *API) registerAnalytics(g *gin.RouterGroup) {
 	for _, route := range []string{
 		"metrics/:metric", "trend", "insights", "insights/:rule/evidence", "accounts", "sync/status", "sync/accounts",
 		"sources/distribution", "sources/comparison", "sources/:source/trend", "sources/:source/accounts",
-		"engagement", "retention", "pages", "portrait", "articles", "follow-sources",
+		"engagement", "retention", "pages", "portrait", "articles", "follow-sources", "publisher/inventory", "publisher/daily",
 		"ads/metrics/:metric", "ads/trend", "ads/insights", "ads/insights/:rule/evidence", "ads/contributions",
 		"ads/accounts/:appid", "ads/efficiency", "ads/units", "ads/settlement-totals/:metric", "ads/settlements", "ads/settlements/:id",
 	} {
 		a.reg(g, "GET", base+route, PermCustom, "", func(c *gin.Context) { a.workspaceAnalytics(c, route) })
+		if suffix, ok := strings.CutPrefix(route, "ads/"); ok {
+			path := "publisher/" + suffix
+			a.reg(g, "GET", base+path, PermCustom, "", func(c *gin.Context) { a.workspaceAnalytics(c, path) })
+		}
 	}
 	a.reg(g, "POST", base+"sync", PermOwner, "analytics.sync", func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" || c.ContentType() != "application/json" {

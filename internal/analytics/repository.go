@@ -193,7 +193,7 @@ func (r *Repository) Save(ctx context.Context, a Account, d Day) error {
 	case nil:
 		_, err = tx.ExecContext(ctx, `UPDATE workspace_analytics_day SET payload=CASE
  WHEN ?<>'ok' THEN payload
- WHEN kind='settlements' THEN JSON_MERGE_PATCH(COALESCE(payload,JSON_OBJECT()),?)
+ WHEN kind IN ('settlements','publisher_settlements') THEN JSON_MERGE_PATCH(COALESCE(payload,JSON_OBJECT()),?)
  ELSE ? END, state=?,message=?, last_success_at=IF(?='ok',NOW(6),last_success_at),updated_at=NOW(6) WHERE id=?`,
 			d.State, payload, payload, d.State, d.Message, d.State, id)
 	}

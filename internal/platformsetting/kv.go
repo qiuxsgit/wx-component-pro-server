@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	KeyShowAgencyAds        = "show_agency_ads"
 	KeyMPFilingPhone        = "mp_filing_phone"
 	KeyTenantQuotaDefault   = "tenant_quota_default"
 	KeySMSDailyLimit        = "sms_daily_limit"
@@ -146,6 +147,11 @@ func (r *Repository) MPFilingPhone(ctx context.Context) (string, error) {
 
 func normalizeSettingValue(key, value string) (string, error) {
 	switch key {
+	case KeyShowAgencyAds:
+		if value != "0" && value != "1" {
+			return "", fmt.Errorf("%w: 请选择显示或隐藏代运营收益入口", ErrInvalid)
+		}
+		return value, nil
 	case KeyTenantQuotaDefault, KeySMSDailyLimit:
 		n, err := ParseQuotaValue(key, strings.TrimSpace(value))
 		if err != nil {
