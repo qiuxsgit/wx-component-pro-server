@@ -88,6 +88,14 @@ func (r *Repository) Accounts(ctx context.Context, f Filter) ([]Account, error) 
 }
 
 func (r *Repository) Read(ctx context.Context, accounts []Account, kinds []string, begin, end string) error {
+	return r.read(ctx, accounts, kinds, begin, end, false)
+}
+
+func (r *Repository) ReadStatus(ctx context.Context, accounts []Account, kinds []string, begin, end string) error {
+	return r.read(ctx, accounts, kinds, begin, end, true)
+}
+
+func (r *Repository) read(ctx context.Context, accounts []Account, kinds []string, begin, end string, status bool) error {
 	if len(accounts) == 0 || len(kinds) == 0 {
 		return nil
 	}
@@ -101,7 +109,12 @@ func (r *Repository) Read(ctx context.Context, accounts []Account, kinds []strin
 		args = append(args, a.AppID, a.Binding)
 		byID[a.AppID] = a
 	}
-	q := `SELECT appid,kind,stat_date,payload,state,message,last_success_at,updated_at FROM workspace_analytics_day
+	payload := "payload"
+	if status {
+		// 覆盖率只需要核心指标和来源，不读取广告位、广告单元等明细。
+		payload = "IF(kind='sources',payload,JSON_REMOVE(payload,'$.groups'))"
+	}
+	q := `SELECT appid,kind,stat_date,` + payload + `,state,message,last_success_at,updated_at FROM workspace_analytics_day
  WHERE tenant_id=? AND stat_date BETWEEN ? AND ? AND kind IN (?` + strings.Repeat(",?", len(kinds)-1) + `) AND (appid,ownership) IN ((?,?)` + strings.Repeat(",(?,?)", len(accounts)-1) + ")"
 	rows, err := r.DB.QueryContext(ctx, q, args...)
 	if err != nil {

@@ -220,6 +220,12 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 			current = append(current, d)
 		}
 	}
+	if a.permits("ads") {
+		// 即使重新授权，也要核对同一归属下旧日报是否仍在微信本次返回的范围中。
+		if err := s.Store.ReadStatus(ctx, list, []string{"ads", "units"}, f.date(-59), f.End); err != nil {
+			return err
+		}
+	}
 	var token string
 	var tokenErr error
 	if a.Type == 2 && (a.permits("mp") || a.permits("ads")) {
@@ -273,6 +279,17 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 			}
 			if len(rows) == 0 && kind != "settlements" {
 				rows = []Day{{Date: span.end, Kind: kind, State: "empty"}}
+			}
+			if kind == "ads" || kind == "units" {
+				present := make(map[string]bool, len(rows))
+				for _, d := range rows {
+					present[d.Date] = true
+				}
+				for _, old := range list[0].Days {
+					if old.Kind == kind && !present[old.Date] && old.Attempt != "empty" {
+						rows = append(rows, Day{Date: old.Date, Kind: kind, State: "empty"})
+					}
+				}
 			}
 			for _, d := range rows {
 				if !a.permits(d.Kind) {

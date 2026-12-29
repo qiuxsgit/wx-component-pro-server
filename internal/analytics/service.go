@@ -14,6 +14,7 @@ import (
 type Store interface {
 	Accounts(context.Context, Filter) ([]Account, error)
 	Read(context.Context, []Account, []string, string, string) error
+	ReadStatus(context.Context, []Account, []string, string, string) error
 	Save(context.Context, Account, Day) error
 }
 type Service struct {
@@ -128,9 +129,6 @@ func (f Filter) kinds(route string) []string {
 	}
 	if f.Ads && f.Kind != "oa" && (f.Scope == "ads" || route == "insights") {
 		keys = append(keys, "ads")
-		if f.Scope == "ads" {
-			keys = append(keys, "units", "settlements")
-		}
 	}
 	return keys
 }
@@ -166,13 +164,17 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 		begin = f.date(-f.Days - 15)
 	}
 	if strings.HasPrefix(route, "sync/") {
-		begin = f.End
+		readKinds := kinds
+		if f.Scope == "ads" {
+			readKinds = []string{"ads", "units", "settlements"}
+		}
+		if err := s.Store.ReadStatus(ctx, accounts, readKinds, begin, f.End); err != nil {
+			return Result{}, err
+		}
+		return s.status(ctx, f, accounts, kinds, route == "sync/accounts")
 	}
 	if err := s.Store.Read(ctx, accounts, kinds, begin, f.End); err != nil {
 		return Result{}, err
-	}
-	if strings.HasPrefix(route, "sync/") {
-		return s.status(ctx, f, accounts, kinds, route == "sync/accounts")
 	}
 	result := report(f, route, accounts)
 	if result.State == "empty" || result.State == "partial" || result.State == "delayed" {
@@ -199,33 +201,60 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		if a.Type == 1 {
 			row.Kind = "oa"
 		}
-		row.State = "blocked"
-		row.Message = "请检查微信授权范围或认证状态"
-		ready := false
+		expected, complete := 0, 0
 		for _, k := range kinds {
 			if a.permits(k) {
-				ready = true
+				expected += 2 * f.Days
 			}
 		}
-		if ready {
-			row.State = "empty"
-			row.Message = "等待微信统计"
-		}
+		var issue Day
+		var auxiliary string
 		for _, d := range a.Days {
-			if d.State == "ok" && d.Updated.Format(time.RFC3339) > r.UpdatedAt {
+			if f.Scope == "ads" && d.Date == f.End && (d.Kind == "units" || d.Kind == "settlements") {
+				attempt := d.Attempt
+				if attempt == "" {
+					attempt = d.State
+				}
+				if attempt == "error" || attempt == "blocked" || attempt == "delayed" {
+					label := "广告单元"
+					if d.Kind == "settlements" {
+						label = "结算记录"
+					}
+					auxiliary = label + "同步未完成，" + d.Message
+				}
+				continue
+			}
+			if !slices.Contains(kinds, d.Kind) || !a.permits(d.Kind) {
+				continue
+			}
+			if !d.Updated.IsZero() && d.Updated.Format(time.RFC3339) > r.UpdatedAt {
 				r.UpdatedAt = d.Updated.Format(time.RFC3339)
+			}
+			if d.State == "ok" && !d.stale() && hasCoreMetrics(d) {
+				complete++
+				continue
 			}
 			if d.Attempt != "" {
 				d.State = d.Attempt
 			}
-			if d.State == "ok" && row.State == "empty" {
-				row.State = "ok"
-				row.Message = ""
+			if (d.State == "error" || d.State == "blocked" || d.State == "delayed") && d.Date > issue.Date {
+				issue = d
 			}
-			if d.State == "blocked" || d.State == "delayed" || d.State == "error" {
-				row.State = d.State
-				row.Message = d.Message
+		}
+		switch {
+		case expected == 0:
+			row.State, row.Message = "blocked", "请检查微信授权范围或认证状态"
+		case complete == expected:
+			row.State = "ok"
+		case issue.Date == f.End || complete == 0 && issue.Date != "":
+			row.State, row.Message = issue.State, issue.Message
+			if row.Message == "" {
+				row.Message = "微信统计暂不可用"
 			}
+		case complete == 0:
+			row.State, row.Message = "empty", "等待微信统计"
+		default:
+			row.State, row.Message = "partial", "本期或上期有统计缺失或待更新"
 		}
 		_, running, err := s.Cache.Get(ctx, lockKey(a))
 		if err != nil {
@@ -238,6 +267,12 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		}
 		if row.State == "ok" {
 			r.Covered++
+			if auxiliary != "" {
+				row.State, row.Message = "partial", strings.TrimSuffix(auxiliary, "，")
+			}
+		}
+		if row.State != "ok" && r.Message == "" {
+			r.Message = row.Message
 		}
 		if details && len(r.Items) < f.Limit && idx >= (f.Page-1)*f.Limit {
 			r.Items = append(r.Items, row)
@@ -245,8 +280,32 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 	}
 	if r.Total == 0 {
 		r.State = "empty"
-	} else if r.Covered < r.Total {
+	} else if r.Covered < r.Total || r.Message != "" {
 		r.State = "partial"
 	}
 	return r, nil
+}
+
+func hasCoreMetrics(d Day) bool {
+	var keys []string
+	switch d.Kind {
+	case "mp":
+		keys = []string{"mp_visit_uv_daily_avg", "mp_visit_pv", "mp_visit_uv_new", "mp_session_cnt"}
+	case "sources":
+		return len(d.Groups["sources"]) > 0
+	case "oa":
+		keys = []string{"oa_read_daily_avg", "oa_share_daily_avg"}
+	case "fans":
+		keys = []string{"oa_new_user", "oa_cancel_user"}
+	case "ads":
+		keys = []string{"income"}
+	default:
+		return false
+	}
+	for _, k := range keys {
+		if _, ok := d.Values[k]; !ok {
+			return false
+		}
+	}
+	return true
 }

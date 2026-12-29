@@ -45,3 +45,33 @@ func TestMetricCoverage(t *testing.T) {
 		t.Fatalf("missing day fabricated %+v", r)
 	}
 }
+
+func TestAdContributionExcludesIncompleteAccounts(t *testing.T) {
+	f := Filter{Days: 7, End: "2026-12-28", Access: Access{Ads: true}}
+	a, b := Account{AppID: "a", Type: 2, FuncIDs: []int{135}}, Account{AppID: "b", Type: 2, FuncIDs: []int{135}}
+	for i := range 14 {
+		for _, account := range []*Account{&a, &b} {
+			if account == &b && i > 0 && i < 7 {
+				continue
+			}
+			values := map[string]float64{"income": 1000}
+			if account == &b {
+				values["income"] = 3000
+			}
+			account.Days = append(account.Days, Day{Kind: "ads", State: "ok", Date: f.date(-i), Values: values, Groups: map[string][]Item{"slots": {{ID: "banner", Values: values}}}})
+		}
+	}
+	for _, f.Group = range []string{"account", "slot"} {
+		r := adsReport(f, "ads/contributions", []Account{a, b})
+		if r.State != "partial" || r.Message == "" || len(r.Items) == 0 || r.Items[0].Values["income"] != 70 || r.Items[0].Values["share_pct"] != 100 {
+			t.Fatalf("%s: incomplete income counted: %+v", f.Group, r)
+		}
+		if f.Group == "account" {
+			if len(r.Items) != 2 || r.Items[1].AppID != "b" || len(r.Items[1].Values) > 0 || r.Items[1].Message == "" {
+				t.Fatalf("missing account not explained: %+v", r.Items)
+			}
+		} else if len(r.Items) != 1 {
+			t.Fatal(r.Items)
+		}
+	}
+}

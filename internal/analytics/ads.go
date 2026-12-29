@@ -62,7 +62,28 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 	}
 	entries := map[string]*entry{}
 	var total float64
+	excluded := 0
 	for _, a := range accounts {
+		if route == "ads/contributions" {
+			// 和收入卡使用同一批本期收入完整的账号，先排除再按广告位汇总。
+			days := 0
+			for _, d := range a.Days {
+				if d.Kind == "ads" && d.Date >= first {
+					if _, _, ok := reading(d, "income", ""); ok {
+						days++
+					}
+				}
+			}
+			if !a.permits("ads") || days != f.Days {
+				excluded++
+				if f.Group != "slot" {
+					row := accountRow(a)
+					row.State, row.Message = "partial", "本期收入不完整，未计入贡献"
+					r.Items = append(r.Items, row)
+				}
+				continue
+			}
+		}
 		for _, d := range a.Days {
 			if d.State != "ok" {
 				continue
@@ -120,7 +141,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 		}
 		expected := f.Days
 		if f.Group == "slot" {
-			expected *= len(accounts)
+			expected *= len(accounts) - excluded
 		}
 		if row.State == "delayed" {
 			r.State = "delayed"
@@ -160,6 +181,10 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 			}
 		}
 		r.Items = append(r.Items, row)
+	}
+	if excluded > 0 {
+		r.State = "partial"
+		r.Message = "已排除本期收入不完整的账号"
 	}
 	sortItems(r.Items, "income")
 	return r
