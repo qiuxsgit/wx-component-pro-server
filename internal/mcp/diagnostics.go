@@ -242,10 +242,35 @@ func (d diagnostics) platform() []toolDefinition {
    JOIN system_config s ON s.singleton='X' LEFT JOIN component_secret c ON c.component_appid=s.component_appid AND c.kind=k.kind`)
 		}),
 		diagnostic("get_authorizer_health", readAuthorizers, "appid", "", func(ctx context.Context, q filters) (any, error) {
-			return d.one(ctx, `SELECT NOW(6) AS checked_at,x.appid,a.id IS NOT NULL AS profile_present,a.auth_status,a.tenant_id IS NOT NULL AND a.tenant_bound_at IS NOT NULL AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at) AS current_binding,
+			health, err := d.one(ctx, `SELECT NOW(6) AS checked_at,x.appid,a.id IS NOT NULL AS profile_present,a.auth_status,a.tenant_id IS NOT NULL AND a.tenant_bound_at IS NOT NULL AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at) AS current_binding,
    COALESCE(t.refresh_token<>'',0) AS has_refresh_credential,t.expires_at,
    COALESCE(t.access_token<>'' AND t.expires_at>NOW(6),0) AS within_lifetime
    FROM (SELECT ? AS appid) x LEFT JOIN authorizer a ON a.appid=x.appid LEFT JOIN authorizer_token t ON t.authorizer_appid=x.appid WHERE a.id IS NOT NULL OR t.id IS NOT NULL`, q.appid)
+			if err != nil {
+				return nil, err
+			}
+			// Only operational categories and sanitized error identifiers. Never return
+			// statistics, billing data, raw response text or inactive ownership records.
+			states, err := d.rows(ctx, `SELECT s.kind,s.state,MAX(s.updated_at) AS checked_at,MAX(s.stat_date) AS last_date,
+ CASE
+ WHEN s.message='小程序尚未完成流量主签约' THEN '微信 1735'
+ WHEN s.message='微信统计返回字段类型不匹配' THEN 'field_type'
+ WHEN s.message='微信统计请求超时' OR s.message='公众号统计请求超时' THEN 'timeout'
+ WHEN s.message='微信统计请求或响应异常' THEN 'wechat_transport'
+ WHEN s.message='公众号统计连接或响应异常' THEN 'oa_transport'
+ WHEN s.message LIKE '公众号账号复核异常%' THEN CONCAT('oa_account ',REGEXP_SUBSTR(s.message,'HTTP [0-9]{3}'))
+ WHEN s.message LIKE '公众号统计导出异常%' THEN CONCAT('oa_export ',REGEXP_SUBSTR(s.message,'HTTP [0-9]{3}'))
+ ELSE REGEXP_SUBSTR(s.message,'(微信 |HTTP )-?[0-9]{1,8}') END AS diagnostic
+ FROM workspace_analytics_day s JOIN authorizer a ON BINARY a.appid=s.appid AND a.tenant_id=s.tenant_id
+ AND s.ownership=CAST(UNIX_TIMESTAMP(a.tenant_bound_at)*1000000 AS SIGNED)
+ WHERE a.appid=? AND a.auth_status=1 AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)
+ AND s.stat_date>=CURRENT_DATE - INTERVAL 60 DAY
+ GROUP BY s.kind,s.state,diagnostic ORDER BY checked_at DESC LIMIT 48`, q.appid)
+			if err != nil {
+				return nil, err
+			}
+			health.(map[string]any)["analytics_sync"] = states
+			return health, nil
 		}),
 		diagnostic("list_callback_events", readCallbacks, "", "appid "+history, func(ctx context.Context, q filters) (any, error) {
 			return d.page(ctx, q, true, callbackSelect+` WHERE received_at>=? AND received_at<? AND (?='' OR authorizer_appid=?) ORDER BY received_at DESC,id DESC`, q.from, q.until, q.appid, q.appid)

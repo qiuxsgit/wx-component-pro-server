@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
 
 type window struct{ begin, end string }
@@ -157,7 +160,8 @@ func (s *Service) sweep(ctx context.Context) error {
 	return nil
 }
 func retryPrefix(a Account) string {
-	return strconv.FormatInt(a.Authorized.UnixMicro(), 10) + "/retry/"
+	// 旧重试记录未保留错误码。仅让待重试账号在升级后重新分类一次，保留正常账号和已完成日期的进度。
+	return strconv.FormatInt(a.Authorized.UnixMicro(), 10) + "/retry-v2/"
 }
 func checkpoint(a Account, now time.Time) string {
 	return fmt.Sprintf("%d/%s", a.Authorized.UnixMicro(), now.Format(time.DateOnly))
@@ -261,7 +265,19 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 			if err != nil {
 				state, msg := WeChatIssue(err)
 				if kind == "oa" {
-					msg = "公众号统计暂时无法同步"
+					var response *oaclient.AnalyticsError
+					switch {
+					case errors.As(err, &response) && response.Status == 409:
+						state, msg = "delayed", "公众号统计正在同步，请稍后查看"
+					case errors.As(err, &response):
+						msg = response.Error()
+					case errors.Is(err, context.DeadlineExceeded):
+						msg = "公众号统计请求超时"
+					default:
+						msg = "公众号统计连接或响应异常"
+					}
+				} else if tokenErr != nil && state == "error" {
+					msg = "获取授权方凭证时" + msg
 				}
 				failed := []string{kind}
 				if kind == "oa" {
@@ -295,9 +311,14 @@ func (s *Service) collect(ctx context.Context, a Account, f Filter, full, manual
 				if !a.permits(d.Kind) {
 					continue
 				}
+				if d.WeChatCode != 0 {
+					d.State, d.Message = WeChatIssue(&wxopen.APIError{ErrCode: d.WeChatCode})
+				}
 				if d.State == "error" || d.State == "delayed" {
 					incomplete = true
-					d.Message = "微信统计不完整，等待补齐"
+					if d.Message == "" {
+						d.Message = "微信统计不完整，等待补齐"
+					}
 				}
 				if d.State == "empty" && d.Date == f.End && kind != "ads" && kind != "units" && d.Kind != "articles" && d.Kind != "portrait" && d.Kind != "retention" {
 					incomplete = true

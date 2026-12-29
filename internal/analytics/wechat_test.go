@@ -130,7 +130,7 @@ func TestWeChatIssues(t *testing.T) {
 	for _, tc := range []struct {
 		code        int
 		state, part string
-	}{{1735, "blocked", "签约"}, {1737, "delayed", "频繁"}, {2009, "blocked", "流量主"}, {2056, "blocked", "服务商"}, {48001, "blocked", "授权"}, {-1, "error", "失败"}} {
+	}{{1735, "blocked", "代运营签约"}, {61007, "blocked", "61007"}, {61003, "blocked", "61003"}, {50001, "blocked", "50001"}, {61004, "error", "61004"}, {61503, "delayed", "61503"}, {61504, "delayed", "61504"}, {41234, "error", "41234"}, {1737, "delayed", "频繁"}, {2009, "blocked", "流量主"}, {2056, "blocked", "服务商"}, {48001, "blocked", "授权"}, {-1, "error", "失败"}} {
 		s, m := WeChatIssue(&wxopen.APIError{ErrCode: tc.code, ErrMsg: "secret"})
 		if s != tc.state || !strings.Contains(m, tc.part) || strings.Contains(m, "secret") {
 			t.Errorf("code %d: %s %s", tc.code, s, m)

@@ -237,7 +237,10 @@ func metric(f Filter, accounts []Account, m string) Result {
 	switch {
 	case eligible == 0 && r.Total > 0:
 		r.State = "blocked"
-		r.Message = "请检查账号认证和微信授权范围"
+		r.Message = "当前账号暂无此项统计权限，请查看同步状态"
+		if r.Total == 1 {
+			r.Message = accounts[0].blockedReason(kind)
+		}
 	case totals[0].n == 0:
 		r.State = "empty"
 		r.Message = "暂无完整统计日"

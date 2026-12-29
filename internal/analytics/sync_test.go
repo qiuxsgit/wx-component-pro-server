@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,29 @@ func TestCollectMarksMissingAdDaysAfterReauthorization(t *testing.T) {
 	}
 	if !zeroIncome || !emptyUnits || !slices.Equal(missing, []string{"ads", "units"}) {
 		t.Fatalf("missing attempts: %+v", store.saved)
+	}
+}
+
+func TestSyncAccountReasons(t *testing.T) {
+	f := Filter{Days: 7, End: "2026-12-28", Access: Access{MP: true, OA: true, Ads: true}}
+	accounts := []Account{
+		{AppID: "a", Type: 1, Name: "未认证账号", FuncIDs: []int{2, 7}},
+		{AppID: "b", Type: 2, Name: "未授权账号"},
+		{AppID: "c", Type: 2, Name: "未签约账号", FuncIDs: []int{18, 135}, Days: []Day{{Kind: "ads", Date: f.End, State: "blocked", Message: "小程序尚未完成流量主签约"}}},
+	}
+	svc := Service{Store: &fakeStore{accounts: accounts}, Cache: cache.NewLocal()}
+	r, err := svc.Query(t.Context(), f, "sync/accounts")
+	if err != nil || len(r.Items) != 3 || r.Blocked != 2 || r.Message == r.Items[0].Message || !strings.Contains(r.Items[0].Message, "未认证") || !strings.Contains(r.Items[1].Message, "18") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	f.Scope = "ads"
+	r, err = svc.Query(t.Context(), f, "sync/accounts")
+	if err != nil || len(r.Items) != 2 || !strings.Contains(r.Items[1].Message, "代运营签约") || r.Items[1].State != "blocked" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	status, err := svc.Query(t.Context(), f, "sync/status")
+	if err != nil || strings.Contains(status.Message, "失败") || !strings.Contains(status.Message, "2 个账号") {
+		t.Fatalf("summary %+v %v", status, err)
 	}
 }
 

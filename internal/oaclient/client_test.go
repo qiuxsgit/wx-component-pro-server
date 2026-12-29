@@ -28,6 +28,22 @@ func (f *forward) HandleWithReply(context.Context, *callback.Message, callback.D
 	f.calls++
 	return []byte("forward"), nil
 }
+func TestAnalyticsRejectSafeCode(t *testing.T) {
+	r := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-Analytics-Stage", "account")
+		http.Error(w, "private", http.StatusServiceUnavailable)
+	}))
+	defer r.Close()
+	c, setupErr := New(r.URL, "ak_test", strings.Repeat("s", 32))
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+	err := c.Analytics(t.Context(), struct{}{}, &struct{}{})
+	if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "账号") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestReplyDispatch(t *testing.T) {
 	secret := strings.Repeat("a", 32)
 	r := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

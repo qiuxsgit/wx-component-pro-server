@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,6 +30,16 @@ func New(base, key, secret string) (*Client, error) {
 		return nil, errors.New("公众号服务须配置 OA_SERVICE_URL 和服务间签名凭据")
 	}
 	return &Client{base: base, signer: accesskey.NewSigner(key, secret), http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// AnalyticsError retains only the HTTP status and an allowlisted stage.
+type AnalyticsError struct {
+	Status int
+	Stage  string
+}
+
+func (e *AnalyticsError) Error() string {
+	return fmt.Sprintf("公众号%s异常（HTTP %d）", e.Stage, e.Status)
 }
 
 func (c *Client) call(ctx context.Context, method string, input, out any) error {
@@ -58,10 +69,23 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if method == "analytics" && errors.Is(err, context.DeadlineExceeded) {
+			return context.DeadlineExceeded
+		}
 		return errors.New("公众号服务连接失败")
 	}
 	defer res.Body.Close() //nolint:errcheck // response
 	if res.StatusCode != 200 {
+		if method == "analytics" {
+			stage := "统计服务"
+			switch res.Header.Get("X-Analytics-Stage") {
+			case "account":
+				stage = "账号复核"
+			case "export":
+				stage = "统计导出"
+			}
+			return &AnalyticsError{Status: res.StatusCode, Stage: stage}
+		}
 		return errors.New("公众号服务处理失败")
 	}
 	limit := int64(1 << 20)

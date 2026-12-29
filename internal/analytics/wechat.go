@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -17,18 +18,38 @@ func WeChatIssue(err error) (state, message string) {
 	if errors.As(err, &api) {
 		switch api.ErrCode {
 		case 1735:
-			return "blocked", "小程序尚未完成流量主签约"
+			return "blocked", "未完成服务商代运营签约（微信 1735）"
 		case 1807, 2009:
-			return "blocked", "流量主未开通或无效"
+			return "blocked", fmt.Sprintf("微信未识别有效流量主（微信 %d）", api.ErrCode)
 		case 2056:
-			return "blocked", "服务商尚未开通变现账户"
-		case 48001:
-			return "blocked", "微信接口未获授权"
+			return "blocked", "服务商尚未开通变现账户（微信 2056）"
+		case 48001, 50001, 61003, 61007:
+			return "blocked", fmt.Sprintf("微信接口未获授权（微信 %d）", api.ErrCode)
+		case 48004:
+			return "blocked", "微信已停用此接口（微信 48004）"
+		case 61502:
+			return "blocked", "小游戏不支持此统计接口（微信 61502）"
+		case 61503:
+			return "delayed", "微信统计尚未生成（微信 61503）"
+		case 61504:
+			return "delayed", "微信系统繁忙（微信 61504）"
 		case 1737, 45009, 45011:
-			return "delayed", "微信接口调用过于频繁，请稍后重试"
+			return "delayed", fmt.Sprintf("微信接口调用过于频繁（微信 %d）", api.ErrCode)
+		case 61004:
+			return "error", "服务商出口 IP 未获微信许可（微信 61004）"
+		default:
+			return "error", fmt.Sprintf("微信统计拉取失败（微信 %d）", api.ErrCode)
 		}
 	}
-	return "error", "微信统计拉取失败"
+	var field *json.UnmarshalTypeError
+	if errors.As(err, &field) {
+		return "error", "微信统计返回字段类型不匹配"
+	}
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return "error", "微信统计请求超时"
+	}
+	return "error", "微信统计请求或响应异常"
 }
 
 // FetchWeChat 读取一个统计类别。单日接口不把空列表、错误日期或未返回字段补成零。

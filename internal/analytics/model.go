@@ -12,6 +12,7 @@ var ErrInput = errors.New("请检查分析范围、日期或指标")
 var zone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 type Day struct {
+	WeChatCode  int                `json:"wx_code,omitempty"`
 	AttemptedAt time.Time          `json:"-"`
 	Attempt     string             `json:"-"`
 	Message     string             `json:"-"`
@@ -46,6 +47,7 @@ type Result struct {
 	Message   string   `json:"message,omitempty"`
 	End       string   `json:"end"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
+	Blocked   int      `json:"blocked,omitempty"`
 	Covered   int      `json:"covered"`
 	Total     int      `json:"total"`
 	Running   bool     `json:"running"`
@@ -95,6 +97,24 @@ func (a Account) permits(k string) bool {
 		return a.Verified && (perm == 7 || perm == 2) && slices.Contains(a.FuncIDs, perm)
 	}
 	return perm >= 18 && slices.Contains(a.FuncIDs, perm)
+}
+func (a Account) blockedReason(kind string) string {
+	if a.Type == 1 {
+		if !a.Verified {
+			return "公众号未认证，暂不支持统计"
+		}
+		if kind == "fans" {
+			return "未授权关注统计（权限集 2）"
+		}
+		if kind == "oa" || kind == "articles" {
+			return "未授权内容统计（权限集 7）"
+		}
+		return "未授权公众号统计（权限集 2、7）"
+	}
+	if kind == "ads" || kind == "units" || kind == "settlements" {
+		return "未授权流量主代运营（权限集 135）"
+	}
+	return "未授权小程序数据分析（权限集 18）"
 }
 func kindOf(metric string) string {
 	switch metric {

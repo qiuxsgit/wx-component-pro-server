@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -177,21 +178,36 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 		return Result{}, err
 	}
 	result := report(f, route, accounts)
-	if result.State == "empty" || result.State == "partial" || result.State == "delayed" {
-		for _, a := range accounts {
-			for _, d := range a.Days {
-				if d.Date == f.End && d.Message != "" {
-					result.Message = d.Message
-					if result.State == "empty" && len(accounts) == 1 {
-						result.State = d.State
-					}
-					return result, nil
-				}
+	if len(accounts) == 1 && (result.State == "empty" || result.State == "partial" || result.State == "delayed") {
+		for _, d := range accounts[0].Days {
+			if d.Date != f.End || d.Message == "" {
+				continue
 			}
+			result.Message = issueMessage(d)
+			if result.State == "empty" && d.State != "ok" {
+				result.State = d.State
+			}
+			if d.State == "blocked" && len(kinds) == 1 && strings.HasPrefix(route, "ads/settlement-totals/") {
+				result.State = "blocked"
+			}
+			break
 		}
 	}
 	return result, nil
 }
+func issueMessage(d Day) string {
+	if d.Message == "小程序尚未完成流量主签约" {
+		return "未完成服务商代运营签约（微信 1735）"
+	}
+	if d.Message != "" {
+		return d.Message
+	}
+	if d.State == "blocked" {
+		return "微信接口未获授权"
+	}
+	return "微信统计暂不可用"
+}
+
 func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kinds []string, details bool) (Result, error) {
 	r := newResult(f)
 	r.Total = len(accounts)
@@ -220,7 +236,7 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 					if d.Kind == "settlements" {
 						label = "结算记录"
 					}
-					auxiliary = label + "同步未完成，" + d.Message
+					auxiliary = label + " · " + issueMessage(d)
 				}
 				continue
 			}
@@ -237,24 +253,25 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			if d.Attempt != "" {
 				d.State = d.Attempt
 			}
-			if (d.State == "error" || d.State == "blocked" || d.State == "delayed") && d.Date > issue.Date {
+			if (d.State == "error" || d.State == "blocked" || d.State == "delayed") && (d.Date > issue.Date || d.Date == issue.Date && d.State == "error") {
 				issue = d
 			}
 		}
 		switch {
 		case expected == 0:
-			row.State, row.Message = "blocked", "请检查微信授权范围或认证状态"
+			row.State, row.Message = "blocked", a.blockedReason(f.Scope)
 		case complete == expected:
 			row.State = "ok"
-		case issue.Date == f.End || complete == 0 && issue.Date != "":
-			row.State, row.Message = issue.State, issue.Message
-			if row.Message == "" {
-				row.Message = "微信统计暂不可用"
+		case issue.State == "blocked" || issue.Date == f.End || complete == 0 && issue.Date != "":
+			row.State, row.Message = issue.State, issueMessage(issue)
+			if issue.State != "blocked" {
+				label := map[string]string{"mp": "访问趋势", "sources": "访问来源", "oa": "内容统计", "fans": "关注统计", "ads": "广告日报"}[issue.Kind]
+				row.Message = issue.Date + " " + label + " · " + row.Message
 			}
 		case complete == 0:
 			row.State, row.Message = "empty", "等待微信统计"
 		default:
-			row.State, row.Message = "partial", "本期或上期有统计缺失或待更新"
+			row.State, row.Message = "partial", fmt.Sprintf("本期及上期已有 %d/%d 项日统计", complete, expected)
 		}
 		_, running, err := s.Cache.Get(ctx, lockKey(a))
 		if err != nil {
@@ -268,11 +285,14 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		if row.State == "ok" {
 			r.Covered++
 			if auxiliary != "" {
-				row.State, row.Message = "partial", strings.TrimSuffix(auxiliary, "，")
+				row.State, row.Message = "partial", auxiliary
 			}
 		}
-		if row.State != "ok" && r.Message == "" {
-			r.Message = row.Message
+		if row.State == "blocked" {
+			r.Blocked++
+		}
+		if row.State != "ok" {
+			r.State = "partial"
 		}
 		if details && len(r.Items) < f.Limit && idx >= (f.Page-1)*f.Limit {
 			r.Items = append(r.Items, row)
@@ -280,8 +300,12 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 	}
 	if r.Total == 0 {
 		r.State = "empty"
-	} else if r.Covered < r.Total || r.Message != "" {
-		r.State = "partial"
+	} else if r.State == "partial" {
+		if r.Blocked > 0 {
+			r.Message = fmt.Sprintf("%d 个账号暂不可用，原因见账号列表", r.Blocked)
+		} else {
+			r.Message = "部分统计未齐，原因见账号列表"
+		}
 	}
 	return r, nil
 }
