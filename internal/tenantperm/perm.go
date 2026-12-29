@@ -70,6 +70,8 @@ const (
 	OpenAccountManage       Key = "open_account.manage"
 	AccessKeyManage         Key = "access_key.manage"
 	OplogView               Key = "oplog.view"
+	MPAnalyticsView         Key = "mp.analytics.view"
+	MPAdRevenueView         Key = "mp.ad_revenue.view"
 	MPCodeCommit            Key = "mp.code.commit"
 	MPPrivacyManage         Key = "mp.privacy.manage"
 	MPProfileManage         Key = "mp.profile.manage"
@@ -133,6 +135,8 @@ var catalog = []Permission{
 	{AccessKeyManage, "管理工作空间访问密钥", RoleAdmin, false, false},
 	{OfficialAccessKeyManage, "管理公众号开放接口访问密钥", RoleAdmin, false, false},
 	{OplogView, "查看本租户的操作日志", RoleAdmin, true, false},
+	{MPAnalyticsView, "查看小程序访问分析", RoleUser, false, false},
+	{MPAdRevenueView, "查看小程序广告收益", RoleUser, false, false},
 	{MPCodeCommit, "选模板提交代码", RoleUser, true, true},
 	{MPProfileManage, "管理小程序基本信息", RoleUser, true, false},
 	{MPPrivacyManage, "管理小程序隐私保护指引", RoleUser, true, false},

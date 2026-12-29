@@ -18,6 +18,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/analytics"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/bootstrap"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
@@ -43,6 +44,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/version"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 	"github.com/gin-gonic/gin"
 )
 
@@ -185,7 +187,11 @@ func run() error {
 	creditService := aicredit.NewService(credits, models)
 	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
 	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev}
-	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts, oa)
+	stats := &analytics.Service{Store: &analytics.Repository{DB: db, IDs: ids}, Cache: mc, Tokens: registry.AuthorizerTokenProvider(), Client: wxopen.NewClient()}
+	if oa != nil {
+		stats.OA = oa
+	}
+	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts, oa, stats)
 	if err != nil {
 		return err
 	}
@@ -211,6 +217,7 @@ func run() error {
 
 	worker, cancelWorker := context.WithCancel(context.Background())
 	defer cancelWorker()
+	go stats.Run(worker)
 	if auth.OAKey != "" {
 		go images.Poll(worker)
 	}

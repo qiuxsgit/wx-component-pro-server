@@ -39,7 +39,7 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	if method == "mcp" {
 		budget = 30 * time.Second
 	}
-	if method == "reconcile" {
+	if method == "reconcile" || method == "analytics" {
 		budget = 60 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
@@ -65,7 +65,7 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 		return errors.New("公众号服务处理失败")
 	}
 	limit := int64(1 << 20)
-	if method == "mcp" {
+	if method == "mcp" || method == "analytics" {
 		limit = 32 << 20
 	}
 	if method == "unionid" {
@@ -159,6 +159,10 @@ func (d Delivery) HandleWithReply(ctx context.Context, m *callback.Message, info
 // MCP calls the fixed signed business route. The personal bearer never leaves the provider.
 func (c *Client) MCP(ctx context.Context, input any, out any) error {
 	return c.call(ctx, "mcp", input, out)
+}
+
+func (c *Client) Analytics(ctx context.Context, input, out any) error {
+	return c.call(ctx, "analytics", input, out)
 }
 
 type UnionIDRequest struct {

@@ -1,0 +1,217 @@
+package analytics
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
+type adTotals struct {
+	income, views, clicks, requests, weighted float64
+	missing                                   map[string]bool
+	days                                      int
+}
+
+func (a *adTotals) add(v map[string]float64) {
+	for _, k := range []string{"income", "exposure", "clicks", "requests", "ecpm"} {
+		if _, ok := v[k]; !ok {
+			if views, present := v["exposure"]; present && views == 0 && (k == "ecpm" || k == "clicks") {
+				continue
+			}
+			if a.missing == nil {
+				a.missing = map[string]bool{}
+			}
+			a.missing[k] = true
+		}
+	}
+	a.income += v["income"] / 100
+	a.views += v["exposure"]
+	a.clicks += v["clicks"]
+	a.requests += v["requests"]
+	a.weighted += v["ecpm"] * v["exposure"] / 100
+	a.days++
+}
+func (a adTotals) values() map[string]float64 {
+	if a.days == 0 {
+		return map[string]float64{}
+	}
+	v := map[string]float64{"income": a.income, "exposure": a.views, "clicks": a.clicks, "requests": a.requests}
+	for k := range a.missing {
+		delete(v, k)
+	}
+	if a.views > 0 && !a.missing["exposure"] && !a.missing["ecpm"] {
+		v["ecpm"] = a.weighted / a.views
+	}
+	if a.views > 0 && !a.missing["clicks"] && !a.missing["exposure"] {
+		v["ctr"] = a.clicks * 100 / a.views
+	}
+	if a.requests > 0 && !a.missing["requests"] && !a.missing["exposure"] {
+		v["exposure_rate"] = a.views * 100 / a.requests
+	}
+	return v
+}
+func adsReport(f Filter, route string, accounts []Account) Result {
+	if strings.HasPrefix(route, "ads/settlement") {
+		return settlements(f, route, accounts)
+	}
+	r := newResult(f)
+	first := f.date(1 - f.Days)
+	type entry struct {
+		row       Item
+		now, prev adTotals
+	}
+	entries := map[string]*entry{}
+	var total float64
+	for _, a := range accounts {
+		for _, d := range a.Days {
+			if d.State != "ok" {
+				continue
+			}
+			var items []Item
+			switch {
+			case route == "ads/units" && d.Kind == "units":
+				items = d.Groups["units"]
+			case route == "ads/units" || d.Kind != "ads":
+				continue
+			case f.Group == "slot" || f.Slot != "":
+				items = d.Groups["slots"]
+			default:
+				items = []Item{{ID: a.AppID, Name: a.Name, Values: d.Values}}
+			}
+			for _, item := range items {
+				if f.Slot != "" && item.ID != f.Slot && item.Labels["slot"] != f.Slot {
+					continue
+				}
+				id, app, name := a.AppID, a.AppID, a.Name
+				if route == "ads/units" {
+					id, name = item.ID, item.Name
+				} else if f.Group == "slot" {
+					id, name, app = item.ID, item.Name, ""
+				}
+				key := app + "/" + id
+				e := entries[key]
+				if e == nil {
+					e = &entry{row: Item{ID: id, Name: name, AppID: app, Labels: item.Labels}}
+					entries[key] = e
+				}
+				if d.stale() {
+					e.row.State = "delayed"
+				}
+				if route == "ads/units" {
+					e.row.Labels = map[string]string{"account": a.Name, "slot": item.Labels["slot"]}
+				}
+				if d.Date >= first {
+					e.now.add(item.Values)
+					total += item.Values["income"] / 100
+				} else {
+					e.prev.add(item.Values)
+				}
+			}
+		}
+	}
+	for _, e := range entries {
+		if e.now.days == 0 {
+			continue
+		}
+		row := e.row
+		row.Values = e.now.values()
+		if total > 0 && !e.now.missing["income"] {
+			row.Values["share_pct"] = e.now.income * 100 / total
+		}
+		expected := f.Days
+		if f.Group == "slot" {
+			expected *= len(accounts)
+		}
+		if row.State == "delayed" {
+			r.State = "delayed"
+			r.Message = "部分广告统计沿用上次成功结果"
+		} else if e.now.days == expected && e.prev.days == expected && !e.prev.missing["income"] && !e.now.missing["income"] {
+			row.Values["previous"] = e.prev.income
+			put(row.Values, "change", percent(e.now.income, e.prev.income))
+		} else {
+			r.State = "partial"
+			r.Message = "仅汇总微信已返回的广告数据"
+		}
+		if route == "ads/efficiency" {
+			var uv, pv float64
+			var n int
+			for _, d := range accounts[0].Days {
+				if d.Kind == "mp" && d.Date >= first && d.State == "ok" && !d.stale() {
+					if _, ok := d.Values["mp_visit_uv_daily_avg"]; !ok {
+						continue
+					}
+					if _, ok := d.Values["mp_visit_pv"]; !ok {
+						continue
+					}
+					n++
+					uv += d.Values["mp_visit_uv_daily_avg"]
+					pv += d.Values["mp_visit_pv"]
+				}
+			}
+			row.Values = map[string]float64{}
+			if row.State != "delayed" && n == f.Days && e.now.days == f.Days && !e.now.missing["income"] && !e.now.missing["exposure"] {
+				if uv > 0 {
+					row.Values["arpu"] = e.now.income / uv
+					row.Values["per_user_exposure"] = e.now.views / uv
+				}
+				if pv > 0 {
+					row.Values["per_thousand_visits"] = e.now.income * 1000 / pv
+				}
+			}
+		}
+		r.Items = append(r.Items, row)
+	}
+	sortItems(r.Items, "income")
+	return r
+}
+
+// The settlement API does not document the currency scale. Never expose
+// unconfirmed amounts as yuan or mix them with daily publisher_income.
+func settlements(f Filter, route string, accounts []Account) Result {
+	r := newResult(f)
+	r.Message = "结算金额单位待核实"
+	r.State = "partial"
+	if strings.Contains(route, "totals/") {
+		return r
+	}
+	first := f.date(1 - f.Days)
+	seen := map[string]bool{}
+	for _, a := range accounts {
+		for _, d := range a.Days {
+			if d.Kind != "settlements" || d.State != "ok" {
+				continue
+			}
+			for _, v := range d.Groups["settlements"] {
+				b, e := v.Labels["begin"], v.Labels["end"]
+				if b > f.End || e < first || seen[a.AppID+"/"+v.ID] {
+					continue
+				}
+				seen[a.AppID+"/"+v.ID] = true
+				if f.ID != "" {
+					if f.ID == v.ID {
+						for k := range v.Values {
+							if strings.HasPrefix(k, "slot_") {
+								r.Items = append(r.Items, Item{Name: slotName(strings.TrimPrefix(k, "slot_")), ID: k, Values: map[string]float64{}})
+							}
+						}
+						sortItems(r.Items, "amount")
+						return r
+					}
+					continue
+				}
+				item := accountRow(a)
+				item.ID = v.ID
+				item.Labels = map[string]string{"zone": b + " – " + e, "date": v.Labels["updated_at"], "status": v.Labels["status"]}
+				r.Items = append(r.Items, item)
+			}
+		}
+	}
+	slices.SortFunc(r.Items, func(a, b Item) int {
+		return cmp.Or(cmp.Compare(b.Labels["zone"], a.Labels["zone"]), cmp.Compare(a.AppID, b.AppID), cmp.Compare(a.ID, b.ID))
+	})
+	if len(r.Items) == 0 {
+		r.State = "empty"
+		r.Message = "当前日期范围暂无结算记录"
+	}
+	return r
+}

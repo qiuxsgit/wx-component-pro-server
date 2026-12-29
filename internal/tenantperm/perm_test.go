@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 34 {
-		t.Errorf("清单有 %d 项，want 34", len(seen))
+	if len(seen) != 36 {
+		t.Errorf("清单有 %d 项，want 36", len(seen))
 	}
 }
 

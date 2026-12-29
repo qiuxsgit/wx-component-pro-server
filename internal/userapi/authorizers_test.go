@@ -12,6 +12,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/analytics"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
@@ -257,8 +258,9 @@ func (m *matrixAuthorizers) UnbindOwnership(_ context.Context, _ string, tid int
 
 func TestBusinessDispatchMatrix(t *testing.T) {
 	f := newFixture(t)
-	scopes := &scopeData{}
 	services := &matrixAuthorizers{}
+	stats := &analyticsProbe{dispatched: &services.calls}
+	scopes := &stats.scopeData
 	flow := &claimBusiness{syncProfile: func(app string) error {
 		if app != "wx" {
 			t.Fatalf("unexpected profile appid: %s", app)
@@ -268,7 +270,7 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	}}
 	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
-		Management: scopes, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
+		Analytics: &analytics.Service{Store: stats}, Management: stats, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
 	a.Register(f.router.Group("/api/v1", func(c *gin.Context) { c.Request.Header.Set("X-Workspace-Request", "1") }))
 	sid := f.loginSMS(t)

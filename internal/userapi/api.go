@@ -12,6 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminuser"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/aicredit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/analytics"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
@@ -55,6 +56,7 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	Analytics    *analytics.Service
 	UnionIDs     UnionIDService
 	OAUnionID    OAUnionIDClient
 	OpenAccounts OpenAccountService
@@ -138,6 +140,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.registerProjects(protected)
 	a.registerProjectTokens(protected)
 	a.registerWorkspaceCredits(protected)
+	a.registerAnalytics(protected)
 	a.registerAuthorizers(protected)
 	a.registerOpenAccounts(protected)
 }

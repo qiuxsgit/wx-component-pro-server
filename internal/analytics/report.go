@@ -1,0 +1,422 @@
+package analytics
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+)
+
+func percent(current, previous float64) *float64 {
+	if previous == 0 {
+		return nil
+	}
+	return ptr((current - previous) * 100 / previous)
+}
+func ptr(v float64) *float64    { return &v }
+func newResult(f Filter) Result { return Result{End: f.End, State: "ok", Items: []Item{}} }
+func report(f Filter, route string, accounts []Account) Result {
+	r := newResult(f)
+	switch {
+	case strings.Contains(route, "metrics/") || route == "trend" || route == "ads/trend":
+		m := f.Metric
+		if strings.Contains(route, "metrics/") {
+			_, m, _ = strings.Cut(route, "metrics/")
+		}
+		r = metric(f, accounts, m)
+	case strings.HasSuffix(route, "insights") || strings.HasSuffix(route, "/evidence"):
+		r = insights(f, accounts, route)
+	case strings.HasPrefix(route, "ads/"):
+		r = adsReport(f, route, accounts)
+	case strings.HasPrefix(route, "sources/") || route == "follow-sources":
+		r = sources(f, route, accounts)
+	case route == "accounts":
+		for _, a := range accounts {
+			m, second := "mp_visit_uv_daily_avg", "mp_visit_pv"
+			if a.Type == 1 {
+				m, second = "oa_read_daily_avg", "oa_new_user"
+			}
+			primary := metric(f, []Account{a}, m)
+			row := accountRow(a)
+			row.State = primary.State
+			row.Message = primary.Message
+			put(row.Values, m, primary.Value)
+			put(row.Values, second, metric(f, []Account{a}, second).Value)
+			compareRow(&row, primary)
+			r.Items = append(r.Items, row)
+		}
+		sortItems(r.Items, "value")
+	default:
+		r = topics(f, route, accounts)
+	}
+	if r.Total == 0 {
+		r.Total = len(r.Items)
+	}
+	if len(r.Items) > 0 && f.Limit > 0 {
+		start := min(max(f.Page-1, 0)*f.Limit, len(r.Items))
+		r.Items = r.Items[start:min(start+f.Limit, len(r.Items))]
+	}
+	if r.State == "ok" && r.Value == nil && len(r.Items) == 0 && len(r.Points) == 0 {
+		r.State = "empty"
+	}
+	return r
+}
+func sortItems(items []Item, key string) {
+	slices.SortStableFunc(items, func(a, b Item) int {
+		av, okA := a.Values[key]
+		bv, okB := b.Values[key]
+		if okA != okB {
+			if okA {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(bv, av), cmp.Compare(a.AppID, b.AppID), cmp.Compare(a.ID, b.ID))
+	})
+}
+func accountRow(a Account) Item {
+	return Item{ID: a.AppID, AppID: a.AppID, Name: a.Name, Values: map[string]float64{}, Labels: map[string]string{}}
+}
+func put(values map[string]float64, key string, value *float64) {
+	if value != nil {
+		values[key] = *value
+	}
+}
+func compareRow(row *Item, r Result) {
+	put(row.Values, "value", r.Value)
+	put(row.Values, "previous", r.Previous)
+	put(row.Values, "change", r.Change)
+}
+
+type bucket struct {
+	sum, weight float64
+	n           int
+}
+
+func (b *bucket) add(value, weight float64) {
+	if weight > 0 {
+		b.sum += value * weight
+		b.weight += weight
+		b.n++
+	}
+}
+func (b bucket) average() *float64 {
+	if b.weight == 0 {
+		return nil
+	}
+	return ptr(b.sum / b.weight)
+}
+func reading(d Day, m, source string) (float64, float64, bool) {
+	if d.State != "ok" {
+		return 0, 0, false
+	}
+	if m == "source" {
+		for _, i := range d.Groups["sources"] {
+			if i.ID == source {
+				v, ok := i.Values["count"]
+				return v, 1, ok
+			}
+		}
+		return 0, 0, false
+	}
+	value, ok := d.Values[m]
+	switch m {
+	case "income":
+		value /= 100
+	case "ctr", "ecpm":
+		views, exists := d.Values["exposure"]
+		if !exists || views < 0 {
+			return 0, 0, false
+		}
+		if views == 0 {
+			return 0, 0, true
+		}
+		if m == "ctr" {
+			clicks, have := d.Values["clicks"]
+			return clicks * 100 / views, views, have
+		}
+		return value / 100, views, ok
+	}
+	return value, 1, ok
+}
+
+func metric(f Filter, accounts []Account, m string) Result {
+	kind := kindOf(m)
+	if m == "source" {
+		kind = "sources"
+		if f.Kind == "oa" {
+			kind = "oa"
+		}
+	}
+	r := newResult(f)
+	r.Total = len(accounts)
+	first := f.date(1 - f.Days)
+	// Only combine complete current periods. Preserve gaps in the chart when no
+	// account has a complete period, without presenting a partial sum as a total.
+	byDate := map[string]bucket{}
+	partial := map[string]bucket{}
+	eligible := 0
+	stale := false
+	for _, a := range accounts {
+		if !a.permits(kind) {
+			continue
+		}
+		eligible++
+		accountStale := false
+		values := map[string]bucket{}
+		n := 0
+		for _, d := range a.Days {
+			if d.Kind != kind {
+				continue
+			}
+			v, w, ok := reading(d, m, f.Source)
+			if !ok {
+				continue
+			}
+			values[d.Date] = bucket{v * w, w, 1}
+			if d.Date >= first {
+				n++
+			}
+			if d.stale() {
+				accountStale = true
+			}
+		}
+		target := partial
+		if n == f.Days {
+			stale = stale || accountStale
+			target = byDate
+			r.Covered++
+		}
+		for date, x := range values {
+			b := target[date]
+			b.sum += x.sum
+			b.weight += x.weight
+			b.n++
+			target[date] = b
+		}
+	}
+	count := r.Covered
+	if count == 0 {
+		byDate = partial
+		count = eligible
+	}
+	weighted := m == "ecpm" || m == "ctr"
+	var totals [2]bucket
+	dayValue := func(date string, period int) *float64 {
+		b, ok := byDate[date]
+		if !ok || b.n != count {
+			return nil
+		}
+		t := &totals[period]
+		t.n++
+		t.sum += b.sum
+		if weighted {
+			t.weight += b.weight
+			return b.average()
+		}
+		t.weight++
+		return ptr(b.sum)
+	}
+	for i := 1 - f.Days; i <= 0; i++ {
+		d, prev := f.date(i), f.date(i-f.Days)
+		r.Points = append(r.Points, Point{Date: d, PreviousDate: prev, Value: dayValue(d, 0), Previous: dayValue(prev, 1)})
+	}
+	for i, dest := range []**float64{&r.Value, &r.Previous} {
+		b := totals[i]
+		if b.n == f.Days {
+			if weighted || strings.HasSuffix(m, "_daily_avg") {
+				*dest = b.average()
+			} else {
+				*dest = ptr(b.sum)
+			}
+		}
+	}
+	if !stale && r.Value != nil && r.Previous != nil {
+		r.Change = percent(*r.Value, *r.Previous)
+	}
+	switch {
+	case eligible == 0 && r.Total > 0:
+		r.State = "blocked"
+		r.Message = "请检查账号认证和微信授权范围"
+	case totals[0].n == 0:
+		r.State = "empty"
+		r.Message = "暂无完整统计日"
+	case stale:
+		r.State = "delayed"
+		r.Message = "部分日期沿用上次成功数据，暂不比较"
+	case r.Value == nil || r.Previous == nil || r.Total != r.Covered:
+		r.State = "partial"
+		r.Message = "部分日期或账号数据不完整"
+	}
+	return r
+}
+
+func sources(f Filter, route string, accounts []Account) Result {
+	r := newResult(f)
+	if route == "sources/trend" {
+		return metric(f, accounts, "source")
+	}
+	if route == "sources/accounts" {
+		for _, a := range accounts {
+			row := accountRow(a)
+			compareRow(&row, metric(f, []Account{a}, "source"))
+			r.Items = append(r.Items, row)
+		}
+		sortItems(r.Items, "value")
+		return r
+	}
+	kind, group := "sources", "sources"
+	if f.Kind == "oa" {
+		kind = "oa"
+	}
+	if route == "follow-sources" {
+		kind, group = "fans", "follow_sources"
+	}
+	type sourceRow struct {
+		Item
+		days, prior int
+	}
+	items := map[string]*sourceRow{}
+	first := f.date(1 - f.Days)
+	var current, prior int
+	for _, a := range accounts {
+		for _, d := range a.Days {
+			if d.Kind != kind || d.State != "ok" || len(d.Groups[group]) == 0 {
+				continue
+			}
+			if d.Date >= first {
+				current++
+			} else {
+				prior++
+			}
+			for _, i := range d.Groups[group] {
+				count, ok := i.Values["count"]
+				if !ok || i.Name == "全部" {
+					continue
+				}
+				row := items[i.ID]
+				if row == nil {
+					row = &sourceRow{Item: Item{ID: i.ID, Name: i.Name, Values: map[string]float64{}}}
+					items[i.ID] = row
+				}
+				if d.stale() {
+					row.State = "delayed"
+				}
+				if d.Date >= first {
+					row.Values["value"] += count
+					row.days++
+				} else {
+					row.Values["previous"] += count
+					row.prior++
+				}
+			}
+		}
+	}
+	var total float64
+	for _, row := range items {
+		if row.days == 0 {
+			continue
+		}
+		val := row.Values
+		val["count"] = val["value"]
+
+		if row.State == "delayed" {
+			r.State = "delayed"
+			r.Message = "部分来源沿用上次成功结果"
+		} else if row.days == len(accounts)*f.Days && row.prior == row.days {
+			put(val, "change", percent(val["value"], val["previous"]))
+		} else {
+			delete(val, "previous")
+		}
+		total += val["value"]
+		r.Items = append(r.Items, row.Item)
+	}
+	if r.State != "delayed" && (current != len(accounts)*f.Days || prior != current) {
+		r.State = "partial"
+		r.Message = "仅统计微信已返回的来源数据"
+	}
+	if total > 0 {
+		r.Value = ptr(total)
+		for _, i := range r.Items {
+			i.Values["share_pct"] = 100 * i.Values["value"] / total
+		}
+	}
+	sortItems(r.Items, "value")
+	return r
+}
+
+func topics(f Filter, kind string, accounts []Account) Result {
+	r := newResult(f)
+	first := f.date(1 - f.Days)
+	if kind == "portrait" {
+		first = f.End
+		r.Message = "用户画像按截止日展示"
+	}
+	for _, a := range accounts {
+		groups := map[string]Item{}
+		weights := map[string]bucket{}
+		for _, d := range a.Days {
+			if d.Date < first || d.State != "ok" {
+				continue
+			}
+			if kind == "engagement" && d.Kind == "mp" {
+				for name, den := range map[string]string{"stay_time_uv": "mp_visit_uv_daily_avg", "stay_time_session": "mp_session_cnt", "visit_depth": "mp_session_cnt"} {
+					if value, ok := d.Values[name]; ok {
+						b := weights[name]
+						b.add(value, d.Values[den])
+						weights[name] = b
+					}
+				}
+				continue
+			}
+			if d.Kind != kind {
+				continue
+			}
+			for _, i := range d.Groups[kind] {
+				if kind == "articles" {
+					i.AppID = a.AppID
+					r.Items = append(r.Items, i)
+					continue
+				}
+				item := groups[i.ID]
+				if item.ID == "" {
+					item = i
+					item.AppID = a.AppID
+					item.Values = map[string]float64{}
+					item.Labels = maps.Clone(i.Labels)
+				}
+				for key, v := range i.Values {
+					switch key {
+					case "days":
+						item.Values[key] = v
+					case "stay":
+						b := weights[i.ID]
+						b.add(v, i.Values["pv"])
+						weights[i.ID] = b
+					default:
+						item.Values[key] += v
+					}
+				}
+				groups[i.ID] = item
+			}
+		}
+		if kind == "engagement" && len(weights) > 0 {
+			item := accountRow(a)
+			for k, b := range weights {
+				put(item.Values, k, b.average())
+			}
+			r.Items = append(r.Items, item)
+		}
+		for _, item := range groups {
+			if b, ok := weights[item.ID]; ok {
+				put(item.Values, "stay", b.average())
+			}
+			if denom := item.Values["base"]; denom > 0 {
+				item.Values["rate"] = 100 * item.Values["count"] / denom
+			}
+			r.Items = append(r.Items, item)
+		}
+	}
+	sortItems(r.Items, map[string]string{"pages": "pv", "articles": "read", "portrait": "count", "retention": "base"}[kind])
+	return r
+}
