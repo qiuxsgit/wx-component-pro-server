@@ -103,6 +103,8 @@ type MPDevService interface {
 	SyncFromWeixin(ctx context.Context, appID string) (*mpdev.SyncResult, error)
 	Domains(ctx context.Context, appID string) (*mpdev.DomainSettings, error)
 	SetDomains(ctx context.Context, appID, action string, d wxopen.Domains) (*wxopen.Domains, error)
+	BusinessDomains(ctx context.Context, appID string) (*wxopen.BusinessDomainSettings, error)
+	ChangeBusinessDomains(ctx context.Context, appID, action string, domains []string) error
 	Privacy(ctx context.Context, appID string, version int) (*wxopen.PrivacySetting, error)
 	UploadPrivacyFile(ctx context.Context, appID, filename string, file io.Reader, canWrite func() bool) (string, error)
 	SetPrivacy(ctx context.Context, appID string, owner wxopen.PrivacyOwnerSetting,

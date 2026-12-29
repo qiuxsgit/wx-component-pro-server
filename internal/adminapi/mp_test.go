@@ -9,10 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
@@ -210,6 +212,43 @@ func TestMPSubmitAuditOmitsEmptyItemList(t *testing.T) {
 	}
 	if fake.lastAudit.VersionDesc != "首次提审" {
 		t.Errorf("VersionDesc = %q", fake.lastAudit.VersionDesc)
+	}
+}
+
+func TestAdminBusinessDomain(t *testing.T) {
+	const path = "/api/admin/v1/authorizers/" + mpAppID + "/business-domain"
+	const body = `{"action":"delete","domains":["https://sub.example.com"]}`
+	var audit domainAudit
+	writes := 0
+	fake := &fakeMPDev{businessWrite: func(appID, action string, domains []string) error {
+		writes++
+		if appID != mpAppID || action != "delete" || len(domains) != 1 || domains[0] != "https://sub.example.com" {
+			t.Fatal(appID, action, domains)
+		}
+		return nil
+	}}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // SQL mock.
+	mock.ExpectQuery("SELECT tenant_id FROM authorizer").WithArgs(mpAppID).WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}).AddRow(1))
+	r := newTestRouter(t, testEnv{initialized: true, loggedIn: true, mpdev: fake, oplog: &audit, profiles: authorizer.NewRepository(db, nil)})
+	if e := decode(t, doAnon(r, "POST", path, body)); e.Code != 401 || writes != 0 {
+		t.Fatal(e, writes)
+	}
+	e := decode(t, doAuthed(r, "GET", path, ""))
+	if e.Code != 200 || !strings.Contains(string(e.Data), `"configured":null`) || !strings.Contains(string(e.Data), `"effective":[]`) {
+		t.Fatal(e, string(e.Data))
+	}
+	if e := decode(t, doAuthed(r, "POST", path, body)); e.Code != 200 || writes != 1 || len(audit) != 1 || audit[0].Action != "mp.domain" {
+		t.Fatal(e, writes, audit)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if e := decode(t, doAuthed(mpRouterWith(t, fake), "POST", path, `{"action":"delete","domains":["https://sub.example.com"],"effective":[]}`)); e.Code != 400 || writes != 1 {
+		t.Fatal(e, writes)
 	}
 }
 

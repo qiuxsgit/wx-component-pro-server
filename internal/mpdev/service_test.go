@@ -372,6 +372,72 @@ func TestSyncPropagatesTransportError(t *testing.T) {
 	}
 }
 
+func TestBusinessDomainSettings(t *testing.T) {
+	ctx := t.Context()
+	official := mpdev.NewService(mpdev.Deps{Profiles: &fakeProfiles{accountType: 1}})
+	_, err := official.BusinessDomains(ctx, testAppID)
+	mustErrIs(t, err, mpdev.ErrNotMiniProgram)
+	mustErrIs(t, official.ChangeBusinessDomains(ctx, testAppID, "add", []string{"https://a.cn"}), mpdev.ErrNotMiniProgram)
+
+	const domain = "https://sub.a.cn"
+	settings := &wxopen.BusinessDomainSettings{Effective: []string{"https://other.cn"}}
+	var upstream error
+	writes := 0
+	wx := &fakeWx{
+		businessRead: func(token string) (*wxopen.BusinessDomainSettings, error) {
+			if token != "auth-token" {
+				t.Fatal("未使用授权方令牌")
+			}
+			return settings, upstream
+		},
+		businessWrite: func(token, action string, domains []string) error {
+			writes++
+			if token != "auth-token" || (action != "add" && action != "delete") || len(domains) != 1 || domains[0] != domain {
+				t.Fatalf("意外写入 %q %v", action, domains)
+			}
+			return upstream
+		},
+	}
+	svc := newService(t, wx, &fakeVersions{})
+	got, err := svc.BusinessDomains(ctx, testAppID)
+	if err != nil || got.Configured != nil || len(got.Effective) != 1 {
+		t.Fatal(got, err)
+	}
+	if err := svc.ChangeBusinessDomains(ctx, testAppID, "add", []string{domain}); err != nil {
+		t.Fatal(err)
+	}
+	settings = &wxopen.BusinessDomainSettings{Configured: []string{}}
+	got, err = svc.BusinessDomains(ctx, testAppID)
+	if err != nil || got.Configured == nil || got.Effective != nil {
+		t.Fatal(got, err)
+	}
+	for _, tc := range []struct {
+		action  string
+		domains []string
+	}{
+		{"set", []string{domain}}, {"get", []string{domain}}, {"delete", nil},
+		{"add", []string{"http://a.cn"}}, {"delete", []string{"https://a.cn:443"}},
+		{"add", []string{domain, "https://a.cn/path"}}, {"add", make([]string, 301)},
+	} {
+		mustErrIs(t, svc.ChangeBusinessDomains(ctx, testAppID, tc.action, tc.domains), mpdev.ErrDomainInvalid)
+	}
+	upstream = &wxopen.APIError{ErrCode: 48001, ErrMsg: "permission denied auth-token"}
+	err = svc.ChangeBusinessDomains(ctx, testAppID, "delete", []string{domain})
+	var api *wxopen.APIError
+	if !errors.As(err, &api) || api.ErrCode != 48001 || api.ErrMsg != "permission denied ***" {
+		t.Fatal(err)
+	}
+	_, err = svc.BusinessDomains(ctx, testAppID)
+	if !errors.As(err, &api) || api.ErrCode != 48001 || api.ErrMsg != "permission denied ***" {
+		t.Fatal(err)
+	}
+	upstream = context.DeadlineExceeded
+	mustErrIs(t, svc.ChangeBusinessDomains(ctx, testAppID, "add", []string{domain}), mpdev.ErrDomainUnknown)
+	if writes != 3 {
+		t.Fatal(writes)
+	}
+}
+
 func TestDomainsReturnsConfiguredAndEffective(t *testing.T) {
 	wx := &fakeWx{domains: &wxopen.Domains{RequestDomain: []string{"https://cfg.example.com"}}}
 	svc := newService(t, wx, &fakeVersions{})

@@ -131,6 +131,8 @@ func (f fakeAuthToken) Token(context.Context, string) (string, error) { return f
 
 // fakeWx 记录调用并返回预置结果。零值表示"调用成功、返回零值"。
 type fakeWx struct {
+	businessRead    func(token string) (*wxopen.BusinessDomainSettings, error)
+	businessWrite   func(token, action string, domains []string) error
 	componentDomain func(token, kind, action string, d []string, both bool) (*wxopen.ComponentDomains, error)
 	mpdev.ProfileClient
 	commitErr     error
@@ -215,6 +217,14 @@ func (f *fakeWx) RevertCodeRelease(_ context.Context, _, appVersion string) erro
 	f.revertCalls++
 	f.revertArg = appVersion
 	return nil
+}
+
+func (f *fakeWx) BusinessDomains(_ context.Context, token string) (*wxopen.BusinessDomainSettings, error) {
+	return f.businessRead(token)
+}
+
+func (f *fakeWx) ChangeBusinessDomains(_ context.Context, token, action string, domains []string) error {
+	return f.businessWrite(token, action, domains)
 }
 
 func (f *fakeWx) ModifyDomain(_ context.Context, _, action string, domains wxopen.Domains) (*wxopen.Domains, error) {

@@ -56,7 +56,8 @@ const testMaxPageSize = 200
 
 // testEnv 描述一次测试要造出的世界。
 type testEnv struct {
-	oplog oplog.Writer
+	oplog    oplog.Writer
+	profiles *authorizer.Repository
 	// initialized 决定 fakeSetup 表现为「已初始化」还是「等待初始化」。
 	initialized bool
 	// setupToken 是有效的初始 token 明文；非空时其 SHA-256 摘要会预置进缓存。
@@ -610,6 +611,7 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 
 	api := adminapi.New(adminapi.Deps{
 		Oplog:             env.oplog,
+		Profiles:          env.profiles,
 		Setup:             &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
 		Users:             users,
 		Registry:          reg,
@@ -633,6 +635,8 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 // 用例只覆盖自己关心的那一两个字段。
 type fakeMPDev struct {
 	adminapi.MPProfileService
+	businessWrite func(appID, action string, domains []string) error
+
 	slots       *mpdev.Slots
 	versions    []*mpversion.Version
 	total       int
@@ -727,6 +731,14 @@ func (f *fakeMPDev) Revert(_ context.Context, _, appVersion string) error {
 
 func (f *fakeMPDev) SyncFromWeixin(context.Context, string) (*mpdev.SyncResult, error) {
 	return &mpdev.SyncResult{}, nil
+}
+
+func (*fakeMPDev) BusinessDomains(context.Context, string) (*wxopen.BusinessDomainSettings, error) {
+	return &wxopen.BusinessDomainSettings{Effective: []string{}}, nil
+}
+
+func (f *fakeMPDev) ChangeBusinessDomains(_ context.Context, appID, action string, domains []string) error {
+	return f.businessWrite(appID, action, domains)
 }
 
 func (f *fakeMPDev) Domains(context.Context, string) (*mpdev.DomainSettings, error) {

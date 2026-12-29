@@ -29,6 +29,46 @@ func ValidDomainAction(a string) bool {
 	}
 }
 
+// BusinessDomains 原样保留微信未返回的列表，不能把其他来源的生效域名当作服务商配置。
+func (s *Service) BusinessDomains(ctx context.Context, appID string) (*wxopen.BusinessDomainSettings, error) {
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.d.Wx.BusinessDomains(ctx, token)
+	if err != nil {
+		return nil, domainAPIError(err, token, nil)
+	}
+	return settings, nil
+}
+
+// ChangeBusinessDomains 只提交明确的增删项，首次新增也无需已有配置。
+func (s *Service) ChangeBusinessDomains(ctx context.Context, appID, action string, domains []string) error {
+	if action != DomainActionAdd && action != DomainActionDelete {
+		return fmt.Errorf("%w：仅支持 add 或 delete", ErrDomainInvalid)
+	}
+	if len(domains) == 0 || len(domains) > 300 {
+		return fmt.Errorf("%w：请提交 1 至 300 个业务域名", ErrDomainInvalid)
+	}
+	for _, domain := range domains {
+		host, ok := strings.CutPrefix(strings.ToLower(domain), "https://")
+		if !ok || !validComponentDomain("business", host) {
+			return fmt.Errorf("%w：请使用不带端口和路径的 HTTPS 业务域名", ErrDomainInvalid)
+		}
+	}
+	token, err := s.miniProgramToken(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if err := s.d.Wx.ChangeBusinessDomains(ctx, token, action, domains); err != nil {
+		if isAPIError(err) {
+			return domainAPIError(err, token, nil)
+		}
+		return ErrDomainUnknown
+	}
+	return nil
+}
+
 // Domains 取「已配置」与「已生效」两份服务器域名。
 //
 // 微信根据提交和发布情况更新生效列表，结果也可能包含其他配置来源。

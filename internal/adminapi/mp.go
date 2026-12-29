@@ -1,7 +1,9 @@
 package adminapi
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"path"
 	"regexp"
@@ -37,6 +39,8 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	a.write(mp, http.MethodPost, "/revert", string(tenantperm.MPRelease), a.mpRevert)
 	mp.GET("/domain", a.mpGetDomain)
 	a.write(mp, http.MethodPost, "/domain", string(tenantperm.MPDomain), a.mpSetDomain)
+	mp.GET("/business-domain", a.mpBusinessDomains)
+	a.write(mp, http.MethodPost, "/business-domain", string(tenantperm.MPDomain), a.mpChangeBusinessDomains)
 	mp.GET("/privacy", a.mpGetPrivacy)
 	for _, r := range a.mpSettingsRoutes("") {
 		if r.Method == http.MethodGet {
@@ -488,6 +492,54 @@ func (a *API) mpSetDomain(c *gin.Context) {
 	a.d.Logger.Info("adminapi: 修改服务器域名",
 		"operator", adminsession.Subject(c), "appid", appID, "action", req.Action)
 	httpx.OK(c, domainsJSON(out))
+}
+
+func (a *API) mpBusinessDomains(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	settings, err := svc.BusinessDomains(c.Request.Context(), appID)
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{"configured": settings.Configured, "effective": settings.Effective})
+}
+
+func (a *API) mpChangeBusinessDomains(c *gin.Context) {
+	svc, appID, ok := a.mpService(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Action  string   `json:"action"`
+		Domains []string `json:"domains"`
+	}
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF {
+		httpx.ErrorL(c, http.StatusBadRequest, "请只提交 action 和 domains")
+		return
+	}
+	if req.Action != mpdev.DomainActionAdd && req.Action != mpdev.DomainActionDelete || len(req.Domains) == 0 {
+		httpx.ErrorL(c, http.StatusBadRequest, "action 须为 add 或 delete，domains 不能为空")
+		return
+	}
+	if !a.allowAuthorizerWrite(c) {
+		return
+	}
+	oplog.SetDetail(c, map[string]any{"action": req.Action, "count": len(req.Domains)})
+	err := svc.ChangeBusinessDomains(c.Request.Context(), appID, req.Action, req.Domains)
+	if errors.Is(err, mpdev.ErrDomainInvalid) || errors.Is(err, mpdev.ErrDomainUnknown) {
+		domainError(c, err)
+		return
+	}
+	if err != nil {
+		upstreamerr.MPFail(c, err)
+		return
+	}
+	httpx.NoData(c)
 }
 
 func privacyJSON(p *wxopen.PrivacySetting) gin.H {
