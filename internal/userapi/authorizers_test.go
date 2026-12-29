@@ -35,6 +35,9 @@ func TestRegisteredAuthorizerScopes(t *testing.T) {
 	cookie := f.loginSMS(t)
 	prefix := "/tenants/:tid/authorizers/:appid"
 	required := map[string]tenantperm.Key{
+		"GET /oa/basic-info":             PermMember,
+		"POST /oa/basic-info/avatar":     "oa.profile.manage",
+		"POST /oa/basic-info/signature":  "oa.profile.manage",
 		"GET /filing":                    PermMember,
 		"GET /filing/options":            tenantperm.MPFilingManage,
 		"GET /filing/applications/:id":   PermMember,

@@ -15,7 +15,7 @@ import (
 var ErrNameCheckPermission = errors.New("请确认小程序已授权微信认证权限（权限集 31）")
 
 type ProfileData interface {
-	SyncMPIdentity(ctx context.Context, appID, nick, head string) error
+	SyncIdentity(ctx context.Context, appID, nick, head string, accountType int8) error
 	MPNameAuditID(ctx context.Context, appID string) (int64, error)
 	SaveMPNameAudit(ctx context.Context, appID string, audit int64) error
 }
@@ -67,21 +67,9 @@ func (s *Service) MPBasicInfo(ctx context.Context, id string) (*BasicInfo, error
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.d.Wx.MPBasicInfo(ctx, token)
+	data, err := s.readProfile(ctx, id, token, p)
 	if err != nil {
 		return nil, err
-	}
-	if data.AppID != id {
-		return nil, errors.New("微信返回的小程序与请求不符")
-	}
-	var head string
-	if data.Head != nil {
-		head = data.Head.URL
-	}
-	if data.Nickname != "" && data.Nickname != p.NickName || head != "" && head != p.HeadImg {
-		if err := s.d.ProfileData.SyncMPIdentity(ctx, id, data.Nickname, head); err != nil {
-			return nil, err
-		}
 	}
 	info := &BasicInfo{MPBasicInfo: data, CanCheckName: slices.Contains(p.FuncIDs, 31)}
 	info.Audit, err = s.nameAudit(ctx, id, token)
@@ -89,6 +77,26 @@ func (s *Service) MPBasicInfo(ctx context.Context, id string) (*BasicInfo, error
 		info.AuditError = "暂时无法查询名称审核进度。"
 	}
 	return info, nil
+}
+
+func (s *Service) readProfile(ctx context.Context, id, token string, p *authorizer.Profile) (*wxopen.MPBasicInfo, error) {
+	data, err := s.d.Wx.MPBasicInfo(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if data.AppID != id {
+		return nil, errors.New("微信返回的账号与请求不符")
+	}
+	var head string
+	if data.Head != nil {
+		head = data.Head.URL
+	}
+	if data.Nickname != "" && data.Nickname != p.NickName || head != "" && head != p.HeadImg {
+		if err := s.d.ProfileData.SyncIdentity(ctx, id, data.Nickname, head, p.AccountType); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
 }
 
 func (s *Service) CheckMPName(ctx context.Context, id, name string) (*wxopen.MPNameCheck, error) {
@@ -152,6 +160,9 @@ func (s *Service) SetMPAvatar(ctx context.Context, id string, image ProfileImage
 	if err != nil {
 		return err
 	}
+	return s.uploadAvatar(ctx, token, image)
+}
+func (s *Service) uploadAvatar(ctx context.Context, token string, image ProfileImage) error {
 	media, err := s.d.Wx.UploadCategoryFile(ctx, token, image.Name, bytes.NewReader(image.Data))
 	if err != nil {
 		return err

@@ -59,7 +59,7 @@ type profileData struct {
 	name, head string
 }
 
-func (p *profileData) SyncMPIdentity(_ context.Context, _ string, nick, head string) error {
+func (p *profileData) SyncIdentity(_ context.Context, _ string, nick, head string, _ int8) error {
 	p.name, p.head = nick, head
 	return nil
 }
@@ -119,5 +119,55 @@ func TestProfilePendingName(t *testing.T) {
 	out, err = submit()
 	if err != nil || out.Pending || db.audit != 0 {
 		t.Fatal(out, db, err)
+	}
+}
+
+type oaClient struct {
+	nameClient
+	media, signature string
+}
+
+func (c *oaClient) SetMPAvatar(_ context.Context, token, media string) error {
+	c.media = token + ":" + media
+	return nil
+}
+func (c *oaClient) SetMPSignature(_ context.Context, token, text string) error {
+	c.signature = token + ":" + text
+	return nil
+}
+
+func TestOAProfile(t *testing.T) {
+	ctx := t.Context()
+	p := &profileStore{authorizer.Profile{AccountType: 1, AuthStatus: 1, FuncIDs: []int{3}}}
+	db := &profileData{audit: 123}
+	client := &oaClient{}
+	s := mpdev.NewService(mpdev.Deps{Profiles: p, ProfileData: db, Wx: client, AuthToken: fakeAuthToken{value: "oa"}})
+	if _, err := s.OABasicInfo(ctx, "other"); err == nil || db.name != "" {
+		t.Fatal(err, db)
+	}
+	for _, kind := range []int8{0, 2} {
+		p.p.ServiceType = kind
+		info, err := s.OABasicInfo(ctx, "wx")
+		if err != nil || info.Nickname != "新名称" || db.name != info.Nickname {
+			t.Fatal(info, err, db)
+		}
+	}
+	if err := s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{Name: "a.png"}); err != nil || client.media != "oa:oaa.png" {
+		t.Fatal(err, client.media)
+	}
+	if err := s.SetOASignature(ctx, "wx", "日常购物"); err != nil || client.signature != "oa:日常购物" {
+		t.Fatal(err, client.signature)
+	}
+	mustErrIs(t, s.SetMPSignature(ctx, "wx", "日常购物"), mpdev.ErrNotMiniProgram)
+	p.p.FuncIDs = []int{30}
+	mustErrIs(t, s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{}), mpdev.ErrOAProfilePermission)
+	p.p.AuthStatus = 0
+	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入"), authorizer.ErrNeedReauth)
+	p.p.AuthStatus = 1
+	p.p.AccountType = 2
+	p.p.FuncIDs = []int{3}
+	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入"), mpdev.ErrNotOfficialAccount)
+	if client.uploads != 1 || client.signature != "oa:日常购物" {
+		t.Fatal(client)
 	}
 }

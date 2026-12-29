@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 36 {
-		t.Errorf("清单有 %d 项，want 36", len(seen))
+	if len(seen) != 37 {
+		t.Errorf("清单有 %d 项，want 37", len(seen))
 	}
 }
 
@@ -48,6 +48,7 @@ func TestGrantable(t *testing.T) {
 		{tenantperm.AuthorizerAuthorize, tenantperm.RoleUser, false},
 		{tenantperm.MPRelease, tenantperm.RoleUser, true},
 		{"mp.profile.manage", tenantperm.RoleUser, true},
+		{"oa.profile.manage", tenantperm.RoleUser, true},
 		{"mp.privacy.manage", tenantperm.RoleUser, true},
 		{"callback.view", tenantperm.RoleUser, false},
 		{"callback.replay", tenantperm.RoleAdmin, false},
@@ -62,8 +63,11 @@ func TestGrantable(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 19 {
-		t.Errorf("admin 默认 %d 项，want 19", len(got))
+	if p, ok := tenantperm.Lookup("oa.profile.manage"); !ok || !p.DefaultAdmin || p.DefaultUser {
+		t.Fatal(p)
+	}
+	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 20 {
+		t.Errorf("admin 默认 %d 项，want 20", len(got))
 	}
 	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPAudit}
 	if got := tenantperm.Defaults(tenantperm.RoleUser); !reflect.DeepEqual(got, want) {

@@ -3,6 +3,8 @@ package adminapi_test
 import (
 	"bytes"
 	"context"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
+	"github.com/gin-gonic/gin"
 	"image"
 	"image/png"
 	"mime/multipart"
@@ -95,6 +97,8 @@ func TestProfileMedia(t *testing.T) {
 		want      string
 	}{
 		{"avatar", "file", pic.Bytes(), 0, "image.png"},
+		{"oa/basic-info/avatar", "file", pic.Bytes(), 0, "oa:image.png"},
+		{"oa/basic-info/avatar", "file", append(pic.Bytes(), make([]byte, 2<<20)...), 0, ""},
 		{"avatar", "file", []byte("not an image"), 0, ""},
 		{"avatar", "file", append(pic.Bytes(), make([]byte, 2<<20)...), 0, ""},
 		{"name", "license", pic.Bytes(), 5, "新名称licenseimage.png"},
@@ -122,7 +126,11 @@ func TestProfileMedia(t *testing.T) {
 		if err := form.Close(); err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/v1/authorizers/"+mpAppID+"/basic-info/"+tc.path, &body)
+		route := tc.path
+		if !strings.HasPrefix(route, "oa/") {
+			route = "basic-info/" + route
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/v1/authorizers/"+mpAppID+"/"+route, &body)
 		req.Header.Set("Content-Type", form.FormDataContentType())
 		req.AddCookie(&http.Cookie{Name: adminsession.CookieAdmin, Value: testAdminSessionID})
 		w := httptest.NewRecorder()
@@ -131,6 +139,74 @@ func TestProfileMedia(t *testing.T) {
 		e := decode(t, w)
 		if actions.signature != tc.want || tc.want == "" && e.Code != 400 || tc.want != "" && e.Code != 200 {
 			t.Errorf("%s: got %q %d", tc.path, actions.signature, e.Code)
+		}
+	}
+}
+
+func (p *profileActions) SetOAAvatar(_ context.Context, _ string, img mpdev.ProfileImage) error {
+	p.signature = "oa:" + img.Name
+	return nil
+}
+func (p *profileActions) SetOASignature(_ context.Context, _ string, s string) error {
+	if s == "额度耗尽" {
+		return &wxopen.APIError{ErrCode: 53200}
+	}
+	p.signature = s
+	return nil
+}
+func (p *profileActions) OABasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error) {
+	return &wxopen.MPBasicInfo{Nickname: "已授权公众号"}, nil
+}
+
+func TestOAProfileRoutes(t *testing.T) {
+	a := &profileActions{}
+	r := mpRouterWith(t, &fakeMPDev{MPProfileService: a})
+	base := "/api/admin/v1/authorizers/" + mpAppID + "/oa/basic-info"
+	if w := doAuthed(r, "GET", base, ""); !strings.Contains(w.Body.String(), "已授权公众号") {
+		t.Fatal(w.Body)
+	}
+	for _, tc := range []struct {
+		value string
+		code  int
+	}{
+		{"三字呀abc", 400}, {strings.Repeat("中", 121), 400}, {strings.Repeat("中", 120), 200}, {"  日常购物  ", 200},
+	} {
+		e := decode(t, doAuthed(r, "POST", base+"/signature", `{"signature":"`+tc.value+`"}`))
+		if e.Code != tc.code {
+			t.Fatalf("%s: %+v", tc.value, e)
+		}
+	}
+	e := decode(t, doAuthed(r, "POST", base+"/signature", `{"signature":"额度耗尽"}`))
+	if !strings.Contains(e.Message, "次数已用完") || a.signature != "日常购物" {
+		t.Fatal(e, a)
+	}
+}
+
+func TestOAProfileScope(t *testing.T) {
+	a := &profileActions{}
+	api := adminapi.New(adminapi.Deps{Registry: &fakeRegistry{initialized: true, mpdev: &fakeMPDev{MPProfileService: a}}})
+	checked := false
+	h := api.TenantAuthorizers().WithWriteChecks(func(c *gin.Context) bool { checked = true; c.Status(403); return false }, nil)
+	r := gin.New()
+	found := 0
+	for _, route := range h.Routes("member", nil) {
+		if strings.HasPrefix(route.Path, "/oa/basic-info") {
+			found++
+			r.Handle(route.Method, "/:appid"+route.Path, route.Handler)
+		}
+	}
+	if found != 3 {
+		t.Fatal(found)
+	}
+	for _, header := range []bool{false, true} {
+		req := httptest.NewRequest("POST", "/wx/oa/basic-info/signature", strings.NewReader(`{"signature":"四个汉字"}`))
+		if header {
+			req.Header.Set("X-Workspace-Request", "1")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if checked != header || a.signature != "" || header && w.Code != 403 || !header && decode(t, w).Code != 400 {
+			t.Fatal(header, checked, a, w.Body)
 		}
 	}
 }

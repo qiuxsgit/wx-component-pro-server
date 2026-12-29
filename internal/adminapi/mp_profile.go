@@ -28,6 +28,9 @@ import (
 )
 
 type MPProfileService interface {
+	OABasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error)
+	SetOAAvatar(context.Context, string, mpdev.ProfileImage) error
+	SetOASignature(context.Context, string, string) error
 	SetMPAvatar(context.Context, string, mpdev.ProfileImage) error
 	SetMPName(context.Context, string, string, string, []mpdev.ProfileImage) (*mpdev.NameResult, error)
 	CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error)
@@ -39,6 +42,9 @@ type MPProfileService interface {
 
 func (a *API) mpSettingsRoutes(member tenantperm.Key) []AuthorizerRoute {
 	return append(a.categoryRoutes(member),
+		AuthorizerRoute{"GET", "/oa/basic-info", member, a.oaProfile},
+		AuthorizerRoute{"POST", "/oa/basic-info/avatar", tenantperm.OfficialProfileManage, a.oaProfile},
+		AuthorizerRoute{"POST", "/oa/basic-info/signature", tenantperm.OfficialProfileManage, a.oaProfile},
 		AuthorizerRoute{"GET", "/basic-info", member, a.mpProfile},
 		AuthorizerRoute{"GET", "/basic-info/search", member, a.mpProfile},
 		AuthorizerRoute{"POST", "/basic-info/avatar", tenantperm.MPProfileManage, a.mpProfile},
@@ -106,22 +112,8 @@ func (a *API) mpProfile(c *gin.Context) {
 			}
 			data, err = svc.CheckMPName(ctx, id, strings.TrimSpace(in.Name))
 		case "signature":
-			var in struct {
-				Signature string `json:"signature"`
-			}
-			if c.ShouldBindJSON(&in) != nil {
-				httpx.ErrorL(c, 400, "请填写功能介绍")
-				return
-			}
-			text := strings.TrimSpace(in.Signature)
-			han := 0
-			for _, r := range text {
-				if unicode.Is(unicode.Han, r) {
-					han++
-				}
-			}
-			if han < 4 || utf8.RuneCountInString(text) > 120 {
-				httpx.ErrorL(c, 400, "功能介绍需包含至少 4 个汉字，最多 120 个字符")
+			text, ok := readProfileSignature(c)
+			if !ok {
 				return
 			}
 			err = svc.SetMPSignature(ctx, id, text)
@@ -143,12 +135,12 @@ func profileError(c *gin.Context, err error) {
 		httpx.ErrorL(c, 409, err.Error())
 		return
 	}
-	if errors.Is(err, mpdev.ErrNameProof) || errors.Is(err, mpdev.ErrSameName) || errors.Is(err, mpdev.ErrNameCheckPermission) {
+	if errors.Is(err, mpdev.ErrNotOfficialAccount) || errors.Is(err, mpdev.ErrOAProfilePermission) || errors.Is(err, mpdev.ErrNameProof) || errors.Is(err, mpdev.ErrSameName) || errors.Is(err, mpdev.ErrNameCheckPermission) {
 		httpx.ErrorL(c, 400, err.Error())
 		return
 	}
 	if errors.Is(err, authorizer.ErrNeedReauth) {
-		httpx.ErrorL(c, 400, "此小程序授权已失效，请重新授权")
+		httpx.ErrorL(c, 400, "此微信账号授权已失效，请重新授权")
 		return
 	}
 	var apiErr *wxopen.APIError
@@ -254,4 +246,26 @@ func profileImage(h *multipart.FileHeader, square bool) (mpdev.ProfileImage, boo
 		format = "jpg"
 	}
 	return mpdev.ProfileImage{Name: "image." + format, Data: data}, true
+}
+
+func readProfileSignature(c *gin.Context) (string, bool) {
+	var in struct {
+		Signature string `json:"signature"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		httpx.ErrorL(c, 400, "请填写功能介绍")
+		return "", false
+	}
+	text := strings.TrimSpace(in.Signature)
+	han := 0
+	for _, r := range text {
+		if unicode.Is(unicode.Han, r) {
+			han++
+		}
+	}
+	if han < 4 || utf8.RuneCountInString(text) > 120 {
+		httpx.ErrorL(c, 400, "功能介绍需包含至少 4 个汉字，最多 120 个字符")
+		return "", false
+	}
+	return text, true
 }

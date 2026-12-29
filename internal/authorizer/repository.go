@@ -170,11 +170,11 @@ func (r *Repository) SaveMPNameAudit(ctx context.Context, appID string, audit in
 	return err
 }
 
-// SyncMPIdentity 只同步微信已生效的名称与头像。未下发的字段保留原值。
-func (r *Repository) SyncMPIdentity(ctx context.Context, appID, nick, head string) error {
+// SyncIdentity 只同步微信已生效的名称与头像。未下发的字段保留原值。
+func (r *Repository) SyncIdentity(ctx context.Context, appID, nick, head string, accountType int8) error {
 	const q = `UPDATE authorizer SET nick_name=COALESCE(NULLIF(?, ''),nick_name),
-		head_img=COALESCE(NULLIF(?, ''),head_img),updated_at=? WHERE appid=? AND auth_status=? AND account_type=2`
-	_, err := r.db.ExecContext(ctx, q, nick, head, time.Now(), appID, AuthStatusAuthorized)
+		head_img=COALESCE(NULLIF(?, ''),head_img),updated_at=? WHERE appid=? AND auth_status=? AND account_type=?`
+	_, err := r.db.ExecContext(ctx, q, nick, head, time.Now(), appID, AuthStatusAuthorized, accountType)
 	return err
 }
 

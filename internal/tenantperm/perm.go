@@ -83,6 +83,7 @@ const (
 	MPRelease               Key = "mp.release"
 	DispatchManage          Key = "dispatch.manage"
 	TokenRefresh            Key = "token.refresh"
+	OfficialProfileManage   Key = "oa.profile.manage"
 	OfficialContentManage   Key = "oa.content.manage"
 	OfficialPublish         Key = "oa.publish"
 	OfficialMassSend        Key = "oa.mass.send"
@@ -148,6 +149,7 @@ var catalog = []Permission{
 	{MPRelease, "发布、回退线上版本", RoleUser, true, false},
 	{DispatchManage, "事件下推的地址、开关、签名密钥", RoleUser, true, false},
 	{TokenRefresh, "手动刷新授权方令牌", RoleUser, true, false},
+	{OfficialProfileManage, "管理公众号基本信息", RoleUser, true, false},
 	{OfficialContentManage, "管理公众号素材和草稿", RoleUser, true, false},
 	{OfficialMenuManage, "管理公众号菜单草稿", RoleUser, true, false},
 	{OfficialMenuPublish, "发布和下线公众号菜单", RoleUser, true, false},
