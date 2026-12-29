@@ -27,6 +27,12 @@ func TestSyncWindows(t *testing.T) {
 	if got := windows(f, "mp", days, false); len(got) != 1 || got[0].begin != "2026-12-23" {
 		t.Fatal(got)
 	}
+	days[5] = Day{Kind: "mp", Date: f.date(-5), State: "empty", Attempt: "empty"}
+	days[1] = Day{Kind: "mp", Date: f.date(-1), State: "empty", Attempt: "empty"}
+	days[9] = Day{Kind: "mp", Date: f.date(-9), State: "empty", Attempt: "error"}
+	if got := windows(f, "mp", days, false); len(got) != 2 || got[0].end != f.date(-1) || got[1].end != f.date(-9) {
+		t.Fatalf("only revisit recent empty and failed dates: %+v", got)
+	}
 	if len(windows(f, "mp", days, true)) != 60 {
 		t.Fatal("new authorization requires backfill")
 	}
@@ -160,7 +166,7 @@ func TestSyncStatusEmptyDistinctFromMissing(t *testing.T) {
 	}
 	s := Service{Store: &fakeStore{accounts: []Account{a}}, Cache: cache.NewLocal()}
 	r, err := s.Query(t.Context(), f, "sync/accounts")
-	if err != nil || r.Covered != 0 || r.Queried != 1 || !strings.Contains(r.Items[0].Message, "14 项无记录") {
+	if err != nil || r.State != "ok" || r.Items[0].State != "ok" || r.Queried != 1 || !strings.Contains(r.Items[0].Message, "14 项无记录") {
 		t.Fatalf("%+v %v", r, err)
 	}
 	a.Days[3].State = "delayed"

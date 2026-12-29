@@ -325,7 +325,7 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			if !d.Updated.IsZero() && d.Updated.Format(time.RFC3339) > r.UpdatedAt {
 				r.UpdatedAt = d.Updated.Format(time.RFC3339)
 			}
-			if d.State == "empty" && (d.Attempt == "" || d.Attempt == "empty") {
+			if d.confirmedEmpty() {
 				empty++
 				continue
 			}
@@ -352,7 +352,10 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 				row.Message = issue.Date + " " + label + " · " + row.Message
 			}
 		case complete+empty == expected:
-			row.State, row.Message = "partial", fmt.Sprintf("已查询 %d 项，%d 项无记录", expected, empty)
+			row.State, row.Message = "ok", fmt.Sprintf("已查询 %d 项，%d 项无记录", expected, empty)
+			if f.Scope != "ads" {
+				row.Message += "按 0 统计"
+			}
 		case complete == 0 && empty == 0:
 			row.State, row.Message = "empty", "等待微信统计"
 		default:
@@ -371,7 +374,9 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			r.Queried++
 		}
 		if row.State == "ok" {
-			r.Covered++
+			if empty == 0 {
+				r.Covered++
+			}
 			if auxiliary != "" {
 				row.State, row.Message = "partial", auxiliary
 			}
@@ -391,8 +396,6 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 	} else if r.State == "partial" {
 		if r.Blocked > 0 {
 			r.Message = fmt.Sprintf("%d 个账号暂不可用，原因见账号列表", r.Blocked)
-		} else if r.Queried == r.Total && r.Covered < r.Total {
-			r.Message = "本期及上期已查询，微信未返回部分记录"
 		} else {
 			r.Message = "部分统计待补齐，原因见账号列表"
 		}

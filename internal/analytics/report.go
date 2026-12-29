@@ -109,6 +109,9 @@ func (b bucket) average() *float64 {
 	return ptr(b.sum / b.weight)
 }
 func reading(d Day, m, source string) (float64, float64, bool) {
+	if d.confirmedEmpty() && (d.Kind == "mp" || d.Kind == "oa" || d.Kind == "fans" || d.Kind == "sources") {
+		return 0, 1, true
+	}
 	if d.State != "ok" {
 		return 0, 0, false
 	}
@@ -243,7 +246,7 @@ func metric(f Filter, accounts []Account, m string) Result {
 			}
 		}
 	}
-	if !stale && r.Value != nil && r.Previous != nil {
+	if !stale && r.Value != nil && r.Previous != nil && (kind == "ads" || r.Covered == r.Total) {
 		r.Change = percent(*r.Value, *r.Previous)
 	}
 	switch {
@@ -299,10 +302,22 @@ func sources(f Filter, route string, accounts []Account) Result {
 	}
 	items := map[string]*sourceRow{}
 	first := f.date(1 - f.Days)
-	var current, prior int
+	var current, prior, emptyCurrent, emptyPrior int
+	compare := route == "sources/comparison"
 	for _, a := range accounts {
 		for _, d := range a.Days {
-			if d.Kind != kind || d.State != "ok" || len(d.Groups[group]) == 0 {
+			if d.Kind != kind || !compare && d.Date < first {
+				continue
+			}
+			if d.confirmedEmpty() {
+				if d.Date >= first {
+					emptyCurrent++
+				} else {
+					emptyPrior++
+				}
+				continue
+			}
+			if d.State != "ok" || len(d.Groups[group]) == 0 {
 				continue
 			}
 			if d.Date >= first {
@@ -333,10 +348,14 @@ func sources(f Filter, route string, accounts []Account) Result {
 			}
 		}
 	}
+	expected := len(accounts) * f.Days
 	var total float64
 	for _, row := range items {
 		if row.days == 0 {
-			continue
+			if emptyCurrent != expected {
+				continue
+			}
+			row.Values["value"] = 0
 		}
 		val := row.Values
 		val["count"] = val["value"]
@@ -344,7 +363,10 @@ func sources(f Filter, route string, accounts []Account) Result {
 		if row.State == "delayed" {
 			r.State = "delayed"
 			r.Message = "部分来源沿用上次成功结果"
-		} else if row.days == len(accounts)*f.Days && row.prior == row.days {
+		} else if compare && row.days+emptyCurrent == expected && row.prior+emptyPrior == expected {
+			if row.prior == 0 {
+				val["previous"] = 0
+			}
 			put(val, "change", percent(val["value"], val["previous"]))
 		} else {
 			delete(val, "previous")
@@ -352,12 +374,17 @@ func sources(f Filter, route string, accounts []Account) Result {
 		total += val["value"]
 		r.Items = append(r.Items, row.Item)
 	}
-	if r.State != "delayed" && (current != len(accounts)*f.Days || prior != current) {
+	if r.State != "delayed" && (current+emptyCurrent != expected || compare && prior+emptyPrior != expected) {
 		r.State = "partial"
-		r.Message = "仅统计微信已返回的来源数据"
+		r.Message = "来源数据待补齐，详情见同步状态"
+		if current+emptyCurrent == expected {
+			r.Message = "上期来源数据待补齐，详情见同步状态"
+		}
+	}
+	if current+emptyCurrent == expected || total > 0 {
+		r.Value = ptr(total)
 	}
 	if total > 0 {
-		r.Value = ptr(total)
 		for _, i := range r.Items {
 			i.Values["share_pct"] = 100 * i.Values["value"] / total
 		}

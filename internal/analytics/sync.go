@@ -31,7 +31,7 @@ func windows(f Filter, kind string, days []Day, full bool) []window {
 	}
 	have := map[string]bool{}
 	for _, d := range days {
-		if d.Kind == kind && (d.State == "ok" && !d.stale() || d.State == "empty" && d.Date < f.date(-2)) {
+		if d.Kind == kind && (d.State == "ok" && !d.stale() || d.confirmedEmpty() && d.Date < f.date(-2)) {
 			have[d.Date] = true
 		}
 	}
@@ -46,7 +46,13 @@ func windows(f Filter, kind string, days []Day, full bool) []window {
 	}
 	return spans
 }
-func (d Day) stale() bool { return d.Attempt != "" && d.Attempt != "ok" }
+
+// 只认查询成功且没有历史有效快照的空记录。失败和未查询的日期不能补零。
+func (d Day) confirmedEmpty() bool {
+	return d.State == "empty" && (d.Attempt == "" || d.Attempt == "empty")
+}
+
+func (d Day) stale() bool { return d.Attempt != "" && d.Attempt != "ok" && !d.confirmedEmpty() }
 
 // Unchanged OA days use the existing OA scheduler's cache. Fill new days,
 // failed dates and explicit gaps without replaying two months on every retry.
@@ -67,7 +73,7 @@ func oaRefresh(a Account, span window, days []Day, full bool) bool {
 		if d.Date < span.begin || d.Date > span.end {
 			continue
 		}
-		if d.State == "empty" {
+		if d.confirmedEmpty() {
 			expected--
 			continue
 		}

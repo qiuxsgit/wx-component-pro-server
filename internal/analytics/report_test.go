@@ -46,6 +46,78 @@ func TestMetricCoverage(t *testing.T) {
 	}
 }
 
+func TestConfirmedEmptyCountsAsZeroWithoutDroppingAccounts(t *testing.T) {
+	f := Filter{Days: 7, End: "2026-12-28", Access: Access{MP: true}}
+	a, b := testAccount(f), testAccount(f)
+	b.AppID = "other"
+	b.Days[0] = Day{Kind: "mp", Date: f.End, State: "empty", Attempt: "empty"}
+	r := metric(f, []Account{a, b}, "mp_visit_uv_daily_avg")
+	if r.State != "ok" || r.Covered != 2 || r.Value == nil || *r.Value != 7800.0/7 || r.Change == nil || *r.Points[6].Value != 600 {
+		t.Fatalf("current period: %+v", r)
+	}
+	r = metric(f, []Account{b}, "mp_visit_pv")
+	if r.Value == nil || *r.Value != 7200 || r.Points[6].Value == nil || *r.Points[6].Value != 0 {
+		t.Fatalf("daily sum: %+v", r)
+	}
+	for _, state := range []string{"error", "delayed", "blocked"} {
+		b.Days[0].Attempt = state
+		r = metric(f, []Account{b}, "mp_visit_pv")
+		if r.Value != nil || r.Points[6].Value != nil || r.Change != nil {
+			t.Fatalf("fabricated %s: %+v", state, r)
+		}
+	}
+}
+
+func TestEmptyFollowsAndSources(t *testing.T) {
+	f := Filter{Days: 7, End: "2026-12-28", Kind: "oa", Access: Access{OA: true}}
+	a := Account{Type: 1, Verified: true, FuncIDs: []int{2}}
+	for i := range 14 {
+		a.Days = append(a.Days, Day{Kind: "fans", Date: f.date(-i), State: "empty", Attempt: "empty"})
+	}
+	r := metric(f, []Account{a}, "oa_new_user")
+	if r.State != "ok" || r.Value == nil || *r.Value != 0 || r.Change != nil {
+		t.Fatal(r)
+	}
+	a.Days[0] = Day{Kind: "fans", Date: f.End, State: "ok", Values: map[string]float64{"oa_new_user": 3}, Groups: map[string][]Item{"follow_sources": {{ID: "1", Name: "搜索", Values: map[string]float64{"count": 3}}}}}
+	r = sources(f, "follow-sources", []Account{a})
+	if r.State != "ok" || r.Value == nil || *r.Value != 3 {
+		t.Fatal(r)
+	}
+}
+
+func TestSourcesDistinguishPeriodAndQueryErrors(t *testing.T) {
+	f := Filter{Days: 7, End: "2026-12-28", Kind: "mp", Access: Access{MP: true}, Source: "1"}
+	a := Account{Type: 2, Name: "甲", FuncIDs: []int{18}}
+	for i := range 14 {
+		a.Days = append(a.Days, Day{Kind: "sources", Date: f.date(-i), State: "empty", Attempt: "empty"})
+	}
+	a.Days[0] = Day{Kind: "sources", Date: f.End, State: "ok", Groups: map[string][]Item{"sources": {{ID: "1", Name: "搜索", Values: map[string]float64{"count": 3}}}}}
+	r := sources(f, "sources/comparison", []Account{a})
+	if r.State != "ok" || r.Value == nil || *r.Value != 3 || len(r.Items) != 1 {
+		t.Fatal(r)
+	}
+	if v, ok := r.Items[0].Values["previous"]; !ok || v != 0 {
+		t.Fatal(r.Items)
+	}
+	a.Days[0].Date, a.Days[7].Date = a.Days[7].Date, a.Days[0].Date
+	r = sources(f, "sources/comparison", []Account{a})
+	if r.Value == nil || *r.Value != 0 || len(r.Items) != 1 || r.Items[0].Values["change"] != -100 {
+		t.Fatal(r)
+	}
+	a.Days[0].Date, a.Days[7].Date = a.Days[7].Date, a.Days[0].Date
+	a.Days[9] = Day{Kind: "sources", Date: f.date(-9), State: "delayed", Message: "微信 61504"}
+	if r = sources(f, "sources/distribution", []Account{a}); r.State != "ok" {
+		t.Fatal(r)
+	}
+	if r = sources(f, "sources/comparison", []Account{a}); r.State != "partial" || r.Message == "" {
+		t.Fatal(r)
+	}
+	a.Days[2] = Day{Kind: "sources", Date: f.date(-2), State: "error", Message: "连接异常"}
+	if r = sources(f, "sources/distribution", []Account{a}); r.State != "partial" || r.Message == "" {
+		t.Fatal(r)
+	}
+}
+
 func TestAdContributionExcludesIncompleteAccounts(t *testing.T) {
 	f := Filter{Days: 7, End: "2026-12-28", Access: Access{Ads: true}}
 	a, b := Account{AppID: "a", Type: 2, FuncIDs: []int{135}}, Account{AppID: "b", Type: 2, FuncIDs: []int{135}}
