@@ -29,8 +29,8 @@ import (
 
 type MPProfileService interface {
 	OABasicInfo(context.Context, string) (*wxopen.MPBasicInfo, error)
-	SetOAAvatar(context.Context, string, mpdev.ProfileImage) error
-	SetOASignature(context.Context, string, string) error
+	SetOAAvatar(context.Context, string, mpdev.ProfileImage, func() bool) error
+	SetOASignature(context.Context, string, string, func() bool) error
 	SetMPAvatar(context.Context, string, mpdev.ProfileImage) error
 	SetMPName(context.Context, string, string, string, []mpdev.ProfileImage) (*mpdev.NameResult, error)
 	CheckMPName(context.Context, string, string) (*wxopen.MPNameCheck, error)

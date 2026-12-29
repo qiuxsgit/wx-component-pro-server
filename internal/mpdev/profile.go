@@ -160,12 +160,17 @@ func (s *Service) SetMPAvatar(ctx context.Context, id string, image ProfileImage
 	if err != nil {
 		return err
 	}
-	return s.uploadAvatar(ctx, token, image)
+	return s.uploadAvatar(ctx, token, image, nil)
 }
-func (s *Service) uploadAvatar(ctx context.Context, token string, image ProfileImage) error {
+
+func (s *Service) uploadAvatar(ctx context.Context, token string, image ProfileImage, canWrite func() bool) error {
 	media, err := s.d.Wx.UploadCategoryFile(ctx, token, image.Name, bytes.NewReader(image.Data))
 	if err != nil {
 		return err
+	}
+	// 上传临时素材可能耗时，修改公开头像前再确认账号归属。
+	if canWrite != nil && !canWrite() {
+		return ErrOAProfileWriteDenied
 	}
 	return s.d.Wx.SetMPAvatar(ctx, token, media)
 }

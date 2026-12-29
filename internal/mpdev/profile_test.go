@@ -152,22 +152,37 @@ func TestOAProfile(t *testing.T) {
 			t.Fatal(info, err, db)
 		}
 	}
-	if err := s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{Name: "a.png"}); err != nil || client.media != "oa:oaa.png" {
+	allow := func() bool { return true }
+	if err := s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{Name: "a.png"}, allow); err != nil || client.media != "oa:oaa.png" {
 		t.Fatal(err, client.media)
 	}
-	if err := s.SetOASignature(ctx, "wx", "日常购物"); err != nil || client.signature != "oa:日常购物" {
+	if err := s.SetOASignature(ctx, "wx", "日常购物", allow); err != nil || client.signature != "oa:日常购物" {
 		t.Fatal(err, client.signature)
 	}
 	mustErrIs(t, s.SetMPSignature(ctx, "wx", "日常购物"), mpdev.ErrNotMiniProgram)
 	p.p.FuncIDs = []int{30}
-	mustErrIs(t, s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{}), mpdev.ErrOAProfilePermission)
+	mustErrIs(t, s.SetOAAvatar(ctx, "wx", mpdev.ProfileImage{}, allow), mpdev.ErrOAProfilePermission)
 	p.p.AuthStatus = 0
-	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入"), authorizer.ErrNeedReauth)
+	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入", allow), authorizer.ErrNeedReauth)
 	p.p.AuthStatus = 1
 	p.p.AccountType = 2
 	p.p.FuncIDs = []int{3}
-	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入"), mpdev.ErrNotOfficialAccount)
+	mustErrIs(t, s.SetOASignature(ctx, "wx", "不该写入", allow), mpdev.ErrNotOfficialAccount)
 	if client.uploads != 1 || client.signature != "oa:日常购物" {
+		t.Fatal(client)
+	}
+}
+
+func TestOAProfileOwnershipBeforeWrite(t *testing.T) {
+	p := &profileStore{authorizer.Profile{AccountType: 1, AuthStatus: 1, FuncIDs: []int{3}}}
+	client := &oaClient{}
+	s := mpdev.NewService(mpdev.Deps{Profiles: p, Wx: client, AuthToken: fakeAuthToken{value: "oa"}})
+	// 临时素材上传返回时，账号已迁往其他工作空间。
+	stillOwned := func() bool { return client.uploads == 0 }
+	err := s.SetOAAvatar(t.Context(), "wx", mpdev.ProfileImage{Name: "a.png"}, stillOwned)
+	mustErrIs(t, err, mpdev.ErrOAProfileWriteDenied)
+	mustErrIs(t, s.SetOASignature(t.Context(), "wx", "不该写入", stillOwned), mpdev.ErrOAProfileWriteDenied)
+	if client.uploads != 1 || client.media != "" || client.signature != "" {
 		t.Fatal(client)
 	}
 }

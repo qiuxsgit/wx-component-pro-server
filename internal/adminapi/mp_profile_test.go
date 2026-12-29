@@ -143,11 +143,17 @@ func TestProfileMedia(t *testing.T) {
 	}
 }
 
-func (p *profileActions) SetOAAvatar(_ context.Context, _ string, img mpdev.ProfileImage) error {
+func (p *profileActions) SetOAAvatar(_ context.Context, _ string, img mpdev.ProfileImage, canWrite func() bool) error {
+	if !canWrite() {
+		return mpdev.ErrOAProfileWriteDenied
+	}
 	p.signature = "oa:" + img.Name
 	return nil
 }
-func (p *profileActions) SetOASignature(_ context.Context, _ string, s string) error {
+func (p *profileActions) SetOASignature(_ context.Context, _ string, s string, canWrite func() bool) error {
+	if !canWrite() {
+		return mpdev.ErrOAProfileWriteDenied
+	}
 	if s == "额度耗尽" {
 		return &wxopen.APIError{ErrCode: 53200}
 	}

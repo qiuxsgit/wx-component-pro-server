@@ -1,12 +1,14 @@
 package adminapi
 
 import (
+	"errors"
 	"net/http"
 	"path"
 
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 )
 
@@ -31,20 +33,24 @@ func (a *API) oaProfile(c *gin.Context) {
 	}
 	action := path.Base(c.FullPath())
 	oplog.SetDetail(c, map[string]any{"action": action})
+	canWrite := func() bool { return a.allowAuthorizerWrite(c) }
 	var err error
 	switch action {
 	case "avatar":
 		_, _, images, ok := readProfileImages(c, action)
-		if !ok || !a.allowAuthorizerWrite(c) {
+		if !ok || !canWrite() {
 			return
 		}
-		err = svc.SetOAAvatar(ctx, id, images[0])
+		err = svc.SetOAAvatar(ctx, id, images[0], canWrite)
 	case "signature":
 		text, ok := readProfileSignature(c)
-		if !ok || !a.allowAuthorizerWrite(c) {
+		if !ok {
 			return
 		}
-		err = svc.SetOASignature(ctx, id, text)
+		err = svc.SetOASignature(ctx, id, text, canWrite)
+	}
+	if errors.Is(err, mpdev.ErrOAProfileWriteDenied) {
+		return // 归属检查已返回错误。
 	}
 	if err != nil {
 		profileError(c, err)
