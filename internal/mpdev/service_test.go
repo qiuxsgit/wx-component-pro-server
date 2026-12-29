@@ -3,6 +3,7 @@ package mpdev_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -411,13 +412,17 @@ func TestBusinessDomainSettings(t *testing.T) {
 	if err != nil || got.Configured == nil || got.Effective != nil {
 		t.Fatal(got, err)
 	}
+	tooMany := make([]string, 301)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("https://site%d.example.com", i)
+	}
 	for _, tc := range []struct {
 		action  string
 		domains []string
 	}{
 		{"set", []string{domain}}, {"get", []string{domain}}, {"delete", nil},
 		{"add", []string{"http://a.cn"}}, {"delete", []string{"https://a.cn:443"}},
-		{"add", []string{domain, "https://a.cn/path"}}, {"add", make([]string, 301)},
+		{"add", []string{domain, "https://a.cn/path"}}, {"add", tooMany},
 	} {
 		mustErrIs(t, svc.ChangeBusinessDomains(ctx, testAppID, tc.action, tc.domains), mpdev.ErrDomainInvalid)
 	}
