@@ -42,20 +42,36 @@ type Point struct {
 	Value        *float64 `json:"value"`
 	Previous     *float64 `json:"previous"`
 }
+type Progress struct {
+	Type      string `json:"type"`
+	Total     int    `json:"total"`
+	Completed int    `json:"completed"`
+	Name      string `json:"name,omitempty"`
+	AppID     string `json:"appid,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Begin     string `json:"begin,omitempty"`
+	End       string `json:"end,omitempty"`
+	Step      int    `json:"step,omitempty"`
+	Steps     int    `json:"steps,omitempty"`
+	Message   string `json:"message,omitempty"`
+	State     string `json:"state,omitempty"`
+}
 type Result struct {
-	State     string   `json:"state"`
-	Message   string   `json:"message,omitempty"`
-	End       string   `json:"end"`
-	UpdatedAt string   `json:"updated_at,omitempty"`
-	Blocked   int      `json:"blocked,omitempty"`
-	Covered   int      `json:"covered"`
-	Total     int      `json:"total"`
-	Running   bool     `json:"running"`
-	Value     *float64 `json:"value"`
-	Previous  *float64 `json:"previous"`
-	Change    *float64 `json:"change"`
-	Points    []Point  `json:"points,omitempty"`
-	Items     []Item   `json:"items"`
+	Events    <-chan Progress `json:"-"`
+	State     string          `json:"state"`
+	Message   string          `json:"message,omitempty"`
+	End       string          `json:"end"`
+	UpdatedAt string          `json:"updated_at,omitempty"`
+	Blocked   int             `json:"blocked,omitempty"`
+	Queried   int             `json:"queried"`
+	Covered   int             `json:"covered"`
+	Total     int             `json:"total"`
+	Running   bool            `json:"running"`
+	Value     *float64        `json:"value"`
+	Previous  *float64        `json:"previous"`
+	Change    *float64        `json:"change"`
+	Points    []Point         `json:"points,omitempty"`
+	Items     []Item          `json:"items"`
 }
 type Access struct{ MP, OA, Ads bool }
 type Filter struct {

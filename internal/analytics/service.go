@@ -290,7 +290,7 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		if a.Type == 1 {
 			row.Kind = "oa"
 		}
-		expected, complete := 0, 0
+		expected, complete, empty := 0, 0, 0
 		for _, k := range kinds {
 			if a.permits(k) {
 				expected += 2 * f.Days
@@ -319,14 +319,14 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 				}
 				continue
 			}
-			if !slices.Contains(kinds, d.Kind) || !a.permits(d.Kind) {
+			if !slices.Contains(kinds, d.Kind) {
 				continue
 			}
 			if !d.Updated.IsZero() && d.Updated.Format(time.RFC3339) > r.UpdatedAt {
 				r.UpdatedAt = d.Updated.Format(time.RFC3339)
 			}
-			if f.publisher && d.Kind == "ads" && d.State == "empty" {
-				complete++
+			if d.State == "empty" && (d.Attempt == "" || d.Attempt == "empty") {
+				empty++
 				continue
 			}
 			if d.State == "ok" && !d.stale() && hasCoreMetrics(d) {
@@ -345,16 +345,18 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			row.State, row.Message = "blocked", a.blockedReason(f.Scope)
 		case complete == expected:
 			row.State = "ok"
-		case issue.State == "blocked" || issue.Date == f.End || complete == 0 && issue.Date != "":
+		case issue.Date != "":
 			row.State, row.Message = issue.State, issueMessage(issue)
 			if issue.State != "blocked" {
 				label := map[string]string{"mp": "访问趋势", "sources": "访问来源", "oa": "内容统计", "fans": "关注统计", "ads": "广告日报"}[issue.Kind]
 				row.Message = issue.Date + " " + label + " · " + row.Message
 			}
-		case complete == 0:
+		case complete+empty == expected:
+			row.State, row.Message = "partial", fmt.Sprintf("已查询 %d 项，%d 项无记录", expected, empty)
+		case complete == 0 && empty == 0:
 			row.State, row.Message = "empty", "等待微信统计"
 		default:
-			row.State, row.Message = "partial", fmt.Sprintf("本期及上期已有 %d/%d 项日统计", complete, expected)
+			row.State, row.Message = "partial", fmt.Sprintf("已查询 %d/%d 项日统计，%d 项无记录", complete+empty, expected, empty)
 		}
 		_, running, err := s.Cache.Get(ctx, lockKey(a))
 		if err != nil {
@@ -364,6 +366,9 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			row.State = "running"
 			r.Running = true
 			row.Message = "正在同步"
+		}
+		if !running && expected > 0 && complete+empty == expected {
+			r.Queried++
 		}
 		if row.State == "ok" {
 			r.Covered++
@@ -386,8 +391,10 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 	} else if r.State == "partial" {
 		if r.Blocked > 0 {
 			r.Message = fmt.Sprintf("%d 个账号暂不可用，原因见账号列表", r.Blocked)
+		} else if r.Queried == r.Total && r.Covered < r.Total {
+			r.Message = "本期及上期已查询，微信未返回部分记录"
 		} else {
-			r.Message = "部分统计未齐，原因见账号列表"
+			r.Message = "部分统计待补齐，原因见账号列表"
 		}
 	}
 	return r, nil

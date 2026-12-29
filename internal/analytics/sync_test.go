@@ -100,7 +100,7 @@ func TestCollectMarksMissingAdDaysAfterReauthorization(t *testing.T) {
 	}
 	store := &fakeStore{}
 	s := Service{Store: store, Tokens: testTokens{}, Client: wxopen.NewClient(wxopen.WithBaseURL(server.URL))}
-	if err := s.collect(t.Context(), a, f, true, false); err != nil {
+	if err := s.collect(t.Context(), a, f, true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(store.read, []string{"publisher_ads", "publisher_units", "ads", "units"}) || store.begin != f.date(-59) || store.end != f.End {
@@ -149,6 +149,26 @@ func TestSyncAccountReasons(t *testing.T) {
 	status, err := svc.Query(t.Context(), f, "sync/status")
 	if err != nil || status.State != "empty" || status.Total != 0 || status.Message != "" {
 		t.Fatalf("summary %+v %v", status, err)
+	}
+}
+
+func TestSyncStatusEmptyDistinctFromMissing(t *testing.T) {
+	f := Filter{End: "2026-12-28", Days: 7, Access: Access{OA: true}}
+	a := Account{Type: 1, Verified: true, FuncIDs: []int{2, 7}}
+	for i := range 14 {
+		a.Days = append(a.Days, Day{Date: f.date(-i), Kind: "oa", State: "ok", Values: map[string]float64{"oa_read_daily_avg": 1, "oa_share_daily_avg": 0}}, Day{Date: f.date(-i), Kind: "fans", State: "empty", Attempt: "empty"})
+	}
+	s := Service{Store: &fakeStore{accounts: []Account{a}}, Cache: cache.NewLocal()}
+	r, err := s.Query(t.Context(), f, "sync/accounts")
+	if err != nil || r.Covered != 0 || r.Queried != 1 || !strings.Contains(r.Items[0].Message, "14 项无记录") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	a.Days[3].State = "delayed"
+	a.Days[3].Attempt = "delayed"
+	a.Days[3].Message = "微信系统繁忙（微信 61504）"
+	r, err = s.Query(t.Context(), f, "sync/accounts")
+	if err != nil || r.Queried != 0 || !strings.Contains(r.Items[0].Message, "61504") {
+		t.Fatalf("%+v %v", r, err)
 	}
 }
 

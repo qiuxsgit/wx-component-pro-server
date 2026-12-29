@@ -1,9 +1,13 @@
 package userapi
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -87,6 +91,10 @@ func (a *API) workspaceAnalytics(c *gin.Context, route string) {
 	}
 	f.Access = analytics.Access{MP: can(tenantperm.MPAnalyticsView), OA: can(tenantperm.OfficialAnalyticsView), Ads: can(tenantperm.MPAdRevenueView)}
 	result, err := a.deps.Analytics.Query(ctx, f, route)
+	if errors.Is(err, analytics.ErrSyncBusy) {
+		httpx.ErrorL(c, http.StatusConflict, err.Error())
+		return
+	}
 	if errors.Is(err, analytics.ErrInput) {
 		httpx.ErrorL(c, 400, err.Error())
 		return
@@ -95,5 +103,54 @@ func (a *API) workspaceAnalytics(c *gin.Context, route string) {
 		fail(c, err)
 		return
 	}
+	if (route == "sync" || route == "sync/status") && strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
+		streamAnalytics(c, a.deps.Analytics, result)
+		return
+	}
 	httpx.OK(c, result)
+}
+
+func streamAnalytics(c *gin.Context, s *analytics.Service, result analytics.Result) {
+	ctx := c.Request.Context()
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
+	c.Header("Cache-Control", "no-cache, no-store")
+	c.Header("X-Accel-Buffering", "no")
+	httpx.SetStreamResult(c, http.StatusOK, 0)
+	write := func(e analytics.Progress) bool {
+		data, err := json.Marshal(e)
+		if err != nil {
+			return false
+		}
+		if _, err = fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+			return false
+		}
+		c.Writer.Flush()
+		return true
+	}
+	events := result.Events
+	if events == nil {
+		if !result.Running {
+			write(analytics.Progress{Type: "done", State: result.State, Message: result.Message})
+			return
+		}
+		// Reopening a page only observes the existing job; it cannot trigger a new sync.
+		events = s.Watch(ctx)
+	}
+	heartbeat := time.NewTicker(12 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e, ok := <-events:
+			if !ok || !write(e) || e.Type == "done" {
+				return
+			}
+		case <-heartbeat.C:
+			if _, err := fmt.Fprint(c.Writer, ": keep-alive\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		}
+	}
 }
