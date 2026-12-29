@@ -27,6 +27,8 @@ const (
 	pathRevertCodeRelease   = "/wxa/revertcoderelease"
 	pathModifyDomain        = "/wxa/modify_domain"
 	pathGetEffectiveDomain  = "/wxa/get_effective_domain"
+	pathGetBusinessDomains  = "/wxa/get_effective_webviewdomain"
+	pathSetBusinessDomains  = "/wxa/setwebviewdomain"
 	pathGetPrivacySetting   = "/cgi-bin/component/getprivacysetting"
 	pathSetPrivacySetting   = "/cgi-bin/component/setprivacysetting"
 	pathUploadPrivacyFile   = "/cgi-bin/component/uploadprivacyextfile"
@@ -244,6 +246,25 @@ func (c *Client) GetEffectiveDomain(ctx context.Context, token string) (*Domains
 		return nil, err
 	}
 	return resp.Effective, nil
+}
+
+// BusinessDomainSettings 区分服务商为小程序配置的业务域名与微信实际生效的列表。
+type BusinessDomainSettings struct {
+	Configured []string `json:"third_webviewdomain"`
+	Effective  []string `json:"effective_webviewdomain"`
+}
+
+func (c *Client) BusinessDomains(ctx context.Context, token string) (*BusinessDomainSettings, error) {
+	var settings BusinessDomainSettings
+	if err := c.PostJSON(ctx, pathGetBusinessDomains, url.Values{"access_token": {token}}, struct{}{}, &settings); err != nil {
+		return nil, err
+	}
+	return &settings, nil
+}
+
+func (c *Client) ChangeBusinessDomains(ctx context.Context, token, action string, domains []string) error {
+	body := map[string]any{"action": action, "webviewdomain": domains}
+	return c.PostJSON(ctx, pathSetBusinessDomains, url.Values{"access_token": {token}}, body, &struct{}{})
 }
 
 // PrivacyOwnerSetting 是隐私协议里开发者自己的联系方式与设置。

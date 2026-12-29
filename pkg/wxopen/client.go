@@ -176,6 +176,10 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 				result.setFilingHints(details.Hints)
 			}
 		}
+		if result, ok := out.(*componentDomainResponse); ok && probe.ErrCode == 9410016 {
+			// 微信拒绝域名时同时返回无效项，解析失败仍保留原错误码。
+			_ = json.Unmarshal(raw, result)
+		}
 		return apiErr
 	}
 

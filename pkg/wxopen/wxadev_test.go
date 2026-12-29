@@ -15,14 +15,16 @@ import (
 
 // capture 记录一次请求的路径、query 与请求体，供断言协议细节用。
 type capture struct {
-	path  string
-	query map[string][]string
-	body  map[string]any
+	method string
+	path   string
+	query  map[string][]string
+	body   map[string]any
 }
 
 func serve(t *testing.T, resp string, got *capture) *wxopen.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.method = r.Method
 		got.path = r.URL.Path
 		got.query = r.URL.Query()
 		raw, _ := io.ReadAll(r.Body)
@@ -211,6 +213,33 @@ func TestGetEffectiveDomainDistinguishesMissingGroup(t *testing.T) {
 		if err != nil || (domains == nil) != tc.missing {
 			t.Errorf("GetEffectiveDomain(%s) = %+v, %v", tc.response, domains, err)
 		}
+	}
+}
+
+func TestBusinessDomains(t *testing.T) {
+	var got capture
+	c := serve(t, `{"third_webviewdomain":["https://a.com"],"effective_webviewdomain":["https://b.com"]}`, &got)
+	settings, err := c.BusinessDomains(t.Context(), "authorizer")
+	if err != nil || settings == nil || len(settings.Configured) != 1 || settings.Configured[0] != "https://a.com" ||
+		len(settings.Effective) != 1 || settings.Effective[0] != "https://b.com" {
+		t.Fatalf("BusinessDomains = %+v, %v", settings, err)
+	}
+	checkDomainRequest(t, got, "/wxa/get_effective_webviewdomain", "authorizer", map[string]any{})
+	c = serve(t, `{"effective_webviewdomain":[]}`, &capture{})
+	settings, err = c.BusinessDomains(t.Context(), "authorizer")
+	if err != nil || settings == nil || settings.Configured != nil || settings.Effective == nil || len(settings.Effective) != 0 {
+		t.Fatalf("missing configured = %+v, %v", settings, err)
+	}
+
+	for _, action := range []string{"add", "delete"} {
+		var got capture
+		c := serve(t, `{"errcode":0}`, &got)
+		if err := c.ChangeBusinessDomains(t.Context(), "authorizer", action, []string{"https://a.com", "https://b.com"}); err != nil {
+			t.Fatal(err)
+		}
+		checkDomainRequest(t, got, "/wxa/setwebviewdomain", "authorizer", map[string]any{
+			"action": action, "webviewdomain": []any{"https://a.com", "https://b.com"},
+		})
 	}
 }
 
