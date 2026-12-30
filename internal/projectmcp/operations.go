@@ -83,6 +83,8 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 			switch {
 			case name == "get_mcp_operation_result":
 				value, err = d.result(ctx, i, a, raw)
+			case strings.HasPrefix(grantFor(name), "key."):
+				value, err = d.keyOperation(ctx, s, i, a, name, raw)
 			case slices.Contains(approvalTools, name):
 				value, err = d.request(ctx, i, t, name, raw)
 			case name == "create_project" || name == "update_project":
@@ -101,6 +103,9 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 		}
 		if err == nil {
 			rec.Result = oplog.ResultSuccess
+			if change, ok := value.(KeyChangeResult); ok {
+				rec.Detail["change"] = change.AuditDetail
+			}
 		}
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
@@ -114,11 +119,11 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 			switch {
 			case errors.As(err, &failure):
 				code = string(failure)
-			case errors.Is(err, project.ErrConflict):
+			case errors.Is(err, project.ErrConflict), errors.Is(err, tenant.ErrKeyConflict), errors.Is(err, tenant.ErrKeyPolicyConflict):
 				code = "VERSION_OR_NAME_CONFLICT"
-			case errors.Is(err, project.ErrInput):
+			case errors.Is(err, project.ErrInput), errors.Is(err, tenant.ErrKeyBinding), errors.Is(err, tenant.ErrKeyDocument), errors.Is(err, tenant.ErrKeyAccount):
 				code = "INVALID_ARGUMENTS"
-			case errors.Is(err, tenant.ErrForbidden):
+			case errors.Is(err, tenant.ErrForbidden), errors.Is(err, tenant.ErrNotFound) && strings.HasPrefix(grantFor(name), "key."):
 				code = "FORBIDDEN"
 			}
 			result.Content = []sdk.Content{&sdk.TextContent{Text: code}}

@@ -108,3 +108,12 @@ func (d Services) actionSummary(ctx context.Context, i project.Identity, t targe
 	}
 	return "", nil
 }
+
+func isKeyApproval(name string) bool {
+	return name == "patch_key_bindings" || name == "update_key_policy"
+}
+
+func (p PendingAction) keyPreview() map[string]any {
+	return map[string]any{"tool": p.Tool, "token_name": p.TokenName, "expires_at": p.ExpiresAt,
+		"arguments": map[string]any{"change": p.Arguments, "impact": p.keyImpact}}
+}

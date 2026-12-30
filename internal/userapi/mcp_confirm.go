@@ -12,6 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/projectmcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 )
 
@@ -81,6 +82,9 @@ func (a *API) mcpConfirmation(c *gin.Context) {
 	default:
 		result, err = svc.ExecuteConfirmed(ctx, a.deps.Projects, p, c.GetString(httpx.RequestIDKey))
 	}
+	if change, ok := result.(projectmcp.KeyChangeResult); ok && err == nil {
+		audit["change"] = change.AuditDetail
+	}
 	oplog.SetDetail(c, audit)
 	if err != nil {
 		if e := svc.Record(ctx, key, p, "failed", nil); e != nil {
@@ -88,6 +92,10 @@ func (a *API) mcpConfirmation(c *gin.Context) {
 		}
 		var business mcpWorkspaceError
 		switch {
+		case errors.Is(err, tenant.ErrKeyConflict), errors.Is(err, tenant.ErrKeyPolicyConflict):
+			httpx.ErrorL(c, 409, tenant.ErrKeyPolicyConflict.Error())
+		case errors.Is(err, tenant.ErrKeyAccount), errors.Is(err, tenant.ErrNotFound):
+			httpx.ErrorL(c, 403, "确认请求已失效或当前账号无权处理，请重新发起")
 		case errors.As(err, &business):
 			httpx.ErrorL(c, business.code, business.message)
 		case errors.Is(err, tenant.ErrForbidden), errors.Is(err, project.ErrConflict), errors.Is(err, project.ErrInput):

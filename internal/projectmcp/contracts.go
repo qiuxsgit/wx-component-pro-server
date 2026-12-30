@@ -15,6 +15,13 @@ func statsContract(required, optional []string) contract {
 }
 
 var extra = map[string]contract{
+	"list_key_policies":          {},
+	"list_access_keys":           {},
+	"get_key_permissions":        {[]string{"key_id"}, nil},
+	"preview_key_change":         {[]string{"version"}, []string{"key_id", "add", "remove", "code", "name", "document", "remark"}},
+	"patch_key_bindings":         {[]string{"key_id", "version", "add", "remove"}, nil},
+	"create_key_policy":          {[]string{"code", "name", "document"}, []string{"remark"}},
+	"update_key_policy":          {[]string{"code", "version", "name", "document"}, []string{"remark"}},
 	"get_mp_analytics":           statsContract([]string{"view"}, []string{"metric"}),
 	"get_mp_traffic_sources":     statsContract([]string{"view"}, []string{"source"}),
 	"get_mp_retention":           statsContract(nil, nil),
@@ -156,7 +163,23 @@ func (c contract) schema(name string, a access) map[string]any {
 			f["enum"] = []string{"write", "continue", "compose", "format", "review"}
 		case "purpose":
 			f["enum"] = []string{"body", "cover"}
-		case "description":
+		case "add", "remove":
+			ids := []string{}
+			for _, acct := range a.accounts {
+				if a.token.AllowsAppID(acct.AppID) {
+					ids = append(ids, acct.AppID)
+				}
+			}
+			f = map[string]any{"type": "array", "items": map[string]any{
+				"type": "object", "additionalProperties": false, "required": []string{"policy_code", "appids"},
+				"properties": map[string]any{
+					"policy_code": map[string]any{"type": "string", "minLength": 1},
+					"appids":      map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": ids}},
+				},
+			}}
+		case "document":
+			f = map[string]any{"type": "object"}
+		case "description", "remark":
 			delete(f, "minLength")
 		case "days":
 			f = map[string]any{"type": "integer", "enum": []int{7, 14, 30}}

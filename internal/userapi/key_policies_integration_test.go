@@ -3,12 +3,15 @@
 package userapi
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -18,16 +21,23 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/projectmcp"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
 type policyFixture struct {
-	db   *sql.DB
-	repo *tenant.Repository
-	call func(method, path, body string, want int) string
-	uid  int64
+	db       *sql.DB
+	repo     *tenant.Repository
+	call     func(method, path, body string, want int) string
+	uid      int64
+	projects *project.Store
+	mcp      http.Handler
+	logs     *memoryLog
 }
 
 const (
@@ -43,7 +53,7 @@ const (
 func newPolicyFixture(t *testing.T) policyFixture {
 	t.Helper()
 	db := testdb.Open(t)
-	ids := testdb.IDGen(t, db, "tenant_access_key", "access_key_policy", "access_key_policy_binding")
+	ids := testdb.IDGen(t, db, "tenant_access_key", "access_key_policy", "access_key_policy_binding", "project_mcp_token", "mcp_project_grant", "mcp_function_grant", "operation_log")
 	repo := tenant.NewRepository(db, ids)
 	f := newFixture(t)
 	sid := f.loginSMS(t)
@@ -70,11 +80,17 @@ func newPolicyFixture(t *testing.T) policyFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	New(Deps{KeyBox: box, Cache: f.cache, Accounts: f.accounts, Sessions: usersession.NewStore(f.cache), Management: repo, AccessKeys: repo, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+	projects := &project.Store{DB: db, IDs: ids}
+	mcp := projectmcp.Services{Cache: f.cache, Origins: func(context.Context) (platformsetting.ConsoleOrigins, error) {
+		return platformsetting.ConsoleOrigins{Console: "https://workspace.example"}, nil
+	}}
+	handler := projectmcp.New(projects, oplog.NewRepository(db, ids), func(context.Context) (string, error) { return "https://workspace.example", nil }, mcp)
+	New(Deps{Projects: projects, MCP: mcp, KeyBox: box, Cache: f.cache, Accounts: f.accounts, Sessions: usersession.NewStore(f.cache), Management: repo, AccessKeys: repo, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
 	call := func(method, path, body string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/tenants/940982"+path, strings.NewReader(body))
 		req.AddCookie(sid)
+		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Workspace-Request", "1")
 		w := httptest.NewRecorder()
 		f.router.ServeHTTP(w, req)
@@ -84,7 +100,7 @@ func newPolicyFixture(t *testing.T) policyFixture {
 		}
 		return string(res.Data)
 	}
-	return policyFixture{db, repo, call, uid}
+	return policyFixture{db, repo, call, uid, projects, handler, f.logs}
 }
 
 func (f policyFixture) preview(t *testing.T, selector, fields string) (string, string) {
@@ -323,5 +339,67 @@ func TestKeyBindingConflictCollation(t *testing.T) {
 	}
 	if !strings.Contains(f.call("GET", policies+"/ＴokenAccess", "", 200), `"appids":["wxB"]`) {
 		t.Fatal("lost B binding")
+	}
+}
+
+func TestMCPKeyPolicyConfirmation(t *testing.T) {
+	f := newPolicyFixture(t)
+	f.call("POST", policies, `{"code":"NoToken",`+denyFields+"}", 201)
+	f.create(t, strings.Replace(grantA, `"wxA"`, `"wxA","wxB"`, 1)+","+denyA)
+	actor := project.Actor{TenantID: 940982, UserID: f.uid}
+	token := project.Token{Name: "test", Grants: []string{"key.read", "key.policy"}, AppIDs: []string{"wxA"}}
+	secret, err := f.projects.SaveToken(t.Context(), actor, &token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		testdb.Exec(t, f.db, "DELETE FROM operation_log WHERE tenant_id=940982")
+		testdb.Exec(t, f.db, "DELETE FROM mcp_project_grant WHERE token_id=?", token.ID)
+		testdb.Exec(t, f.db, "DELETE FROM mcp_function_grant WHERE token_kind='personal' AND token_id=?", token.ID)
+		testdb.Exec(t, f.db, "DELETE FROM project_mcp_token WHERE id=?", token.ID)
+	})
+	request := func(version int) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_key_policy","arguments":{"code":"NoToken","version":%d,"name":"change","document":{"Version":"1","Statement":[{"Effect":"Allow","Action":["wechat:GetAccessToken"]}]}}}}`, version)
+		req := httptest.NewRequest("POST", "https://workspace.example/api/v1/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		f.mcp.ServeHTTP(w, req)
+		var out struct {
+			Result struct{ Content []struct{ Text string } }
+		}
+		var link struct {
+			ID string `json:"request_id"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Result.Content) != 1 || json.Unmarshal([]byte(out.Result.Content[0].Text), &link) != nil || len(link.ID) != 26 {
+			t.Fatal(w.Body)
+		}
+		return "/mcp-confirmations/" + link.ID
+	}
+	const approve = `{"decision":"approve"}`
+	path := request(1)
+	if preview := f.call("GET", path, "", 200); !strings.Contains(preview, `"restored":["wechat:GetAccessToken"]`) || strings.Contains(preview, "wxB") {
+		t.Fatal(preview)
+	}
+	f.call("POST", path, `{"decision":"approve","version":3}`, 400)
+	if result := f.call("POST", path, approve, 200); !strings.Contains(result, `"version":2`) || strings.Contains(result, "wxA") {
+		t.Fatal(result)
+	}
+	log := f.logs.rows[len(f.logs.rows)-1]
+	detail := fmt.Sprint(log.Detail["change"])
+	if log.Action != "mcp.confirm" || !strings.Contains(detail, "wxA") || !strings.Contains(detail, "wechat:GetAccessToken") || strings.Contains(detail, "wxB") || strings.Contains(detail, "document") {
+		t.Fatal(log)
+	}
+	f.call("POST", path, approve, 403)
+	path = request(2)
+	if err := f.projects.Revoke(t.Context(), actor, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.call("GET", path, "", 403)
+	f.call("POST", path, approve, 403)
+	if f.logs.rows[len(f.logs.rows)-1].Detail["change"] != nil {
+		t.Fatal("failed request logged as a change")
 	}
 }

@@ -30,6 +30,9 @@ type PendingAction struct {
 	AppID, Binding string
 	Arguments      json.RawMessage
 	ExpiresAt      int64
+	KeyVersion     string
+	KeyScope       map[string]string
+	keyImpact      *tenant.KeyImpact
 }
 type confirmationLink struct {
 	State     string `json:"state"`
@@ -40,19 +43,31 @@ type confirmationLink struct {
 
 func (d Services) request(ctx context.Context, i project.Identity, t target, name string, raw json.RawMessage) (confirmationLink, error) {
 	var link confirmationLink
-	if !slices.Contains(approvalTools, name) || len(raw) > 2<<20 {
+	if !slices.Contains(approvalTools, name) || isKeyApproval(name) || len(raw) > 2<<20 {
 		return link, project.ErrInput
-	}
-	origins, err := d.Origins(ctx)
-	if err != nil || origins.Console == "" {
-		return link, operationError("CONSOLE_UNAVAILABLE")
 	}
 	summary, err := d.actionSummary(ctx, i, t, name, raw)
 	if err != nil {
 		return link, err
 	}
+	return d.saveRequest(ctx, i, PendingAction{Summary: summary, Tool: name, AppID: t.AppID, Binding: t.Binding, Arguments: raw})
+}
+
+func (d Services) saveRequest(ctx context.Context, i project.Identity, p PendingAction) (confirmationLink, error) {
+	var link confirmationLink
+	if len(p.Arguments) > 2<<20 {
+		return link, project.ErrInput
+	}
+	if d.Origins == nil || d.Cache == nil {
+		return link, operationError("CONSOLE_UNAVAILABLE")
+	}
+	origins, err := d.Origins(ctx)
+	if err != nil || origins.Console == "" {
+		return link, operationError("CONSOLE_UNAVAILABLE")
+	}
+	p.Actor, p.TokenID, p.TokenVersion, p.TokenName = i.Actor, i.ID, i.Version, i.Name
+	p.ExpiresAt = time.Now().Add(pendingTTL).Unix()
 	key := rand.Text()
-	p := PendingAction{Summary: summary, Actor: i.Actor, TokenID: i.ID, TokenVersion: i.Version, TokenName: i.Name, Tool: name, AppID: t.AppID, Binding: t.Binding, Arguments: raw, ExpiresAt: time.Now().Add(pendingTTL).Unix()}
 	data, err := json.Marshal(p)
 	if err != nil {
 		return link, err
@@ -68,6 +83,9 @@ func (d Services) request(ctx context.Context, i project.Identity, t target, nam
 // appear in the preview, the operation log or the MCP result.
 func (p PendingAction) Preview() map[string]any {
 	args := p.Arguments
+	if p.keyImpact != nil {
+		return p.keyPreview()
+	}
 	if p.Tool == "mass_send" {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(args, &fields) == nil {
@@ -113,6 +131,11 @@ func (d Services) Pending(ctx context.Context, s *project.Store, actor project.A
 	if err = a.authorizeArgs(p.Tool, acct, p.Arguments); err != nil {
 		return p, err
 	}
+	if isKeyApproval(p.Tool) {
+		if _, err := p.keyApproval(ctx, s, i, a, false); err != nil {
+			return PendingAction{}, err
+		}
+	}
 	if consume {
 		consumed, ok, err := d.Cache.GetDel(ctx, pendingPrefix+key)
 		if err != nil {
@@ -132,6 +155,7 @@ type receipt struct {
 	AppID, Binding, Tool string
 	State                string
 	Result               json.RawMessage
+	KeyScope             map[string]string
 }
 
 func (d Services) Record(ctx context.Context, key string, p PendingAction, state string, result any) error {
@@ -141,7 +165,7 @@ func (d Services) Record(ctx context.Context, key string, p PendingAction, state
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(receipt{p.Actor, p.TokenID, p.TokenVersion, p.AppID, p.Binding, p.Tool, state, payload})
+	b, err := json.Marshal(receipt{p.Actor, p.TokenID, p.TokenVersion, p.AppID, p.Binding, p.Tool, state, payload, p.KeyScope})
 	if err != nil {
 		return err
 	}
@@ -168,12 +192,12 @@ func (d Services) result(ctx context.Context, i project.Identity, a access, raw 
 		if !ok || json.Unmarshal([]byte(b), &p) != nil {
 			return nil, operationError("REQUEST_NOT_FOUND")
 		}
-		r = receipt{Actor: p.Actor, TokenID: p.TokenID, Version: p.TokenVersion, AppID: p.AppID, Binding: p.Binding, Tool: p.Tool, State: "confirmation_required"}
+		r = receipt{Actor: p.Actor, TokenID: p.TokenID, Version: p.TokenVersion, AppID: p.AppID, Binding: p.Binding, Tool: p.Tool, State: "confirmation_required", KeyScope: p.KeyScope}
 	} else if err = json.Unmarshal([]byte(b), &r); err != nil {
 		return nil, err
 	}
 	t, _ := a.account(r.AppID)
-	if r.Actor != i.Actor || r.TokenID != i.ID || r.Version != i.Version || t.Binding != r.Binding || !a.allowed(r.Tool, t) {
+	if r.Actor != i.Actor || r.TokenID != i.ID || r.Version != i.Version || t.Binding != r.Binding || !a.allowed(r.Tool, t) || isKeyApproval(r.Tool) && !a.hasKeyScope(r.KeyScope) {
 		return nil, tenant.ErrForbidden
 	}
 	return map[string]any{"tool": r.Tool, "state": r.State, "result": r.Result}, nil
@@ -194,6 +218,13 @@ func (d Services) ExecuteConfirmed(ctx context.Context, s *project.Store, p Pend
 	}
 	if i.Actor != p.Actor || i.Version != p.TokenVersion {
 		return nil, tenant.ErrForbidden
+	}
+	if isKeyApproval(p.Tool) {
+		a, err := loadAccess(ctx, s, i, false)
+		if err != nil {
+			return nil, err
+		}
+		return p.keyApproval(ctx, s, i, a, true)
 	}
 	return projectChange(ctx, s, i, p.Tool, p.Arguments)
 }

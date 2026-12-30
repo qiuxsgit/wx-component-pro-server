@@ -182,7 +182,7 @@ func (a *API) keyChange(mode string) gin.HandlerFunc {
 			httpx.OK(c, impact)
 			return
 		}
-		oplog.SetDetail(c, keyChangeDetail(change, impact))
+		oplog.SetDetail(c, change.AuditDetail(impact))
 		switch mode {
 		case "create_policy":
 			httpx.Created(c, impact.Policy)
@@ -194,24 +194,4 @@ func (a *API) keyChange(mode string) gin.HandlerFunc {
 			httpx.NoData(c)
 		}
 	}
-}
-
-func keyChangeDetail(change tenant.KeyBindingChange, impact tenant.KeyImpact) map[string]any {
-	detail := gin.H{"mode": change.Mode}
-	if change.Code != "" {
-		detail["policy_code"] = change.Code
-	}
-	if len(change.Bindings) > 0 {
-		detail["bindings"] = change.Bindings
-	}
-	keys := []gin.H{}
-	for _, k := range impact.Keys {
-		accounts := []gin.H{}
-		for _, a := range k.Accounts {
-			accounts = append(accounts, gin.H{"appid": a.AppID, "added": a.Added, "removed": a.Removed, "restored": a.Restored})
-		}
-		keys = append(keys, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "accounts": accounts})
-	}
-	detail["keys"] = keys
-	return detail
 }

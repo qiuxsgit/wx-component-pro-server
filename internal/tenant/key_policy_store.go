@@ -59,7 +59,7 @@ type keyWorkspace struct {
 }
 
 func (w *keyWorkspace) visible(app string) bool {
-	return w.scope == nil || w.scope["*"] || w.scope[app]
+	return w.scope == nil || w.scope[app]
 }
 
 // 工作台和 MCP 共同从当前成员关系复核管理权。锁住令牌后再读授权，确保确认期间不能换范围。
@@ -132,6 +132,17 @@ func (r *Repository) withKeyWorkspace(ctx context.Context, a KeyActor, grant str
 		// 迁出也先锁授权方再清理绑定。读取绑定前锁定当前归属，避免读到迁出前的范围。
 		if err := w.loadAccounts(ctx, tx, a.TenantID); err != nil {
 			return err
+		}
+		if scope != nil {
+			w.scope = map[string]bool{}
+			for app := range w.accounts {
+				if scope["*"] || scope[app] {
+					w.scope[app] = true
+				}
+			}
+			if len(w.scope) == 0 {
+				return ErrForbidden
+			}
 		}
 		if err := w.loadPolicies(ctx, tx, a.TenantID); err != nil {
 			return err

@@ -219,7 +219,7 @@ func TestToolCatalogForAllGrants(t *testing.T) {
 			t.Error(n)
 		}
 	}
-	if len(catalog) != len(tools)+len(extra) || len(catalog) != 99 {
+	if len(catalog) != len(tools)+len(extra) || len(catalog) != 106 {
 		t.Fatal("unexpected tool total", len(catalog))
 	}
 }

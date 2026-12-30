@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 )
 
 type KeyActionInfo struct {
@@ -160,4 +161,31 @@ func (p *keyPreview) version(c KeyBindingChange) error {
 	hash := sha256.Sum256(raw)
 	p.Impact.PreviewVersion = hex.EncodeToString(hash[:])
 	return nil
+}
+
+// AuditDetail 只记录已校验的绑定和操作差异，不保存策略正文或密钥材料。
+func (change KeyBindingChange) AuditDetail(impact KeyImpact) map[string]any {
+	detail := map[string]any{"mode": change.Mode}
+	if change.Code != "" {
+		detail["policy_code"] = change.Code
+	}
+	if len(change.Bindings) > 0 {
+		detail["bindings"] = change.Bindings
+	}
+	if len(change.Add) > 0 {
+		detail["add"] = change.Add
+	}
+	if len(change.Remove) > 0 {
+		detail["remove"] = change.Remove
+	}
+	keys := []map[string]any{}
+	for _, k := range impact.Keys {
+		accounts := []map[string]any{}
+		for _, a := range k.Accounts {
+			accounts = append(accounts, map[string]any{"appid": a.AppID, "added": a.Added, "removed": a.Removed, "restored": a.Restored})
+		}
+		keys = append(keys, map[string]any{"key_id": strconv.FormatInt(k.ID, 10), "accounts": accounts})
+	}
+	detail["keys"] = keys
+	return detail
 }

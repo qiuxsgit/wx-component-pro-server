@@ -18,9 +18,11 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
 )
 
@@ -338,5 +340,222 @@ func TestPersonalMCPProfile(t *testing.T) {
 	}
 	if w := send(writer, "tools/list", "{}"); w.Code != 401 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestScopedKeyPatch(t *testing.T) {
+	s, actor, _ := personalFixture(t)
+	ctx, db := t.Context(), s.DB
+	exec := func(q string, args ...any) { t.Helper(); testdb.Exec(t, db, q, args...) }
+	t.Cleanup(func() {
+		exec("UPDATE access_key_policy_state SET enabled=0 WHERE id=-1")
+		exec("DELETE FROM access_key_policy_binding WHERE key_id=977654")
+		for _, table := range []string{"tenant_access_key", "access_key_policy", "authorizer"} {
+			exec("DELETE FROM " + table + " WHERE tenant_id=977654")
+		}
+	})
+	exec(`INSERT INTO authorizer(id,appid,tenant_id,account_type,auth_status,tenant_bound_at,created_at,updated_at) VALUES
+    (-977651,'wxA',977654,2,1,NOW(),NOW(),NOW()),(-977652,'wxB',977654,2,1,NOW(),NOW(),NOW())`)
+	const doc = `{"Version":"1","Statement":[{"Effect":"Deny","Action":["wechat:GetAccessToken"]}]}`
+	exec(`INSERT INTO access_key_policy(id,tenant_id,code,name,kind,document) VALUES
+    (-977651,977654,'Shared','test','custom',?),(-977652,977654,'PrivateDeny','other','custom',?),(-977653,977654,'LocalTarget','test','custom',?)`, doc, doc, `{"Version":"1","Statement":[{"Effect":"Allow","Action":["mp:MessageTarget"]}]}`)
+	exec(`INSERT INTO tenant_access_key(id,tenant_id,name,access_key,secret_enc,created_at,updated_at) VALUES(977654,977654,'key','invisible-ak','invisible-secret',NOW(),NOW())`)
+	exec(`INSERT INTO access_key_policy_binding(id,key_id,policy_id,authorizer_appid) VALUES
+    (-977651,977654,-977651,'wxA'),(-977652,977654,-977651,'wxB'),(-977653,977654,-977652,'wxB'),(-977654,977654,-977653,'wxA')`)
+	issue := func(name string, write bool) (project.Token, string) {
+		t.Helper()
+		token := project.Token{Name: name, Grants: []string{"key.read"}, AppIDs: []string{"wxA"}}
+		if write {
+			token.Grants = append(token.Grants, "key.bind", "key.policy")
+		}
+		secret, err := s.SaveToken(ctx, actor, &token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token, secret
+	}
+	_, reader := issue("read", false)
+	token, writer := issue("write", true)
+	_, other := issue("another", true)
+	d := Services{Cache: cache.NewLocal(), Origins: testOrigins}
+	logs := oplog.NewRepository(db, s.IDs)
+	h := New(s, logs, func(context.Context) (string, error) { return "https://workspace.example", nil }, d)
+	send := func(secret, method, params string) string {
+		t.Helper()
+		r := httptest.NewRequest("POST", "https://workspace.example/api/v1/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)))
+		r.Header.Set("Authorization", "Bearer "+secret)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		text := w.Body.String()
+		if w.Code != 200 || strings.Contains(text, "wxB") || strings.Contains(text, "invisible-") {
+			t.Fatalf("unsafe response or HTTP %d: %s", w.Code, text)
+		}
+		return text
+	}
+	call := func(secret, name, args, wantErr string) string {
+		t.Helper()
+		raw := send(secret, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, args))
+		var out struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+		}
+		if json.Unmarshal([]byte(raw), &out) != nil || len(out.Result.Content) != 1 || out.Result.IsError != (wantErr != "") || wantErr != "" && out.Result.Content[0].Text != wantErr {
+			t.Fatalf("%s want error %q got %s", name, wantErr, raw)
+		}
+		return out.Result.Content[0].Text
+	}
+	if list := send(writer, "tools/list", "{}"); strings.Contains(list, `"name":"patch_key_bindings"`) {
+		t.Fatal("policy tools visible before activation")
+	}
+	exec("UPDATE access_key_policy_state SET enabled=1 WHERE id=-1")
+	if list := send(reader, "tools/list", "{}"); !strings.Contains(list, `"name":"preview_key_change"`) || strings.Contains(list, `"name":"patch_key_bindings"`) {
+		t.Fatal(list)
+	}
+	if got := call(reader, "list_key_policies", "{}", ""); !strings.Contains(got, `"actions"`) || strings.Contains(got, `"bindings"`) {
+		t.Fatal(got)
+	}
+	if got := call(reader, "list_access_keys", "{}", ""); !strings.Contains(got, "wxA") || strings.Contains(got, "PrivateDeny") {
+		t.Fatal(got)
+	}
+	if got := call(reader, "get_key_permissions", `{"key_id":"977654"}`, ""); !strings.Contains(got, `"denied_by":{"wechat:GetAccessToken":["Shared"]}`) || strings.Contains(got, "PrivateDeny") {
+		t.Fatal(got)
+	}
+	const patch = "patch_key_bindings"
+	const remove = `{"key_id":"977654","version":1,"add":[],"remove":[{"policy_code":"Shared","appids":["wxA"]}]}`
+	const mixed = `{"key_id":"977654","version":1,"add":[{"policy_code":"TokenAccess","appids":["wxA"]}],"remove":[{"policy_code":"Shared","appids":["wxB"]}]}`
+	const shared = `{"code":"Shared","name":"renamed","version":1,"document":` + doc + `}`
+	call(reader, "preview_key_change", remove, "")
+	call(reader, "preview_key_change", shared, "FORBIDDEN")
+	call(writer, "update_key_policy", shared, "FORBIDDEN")
+	call(writer, patch, mixed, "FORBIDDEN")
+	call(writer, patch, `{"key_id":"977654","version":1,"bindings":[]}`, "INVALID_ARGUMENTS")
+	call(writer, patch, `{"action":"approve",`+remove[1:], "INVALID_ARGUMENTS")
+	call(writer, patch, `{"mode":"replace",`+remove[1:], "INVALID_ARGUMENTS")
+	call(writer, patch, `{"preview_version":"fake",`+remove[1:], "INVALID_ARGUMENTS")
+	call(writer, patch, strings.Replace(remove, `"wxA"]`, `"wxA"],"extra":true`, 1), "INVALID_ARGUMENTS")
+	check := func(version, count int) {
+		t.Helper()
+		var v, n, b int
+		if err := db.QueryRow(`SELECT version,(SELECT COUNT(*) FROM access_key_policy_binding WHERE key_id=977654),(SELECT COUNT(*) FROM access_key_policy_binding WHERE id=-977652 AND authorizer_appid='wxB') FROM tenant_access_key WHERE id=977654`).Scan(&v, &n, &b); err != nil || v != version || n != count || b != 1 {
+			t.Fatal(v, n, b, err)
+		}
+	}
+	check(1, 4)
+	if got := call(writer, patch, remove, ""); !strings.Contains(got, `"version":2`) {
+		t.Fatal(got)
+	}
+	check(2, 3)
+	call(writer, patch, remove, "VERSION_OR_NAME_CONFLICT")
+	const add = `{"key_id":"977654","version":2,"add":[{"policy_code":"TokenAccess","appids":["wxA"]}],"remove":[]}`
+	pending := func() string {
+		t.Helper()
+		var link confirmationLink
+		got := call(writer, patch, add, "")
+		if json.Unmarshal([]byte(got), &link) != nil || link.State != "confirmation_required" || len(link.ID) != 26 {
+			t.Fatal(got)
+		}
+		return link.ID
+	}
+	result := func(secret, id, wantErr string) string {
+		return call(secret, "get_mcp_operation_result", `{"request_id":"`+id+`"}`, wantErr)
+	}
+	first := pending()
+	check(2, 3)
+	result(other, first, "FORBIDDEN")
+	p, err := d.Pending(ctx, s, actor, first, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(p.Preview()); strings.Contains(string(b), "wxB") || !strings.Contains(string(b), "wechat:GetAccessToken") {
+		t.Fatal(string(b))
+	}
+	exec("UPDATE authorizer SET tenant_bound_at=DATE_ADD(tenant_bound_at,INTERVAL 1 SECOND) WHERE appid='wxA'")
+	if _, err := d.Pending(ctx, s, actor, first, true); err == nil {
+		t.Fatal("rebound account confirmed")
+	}
+	first = pending()
+	exec("UPDATE access_key_policy SET version=version+1 WHERE id=-977653")
+	if _, err := d.Pending(ctx, s, actor, first, true); err == nil {
+		t.Fatal("changed policy confirmed")
+	}
+	first = pending()
+	p, err = d.Pending(ctx, s, actor, first, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE access_key_policy SET version=version+1 WHERE id=-977653")
+	if _, err := d.ExecuteConfirmed(ctx, s, p, "changed"); !errors.Is(err, tenant.ErrKeyPolicyConflict) {
+		t.Fatal("write after policy change", err)
+	}
+	check(2, 3)
+	first = pending()
+	stale := pending()
+	p, err = d.Pending(ctx, s, actor, first, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.ExecuteConfirmed(ctx, s, p, "request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Record(ctx, first, p, "completed", out); err != nil {
+		t.Fatal(err)
+	}
+	check(3, 4)
+	if _, err := d.Pending(ctx, s, actor, stale, true); err == nil {
+		t.Fatal("stale key confirmed")
+	}
+	if got := result(writer, first, ""); !strings.Contains(got, "completed") || strings.Contains(got, "wxA") {
+		t.Fatal("missing receipt")
+	}
+	result(other, first, "FORBIDDEN")
+	exec("UPDATE authorizer SET tenant_bound_at=DATE_ADD(tenant_bound_at,INTERVAL 1 SECOND) WHERE appid='wxA'")
+	result(writer, first, "FORBIDDEN")
+	call(writer, "create_key_policy", `{"code":"Local","name":"local","document":`+doc+`}`, "")
+	call(writer, "update_key_policy", `{"code":"Local","name":"new","version":1,"document":`+doc+`}`, "")
+	call(writer, patch, `{"key_id":"977654","version":3,"add":[{"policy_code":"Local","appids":["wxA"]}],"remove":[]}`, "")
+	var link confirmationLink
+	raw := call(writer, patch, `{"key_id":"977654","version":4,"add":[],"remove":[{"policy_code":"Local","appids":["wxA"]}]}`, "")
+	if json.Unmarshal([]byte(raw), &link) != nil || link.State != "confirmation_required" {
+		t.Fatal(raw)
+	}
+	p, err = d.Pending(ctx, s, actor, link.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revoke(ctx, actor, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Pending(ctx, s, actor, link.ID, true); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecuteConfirmed(ctx, s, p, "after-revoke"); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal(err)
+	}
+	check(4, 5)
+	records, _, err := logs.List(ctx, actor.TenantID, oplog.Filter{Limit: 50})
+	if err != nil || len(records) == 0 {
+		t.Fatal(err)
+	}
+	audited := false
+	for _, r := range records {
+		if change, ok := r.Detail["change"]; ok {
+			if r.Result != oplog.ResultSuccess || strings.Contains(fmt.Sprint(change), "document") {
+				t.Fatal("invalid mutation audit")
+			}
+			if r.Action == "mcp.patch_key_bindings" && strings.Contains(fmt.Sprint(change), "Shared") && strings.Contains(fmt.Sprint(change), "wxA") {
+				audited = true
+			}
+		}
+		if r.Target.AppID == "wxB" || strings.Contains(fmt.Sprint(r.Detail), "wxB") || strings.Contains(fmt.Sprint(r.Detail), "invisible-") {
+			t.Fatal("audit contains hidden data")
+		}
+	}
+	if !audited {
+		t.Fatal("missing scoped change audit")
 	}
 }

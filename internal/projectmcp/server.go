@@ -223,6 +223,16 @@ func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Conte
 			http.Error(w, "无法核验令牌权限", http.StatusServiceUnavailable)
 			return
 		}
+		if auth.visible("list_key_policies") {
+			enabled, err := tenant.NewRepository(s.DB, s.IDs).KeyPoliciesEnabled(r.Context())
+			if err != nil {
+				http.Error(w, "无法核验密钥策略状态", http.StatusServiceUnavailable)
+				return
+			}
+			if !enabled {
+				auth.token.Grants = slices.DeleteFunc(slices.Clone(i.Grants), func(grant string) bool { return strings.HasPrefix(grant, "key.") })
+			}
+		}
 		if deps.AgencyAds != nil && slices.Contains(i.Grants, adStats) && auth.has(tenantperm.MPAdRevenueView) {
 			enabled, e := deps.AgencyAds(r.Context())
 			auth.agency = e == nil && enabled

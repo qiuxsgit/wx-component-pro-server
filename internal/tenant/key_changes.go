@@ -45,6 +45,10 @@ func (r *Repository) ChangeKeyBindings(ctx context.Context, c KeyBindingChange) 
 	default:
 		return KeyImpact{}, ErrKeyBinding
 	}
+	// 个人令牌可用 key.read 单独预览。提交始终要求对应写权限。
+	if c.Preview && c.Actor.TokenID > 0 && (c.Mode == "delta" || c.Mode == "policy") {
+		grant = "key.read"
+	}
 	c.Name = strings.TrimSpace(c.Name)
 	if c.ExpiresAt != nil {
 		local := c.ExpiresAt.Local().Truncate(time.Microsecond)
@@ -53,7 +57,7 @@ func (r *Repository) ChangeKeyBindings(ctx context.Context, c KeyBindingChange) 
 	p := keyPreview{Impact: KeyImpact{Keys: []KeyImpactItem{}}, Accounts: map[string]keyAccount{}, Policies: map[string]int{}}
 	err := r.withKeyWorkspace(ctx, c.Actor, grant, func(tx *sql.Tx, w *keyWorkspace) error {
 		var before, after PolicyKey
-		if grant == "key.policy" {
+		if c.Mode == "create_policy" || c.Mode == "policy" {
 			if err := p.planPolicy(w, c); err != nil {
 				return err
 			}

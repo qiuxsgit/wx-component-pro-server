@@ -34,6 +34,9 @@ type access struct {
 
 // Grants refer to business actions. The server, never the caller, maps them to tools.
 var actions = map[string][]string{
+	"key.read":         {"list_key_policies", "list_access_keys", "get_key_permissions", "preview_key_change"},
+	"key.policy":       {"create_key_policy", "update_key_policy"},
+	"key.bind":         {"patch_key_bindings"},
 	mpStats:            {"get_mp_analytics", "get_mp_traffic_sources", "get_mp_retention", "get_mp_pages", "get_mp_portrait"},
 	oaStats:            {"get_oa_analytics", "get_oa_read_sources"},
 	adStats:            {"get_ad_revenue", "get_ad_units", "get_ad_settlements"},
@@ -118,7 +121,7 @@ func ValidToken(t project.Token) bool {
 				return false
 			}
 		}
-		if strings.HasPrefix(g, "oa.") || strings.HasPrefix(g, "mp.") || strings.HasPrefix(g, "account.") || g == "project.link" {
+		if strings.HasPrefix(g, "oa.") || strings.HasPrefix(g, "mp.") || strings.HasPrefix(g, "account.") || g == "project.link" || strings.HasPrefix(g, "key.") {
 			needsAccounts = true
 		}
 	}
@@ -145,6 +148,13 @@ func (a access) allowed(name string, t target) bool {
 		}
 	}
 	switch grant {
+	case "key.read", "key.bind", "key.policy":
+		if a.role != tenantperm.RoleOwner && (a.role != tenantperm.RoleAdmin || !a.has(tenantperm.AccessKeyManage)) {
+			return false
+		}
+		return slices.ContainsFunc(a.accounts, func(acct target) bool {
+			return (t.AppID == "" || acct.AppID == t.AppID) && a.token.AllowsAppID(acct.AppID)
+		})
 	case "project.create":
 		return a.has(tenantperm.ProjectCreate)
 	case "project.manage", "project.link", "project.assign":
@@ -329,6 +339,7 @@ func Actions() map[string][]string {
 
 // Grants are explicit. Adding a new action never extends an old token.
 var prerequisites = map[string][]string{
+	"key.bind": {"key.read"}, "key.policy": {"key.read"},
 	"project.edit": {"project.read"}, "project.delete": {"project.read"}, "project.detail": {"project.read"},
 	"project.manage": {"project.read"}, "project.link": {"project.read"}, "project.assign": {"project.read"},
 	"oa.add": {"oa.read"}, "oa.edit": {"oa.read"}, "oa.push": {"oa.read"}, "oa.create": {"oa.read"},
@@ -338,6 +349,7 @@ var prerequisites = map[string][]string{
 }
 
 var approvalTools = []string{
+	"patch_key_bindings", "update_key_policy",
 	"set_project_authorizers", "assign_project_members", "refresh_authorizer_profile", "update_dispatch_config", "invite_member",
 	"commit_mp_code", "submit_mp_audit", "set_mp_auto_release", "release_mp_version", "revert_mp_version",
 	"create_image_job", "run_writing_assistant", "update_auto_reply", "publish_menu", "publish_article", "mass_send", "manage_publish_job", "manage_mass_job",
