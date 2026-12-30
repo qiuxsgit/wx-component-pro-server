@@ -43,12 +43,14 @@ type AuthorizerStore interface {
 
 // Service 承载授权链路。
 type Service struct {
-	mc             cache.Cache
-	wx             WxClient
-	comp           ComponentTokenProvider
-	store          AuthorizerStore
-	componentAppID string
-	logger         *slog.Logger
+	// RecoverRegistration reconciles a signed registration event that arrived before authorization.
+	RecoverRegistration func(context.Context, string) error
+	mc                  cache.Cache
+	wx                  WxClient
+	comp                ComponentTokenProvider
+	store               AuthorizerStore
+	componentAppID      string
+	logger              *slog.Logger
 }
 
 // NewService 构造授权链路服务。
@@ -146,7 +148,7 @@ func (s *Service) completeAuthorization(ctx context.Context, authCode, expectedA
 		return "", fmt.Errorf("authflow.CompleteAuthorization: 微信未返回 authorizer_appid")
 	}
 	if expectedAppID != "" && auth.AuthorizerAppID != expectedAppID {
-		return "", errUnexpectedAppID
+		return "", ErrUnexpectedAppID
 	}
 	if auth.RefreshToken == "" {
 		// 没有 refresh_token 这次授权就等于白做——必须报错让调用方看见。

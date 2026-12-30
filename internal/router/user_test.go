@@ -49,7 +49,7 @@ func TestPublicSiteSettings(t *testing.T) {
 
 func TestPublicSiteReturnsConfiguredOrigin(t *testing.T) {
 	d := testDeps()
-	d.PublicSite = siteConfig{PublicURL: "https://www.example.com"}
+	d.PublicSite = siteConfig{PublicURL: "https://www.example.com", IntegrationOrigin: "https://api.example.com"}
 	w := httptest.NewRecorder()
 	router.New(d).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/public/v1/site", nil))
 	var response struct {
@@ -58,7 +58,7 @@ func TestPublicSiteReturnsConfiguredOrigin(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Data["public_url"] != "https://www.example.com" {
+	if response.Data["public_url"] != "https://www.example.com" || response.Data["integration_origin"] != "https://api.example.com" {
 		t.Fatalf("unexpected public site: %s", w.Body)
 	}
 }

@@ -51,6 +51,12 @@ func (r *ownershipRegistry) PreAuthCodeExpiry(ctx context.Context) (string, int,
 func (r *ownershipRegistry) Exchange(context.Context, string) (string, error) {
 	return r.app, nil
 }
+func (r *ownershipRegistry) ExchangeExpected(ctx context.Context, code, expected string) (string, error) {
+	if expected != r.app {
+		return "", errors.New("unexpected registration AppID")
+	}
+	return r.Exchange(ctx, code)
+}
 func (r *ownershipRegistry) SyncAuthorizedProfile(context.Context, string) error { return nil }
 
 func TestPlatformOwnershipAndVisibility(t *testing.T) {

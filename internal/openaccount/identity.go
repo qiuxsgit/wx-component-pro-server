@@ -27,6 +27,7 @@ func (s *Service) LookupMP(ctx context.Context, sc Scope, snap Snapshot, openID 
 }
 
 type identityStore interface {
+	RecordMPLogin(context.Context, Scope, string) error
 	mpIdentity(context.Context, Scope, Snapshot, string, string) (string, error)
 }
 

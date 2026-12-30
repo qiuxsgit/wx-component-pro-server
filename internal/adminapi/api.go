@@ -24,6 +24,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -58,6 +59,9 @@ type Pinger interface {
 
 // Deps 是 adminapi 的依赖，由 main 构造后注入。
 type Deps struct {
+	Registration       RegistrationService
+	RegistrationBridge *mpregistration.Bridge
+
 	Accounts         *account.Repository
 	Tenants          *tenant.Repository
 	TemplatePolicies *mpdev.TemplateProjectRepository
@@ -162,6 +166,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	// dispatch.go / mp.go。
 	a.registerAdminUsers(auth)
 	a.registerTenantOperations(auth)
+	a.registerMiniProgramRegistration(auth)
 	a.registerOfficialAIPrompts(auth)
 	a.registerOfficialAIModels(auth)
 	a.registerModelAccess(auth)

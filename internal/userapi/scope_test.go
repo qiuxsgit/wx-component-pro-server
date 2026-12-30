@@ -37,6 +37,7 @@ func TestAccountRouteMetadata(t *testing.T) {
 	a := New(Deps{})
 	a.Register(gin.New().Group(""))
 	for _, want := range []routeSpec{
+		{"POST", "/tenants/:tid/authorizers/:appid/users/list", "mp.users.view", "mp.users.view"},
 		{"GET", "/tenants/:tid/access-keys", "access_key.manage", ""},
 		{"POST", "/tenants/:tid/access-keys", "access_key.manage", "access_key.create"},
 		{"PUT", "/tenants/:tid/access-keys/:id", "access_key.manage", "access_key.update"},

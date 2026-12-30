@@ -23,9 +23,11 @@ var (
 )
 
 type Identity struct {
-	TenantID  *int64 `json:"tenant_id"`
-	ActorType int    `json:"actor_type"`
-	ActorID   int64  `json:"actor_id"`
+	TenantID       *int64 `json:"tenant_id"`
+	ActorType      int    `json:"actor_type"`
+	ActorID        int64  `json:"actor_id"`
+	ExpectedAppID  string `json:"expected_appid,omitempty"`
+	SessionVersion int64  `json:"session_version,omitempty"`
 }
 
 func randomToken() string {
@@ -81,30 +83,45 @@ func platformStateQuery(query, state string) string {
 	return strings.Join(append(parts, field), "&")
 }
 
-func takeState(ctx context.Context, mc cache.Cache, state string, actorType int, actorID int64) (*int64, error) {
+func takeState(ctx context.Context, mc cache.Cache, state string, actorType int, actorID int64) (Identity, error) {
 	raw, ok, err := mc.GetDel(ctx, "wxcp:authstate:"+state)
 	if err != nil {
-		return nil, err
+		return Identity{}, errors.New("读取授权状态缓存失败")
 	}
 	var stored Identity
 	if !ok || json.Unmarshal([]byte(raw), &stored) != nil || stored.ActorType != actorType || stored.ActorID != actorID {
-		return nil, ErrInvalidState
+		return Identity{}, ErrInvalidState
 	}
-	return stored.TenantID, nil
+	return stored, nil
+}
+
+// ConsumeClaimState returns the expected account bound by the server when
+// issuing a registration-specific link. Generic authorizations have no target.
+func ConsumeClaimState(ctx context.Context, mc cache.Cache, state string, actor Identity) (string, error) {
+	stored, err := takeState(ctx, mc, state, actor.ActorType, actor.ActorID)
+	if err != nil {
+		return "", err
+	}
+	tid := stored.TenantID
+	if (tid == nil) != (actor.TenantID == nil) || (tid != nil && *tid != *actor.TenantID) {
+		return "", ErrInvalidState
+	}
+	if stored.ExpectedAppID != "" && stored.SessionVersion != actor.SessionVersion {
+		return "", ErrInvalidState
+	}
+	return stored.ExpectedAppID, nil
 }
 
 func ConsumeState(ctx context.Context, mc cache.Cache, state string, actor Identity) error {
-	tid, err := takeState(ctx, mc, state, actor.ActorType, actor.ActorID)
-	if err != nil {
-		return err
-	}
-	if (tid == nil) != (actor.TenantID == nil) || (tid != nil && *tid != *actor.TenantID) {
+	expected, err := ConsumeClaimState(ctx, mc, state, actor)
+	if expected != actor.ExpectedAppID {
 		return ErrInvalidState
 	}
-	return nil
+	return err
 }
 
 // ConsumePlatformState obtains the tenant selected by the same administrator when creating the link.
 func ConsumePlatformState(ctx context.Context, mc cache.Cache, state string, actorID int64) (*int64, error) {
-	return takeState(ctx, mc, state, oplog.ActorPlatform, actorID)
+	stored, err := takeState(ctx, mc, state, oplog.ActorPlatform, actorID)
+	return stored.TenantID, err
 }

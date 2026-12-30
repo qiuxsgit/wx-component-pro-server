@@ -1,4 +1,4 @@
-// Package mpregistration manages attempts to create a mini program using an official account.
+// Package mpregistration manages workspace mini program registration.
 package mpregistration
 
 import (
@@ -34,6 +34,7 @@ var (
 )
 
 type Actor struct {
+	Platform       bool
 	TenantID       int64
 	AccountID      int64
 	SessionVersion int64
@@ -46,6 +47,11 @@ type Source struct {
 }
 
 type Attempt struct {
+	Kind         string    `json:"kind"`
+	ActorName    string    `json:"actor_name"`
+	AuthorizeURL string    `json:"authorize_url,omitempty"`
+	CanResume    bool      `json:"can_resume,omitempty"`
+	Events       []Event   `json:"events,omitempty"`
 	ID           int64     `json:"id,string"`
 	SourceAppID  string    `json:"source_appid"`
 	SourceName   string    `json:"source_name"`
@@ -57,6 +63,12 @@ type Attempt struct {
 	RequestID    string    `json:"request_id,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+type Event struct {
+	CreatedAt time.Time `json:"created_at"`
+	ActorName string    `json:"actor_name"`
+	Message   string    `json:"message"`
 }
 
 type Conflict struct {
@@ -73,14 +85,19 @@ type StartResult struct {
 
 type storedAttempt struct {
 	Attempt
-	tenantID  int64
-	accountID int64
-	stateHash []byte
-	pastDue   bool
+	platform     bool
+	actorVersion *int64
+	tenantID     int64
+	accountID    int64
+	stateHash    []byte
+	pastDue      bool
 }
 
 func (a storedAttempt) status() Status {
 	if a.pastDue {
+		if a.Kind != Official && a.AppID == "" && (a.Status == Awaiting || a.Status == Processing) {
+			return Unknown
+		}
 		switch a.Status {
 		case Awaiting:
 			return Expired

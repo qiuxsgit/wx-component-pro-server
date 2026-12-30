@@ -33,12 +33,12 @@ func (s *Service) Exchange(ctx context.Context, code string) (string, error) {
 	return s.exchange(ctx, code, false, "")
 }
 
-var errUnexpectedAppID = errors.New("authflow: 授权方与注册结果不一致")
+var ErrUnexpectedAppID = errors.New("authflow: 授权方与注册结果不一致")
 
 // ExchangeExpected verifies the registered app before persisting new credentials.
 func (s *Service) ExchangeExpected(ctx context.Context, code, expectedAppID string) (string, error) {
 	if expectedAppID == "" {
-		return "", errUnexpectedAppID
+		return "", ErrUnexpectedAppID
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -47,7 +47,7 @@ func (s *Service) ExchangeExpected(ctx context.Context, code, expectedAppID stri
 
 func checkExchangedApp(app, expectedAppID string) (string, error) {
 	if expectedAppID != "" && app != expectedAppID {
-		return "", errUnexpectedAppID
+		return "", ErrUnexpectedAppID
 	}
 	return app, nil
 }

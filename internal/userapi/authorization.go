@@ -13,7 +13,10 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/upstreamerr"
 )
 
@@ -22,16 +25,54 @@ type AuthorizationFlow interface {
 	PreAuthCode(context.Context) (string, error)
 	ComponentAppID() string
 	Exchange(context.Context, string) (string, error)
+	ExchangeExpected(context.Context, string, string) (string, error)
 	SyncAuthorizedProfile(context.Context, string) error
 }
 
 type ClaimStore interface {
+	ClaimRegisteredMiniProgram(context.Context, string, authorizer.RegistrationScope) (authorizer.OwnershipChange, error)
 	ClaimOwnership(context.Context, string, *int64) (authorizer.OwnershipChange, error)
 	UnbindOwnership(context.Context, string, int64) (authorizer.OwnershipChange, error)
 }
 
 func authorizationActor(c *gin.Context) authflow.Identity {
-	return authflow.Identity{TenantID: &currentMembership(c).Tenant.ID, ActorType: oplog.ActorTenant, ActorID: currentUser(c).ID}
+	return authflow.Identity{TenantID: &currentMembership(c).Tenant.ID, ActorType: oplog.ActorTenant, ActorID: currentUser(c).ID, SessionVersion: currentUser(c).SessionVersion}
+}
+
+func (a *API) registrationTarget(c *gin.Context, raw string, authType int) (string, bool) {
+	id, ok := positiveID(raw)
+	if !ok || authType != 2 {
+		httpx.ErrorL(c, 400, "请指定待授权的小程序注册申请")
+		return "", false
+	}
+	if err := a.authorize(c, tenantperm.MPRegistrationManage, false); err != nil {
+		fail(c, err)
+		return "", false
+	}
+	row, err := a.deps.Registration.Get(c.Request.Context(), registrationActor(c), id)
+	if errors.Is(err, mpregistration.ErrNotFound) {
+		err = tenant.ErrNotFound
+	}
+	if err != nil {
+		fail(c, err)
+		return "", false
+	}
+	if row.Status != mpregistration.Partial || row.Recovery != "authorize_existing" || row.AppID == "" {
+		httpx.ErrorL(c, 409, "当前注册申请无需补授权，请刷新进度")
+		return "", false
+	}
+	return row.AppID, true
+}
+
+func (a *API) exchangeClaim(c *gin.Context, tid, uid int64, code, expected string) (string, error) {
+	ctx := c.Request.Context()
+	if expected == "" {
+		return a.deps.AuthFlow.Exchange(ctx, code)
+	}
+	if err := a.authorizeTenant(c, tid, uid, tenantperm.MPRegistrationManage, false); err != nil {
+		return "", err
+	}
+	return a.deps.AuthFlow.ExchangeExpected(ctx, code, expected)
 }
 
 func (a *API) authURL(c *gin.Context) {
@@ -56,13 +97,21 @@ func (a *API) authURL(c *gin.Context) {
 			return
 		}
 	}
+	actor := authorizationActor(c)
+	if q.Has("registration_id") {
+		var ok bool
+		actor.ExpectedAppID, ok = a.registrationTarget(c, q.Get("registration_id"), authType)
+		if !ok {
+			return
+		}
+	}
 	ctx := c.Request.Context()
 	hosts, err := a.deps.RedirectHosts(ctx)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	redirect, err := authflow.StateRedirect(ctx, a.deps.Cache, q.Get("redirect_uri"), authorizationActor(c), hosts)
+	redirect, err := authflow.StateRedirect(ctx, a.deps.Cache, q.Get("redirect_uri"), actor, hosts)
 	if err != nil {
 		fail(c, err)
 		return
@@ -94,11 +143,20 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	actor := authorizationActor(c)
-	if err := authflow.ConsumeState(ctx, a.deps.Cache, body.State, actor); err != nil {
+	expected, err := authflow.ConsumeClaimState(ctx, a.deps.Cache, body.State, actor)
+	if err != nil {
 		fail(c, err)
 		return
 	}
-	app, err := a.deps.AuthFlow.Exchange(ctx, body.Code)
+	app, err := a.exchangeClaim(c, *actor.TenantID, actor.ActorID, body.Code, expected)
+	if errors.Is(err, authflow.ErrUnexpectedAppID) {
+		httpx.ErrorL(c, http.StatusConflict, "授权账号与注册结果不一致，请选择本次注册的小程序")
+		return
+	}
+	if errors.Is(err, tenant.ErrForbidden) || errors.Is(err, tenant.ErrNotMember) || errors.Is(err, errTenantDisabled) {
+		fail(c, err)
+		return
+	}
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return
@@ -111,12 +169,26 @@ func (a *API) claimAuthorizer(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if _, err := a.deps.Claims.ClaimOwnership(save, app, actor.TenantID); err != nil {
+	if err := a.claimExchanged(save, app, expected, *actor.TenantID, actor.ActorID, actor.SessionVersion); err != nil {
 		fail(c, err)
 		return
 	}
 	a.refreshClaim(save, *actor.TenantID, app)
 	httpx.OK(c, gin.H{"appid": app})
+}
+
+func (a *API) claimExchanged(ctx context.Context, app, expected string, tid, uid, version int64) error {
+	if expected == "" {
+		_, err := a.deps.Claims.ClaimOwnership(ctx, app, &tid)
+		return err
+	}
+	if app != expected {
+		return authorizer.ErrRegistrationScope
+	}
+	_, err := a.deps.Claims.ClaimRegisteredMiniProgram(ctx, app, authorizer.RegistrationScope{
+		TenantID: tid, AccountID: uid, SessionVersion: version, RequireAuthorization: true,
+	})
+	return err
 }
 
 func (a *API) syncAuthorizerProfile(c *gin.Context) {

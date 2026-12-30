@@ -25,6 +25,7 @@ type OpenAccountService interface {
 	Apply(context.Context, openaccount.Scope, openaccount.Change) (openaccount.Snapshot, error)
 }
 type OpenAccountStore interface {
+	ListMPUsers(context.Context, openaccount.Scope, string, int, int) (openaccount.MPUsers, error)
 	List(context.Context, int64, []string, bool) ([]openaccount.Group, []openaccount.Relation, error)
 	Rename(context.Context, int64, int64, string) error
 	Delete(context.Context, int64, int64) error
@@ -36,7 +37,7 @@ func (a *API) registerOpenAccounts(g *gin.RouterGroup) {
 	}
 	const list = "/tenants/:tid/open-accounts"
 	const base = "/tenants/:tid/authorizers/:appid/open-account/"
-	a.reg(g, "GET", list, PermMember, "", a.listOpenAccounts)
+	a.reg(g, "GET", list, tenantperm.OpenAccountManage, "", a.listOpenAccounts)
 	a.reg(g, "PUT", list+"/:id", PermOwner, oplog.ActionOpenAccountRename, a.renameOpenAccount)
 	a.reg(g, "DELETE", list+"/:id", PermOwner, oplog.ActionOpenAccountDelete, a.deleteOpenAccount)
 	a.reg(g, "POST", base+"refresh", PermCustom, oplog.ActionOpenAccountRefresh, a.changeOpenAccount("refresh"))
@@ -90,12 +91,12 @@ func (a *API) listOpenAccounts(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	var uid *int64
-	if currentMembership(c).Role == tenantperm.RoleUser {
-		uid = &currentUser(c).ID
+	if !rights.manage {
+		fail(c, tenant.ErrForbidden)
+		return
 	}
 	ctx, tid := c.Request.Context(), tenantID(c)
-	profiles, err := a.deps.Profiles.ListProfilesForTenant(ctx, tid, uid)
+	profiles, err := a.deps.Profiles.ListProfilesForTenant(ctx, tid, nil)
 	if err != nil {
 		fail(c, err)
 		return

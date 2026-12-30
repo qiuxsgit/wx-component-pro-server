@@ -20,7 +20,7 @@ func TestRetiredCallbackCannotBeEdited(t *testing.T) {
 }
 
 func TestDomainSettings(t *testing.T) {
-	for _, key := range []string{"console_origin", "oa_console_origin", "oa_auth_origin", "project_mcp_origin", "wechat_callback_origin"} {
+	for _, key := range []string{"console_origin", "oa_console_origin", "oa_auth_origin", "project_mcp_origin", "integration_origin", "wechat_callback_origin"} {
 		got, err := normalizeSettingValue(key, " https://APP.Example.com/ ")
 		if err != nil || got != "https://app.example.com" {
 			t.Errorf("%s: got %q, %v", key, got, err)

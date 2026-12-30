@@ -31,6 +31,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpfiling"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -99,13 +100,15 @@ type Registry struct {
 	loader credLoader
 	wx     *wxopen.Client
 
-	componentRepo  *component.Repository
-	callbackRepo   *callback.Repository
-	authorizerRepo *authorizer.Repository
-	mpVersionRepo  *mpversion.Repository
-	filingLibrary  *mpfiling.MaterialLibrary
-	filingPhone    func(context.Context) (string, error)
-	oa             *oaclient.Client
+	componentRepo      *component.Repository
+	callbackRepo       *callback.Repository
+	authorizerRepo     *authorizer.Repository
+	mpVersionRepo      *mpversion.Repository
+	filingLibrary      *mpfiling.MaterialLibrary
+	Registration       *mpregistration.Service
+	RegistrationBridge *mpregistration.Bridge
+	filingPhone        func(context.Context) (string, error)
+	oa                 *oaclient.Client
 
 	// 事件下推的两半都**不依赖服务商凭据**，所以在 New 里就建好，不进 build：
 	// 配置读写与转发都只需要 DB + 主密钥。build 只负责把转发器挂上管线的兜底槽位。
@@ -131,6 +134,7 @@ const loadTimeout = 10 * time.Second
 
 // New 构造 Registry：立刻建好全部不依赖凭据的东西，凭据相关的推迟到 Components()。
 func New(d Deps) *Registry {
+	settings := platformsetting.NewRepository(d.DB, d.Box)
 	dispatchSvc := dispatch.NewService(dispatch.NewRepository(d.DB, d.IDs), d.Box)
 	audit := d.TokenAudit
 	if audit == nil {
@@ -147,7 +151,7 @@ func New(d Deps) *Registry {
 		authorizerRepo: authorizer.NewRepository(d.DB, d.IDs),
 		mpVersionRepo:  mpversion.NewRepository(d.DB, d.IDs),
 		filingLibrary:  mpfiling.NewMaterialLibrary(mpfiling.NewRepository(d.DB, d.IDs, d.Box), filestorage.New(d.DB, d.Box, d.IDs, d.MC).Storage),
-		filingPhone:    platformsetting.NewRepository(d.DB, d.Box).MPFilingPhone,
+		filingPhone:    settings.MPFilingPhone,
 		tokenAuditRepo: tokenaudit.NewRepository(d.DB, d.IDs),
 		tokenAudit:     audit,
 		dispatchSvc:    dispatchSvc,
@@ -157,6 +161,12 @@ func New(d Deps) *Registry {
 			Logger:    d.Logger,
 		}),
 	}
+	r.Registration = mpregistration.New(mpregistration.Deps{
+		Store: mpregistration.NewRepository(d.DB, d.IDs), WeChat: r, Direct: r.wx, Box: d.Box, Phone: r.filingPhone,
+		ComponentToken: r.ComponentTokenProvider().Token, Tokens: r.AuthorizerTokenProvider(), Flow: r, Claims: r.authorizerRepo,
+		Hosts: settings.RedirectHosts, Logger: d.Logger,
+	})
+	r.RegistrationBridge = mpregistration.NewBridge(d.MC, d.Box, settings.ConsoleOrigins)
 	return r
 }
 

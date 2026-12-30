@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 37 {
-		t.Errorf("清单有 %d 项，want 37", len(seen))
+	if len(seen) != 39 {
+		t.Errorf("清单有 %d 项，want 39", len(seen))
 	}
 }
 
@@ -46,7 +46,10 @@ func TestGrantable(t *testing.T) {
 		{tenantperm.MemberManage, tenantperm.RoleUser, false}, // user 不能拿到管人的权限
 		{tenantperm.MemberAssign, tenantperm.RoleUser, false},
 		{tenantperm.AuthorizerAuthorize, tenantperm.RoleUser, false},
+		{tenantperm.MPUsersView, tenantperm.RoleUser, true},
 		{tenantperm.MPRelease, tenantperm.RoleUser, true},
+		{"mp.registration.manage", tenantperm.RoleAdmin, true},
+		{"mp.registration.manage", tenantperm.RoleUser, false},
 		{"mp.profile.manage", tenantperm.RoleUser, true},
 		{"oa.profile.manage", tenantperm.RoleUser, true},
 		{"mp.privacy.manage", tenantperm.RoleUser, true},
@@ -63,6 +66,9 @@ func TestGrantable(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
+	if p, ok := tenantperm.Lookup("mp.registration.manage"); !ok || p.DefaultAdmin || p.DefaultUser {
+		t.Fatal(p)
+	}
 	if p, ok := tenantperm.Lookup("oa.profile.manage"); !ok || !p.DefaultAdmin || p.DefaultUser {
 		t.Fatal(p)
 	}

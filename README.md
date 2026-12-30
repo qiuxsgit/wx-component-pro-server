@@ -91,7 +91,7 @@ wx-component-pro-server/
 | `/api/admin/v1/*` | 管理端 | HTTP 恒 200。成功 `{"code":200,"data":...}`，失败 `{"code":4xx/5xx,"message":...,"requestId":...}` | `setup/*` 与 `auth/login` 不要求会话；其余要求管理员会话 Cookie，未初始化时返回 `403` |
 | `/api/public/v1/site` | 官网与工作台 | 标准信封 | 公开品牌和站点配置 |
 | `/api/v1/tenants/*` | 微信工作台 | 普通 JSON 接口使用标准信封 | 工作台会话、工作空间和成员权限 |
-| `/api/v1/integration/authorizer-access-token` | 下游服务 | 标准信封 | 工作空间访问密钥签名 |
+| `/api/v1/integration/*` | 下游服务 | 标准信封 | 工作空间访问密钥签名 |
 | `/api/v1/internal/oa/*` | 公众号服务 | 服务间接口 | 内网签名调用，禁止公网访问 |
 | `/mcp`、`/api/v1/mcp` | 平台与项目 MCP 客户端 | Streamable HTTP / JSON-RPC | 分别校验平台和个人 Bearer 令牌 |
 | `/ops/*` | 定时任务 | 同管理端 | `X-Ops-Token` 请求头。`OPS_TOKEN` 未配置时整组不注册 |

@@ -5,6 +5,15 @@ import (
 	"testing"
 )
 
+func TestRegistrationNoticesInSameSecond(t *testing.T) {
+	a := Message{AppID: "provider", InfoType: "notify_third_fasteregister", CreateTime: 100, Raw: []byte("<xml><appid>wxa</appid></xml>")}
+	b := a
+	b.Raw = []byte("<xml><appid>wxb</appid></xml>")
+	if a.idempotencyKey() == b.idempotencyKey() || strings.Contains(a.idempotencyKey(), "wxa") {
+		t.Fatal("registration events must be distinct without exposing identifiers")
+	}
+}
+
 // 本文件用内部包（package callback）白盒测试未导出的 idempotencyKey，
 // 覆盖 I-5：授权事件报文没有 FromUserName，AppId 又恒为服务商自己的 appid，
 // 键必须纳入 InfoType 与 AuthorizerAppid 才能区分不同事件。

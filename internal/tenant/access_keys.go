@@ -13,11 +13,12 @@ var (
 )
 
 type AccessKeyConfig struct {
-	AllowUnionID bool       `json:"allow_unionid"`
-	Name         string     `json:"name"`
-	AppIDs       []string   `json:"appids"`
-	ExpiresAt    *time.Time `json:"expires_at"`
-	Version      int        `json:"version"`
+	AllowCode2Session bool       `json:"allow_code2session"`
+	AllowUnionID      bool       `json:"allow_unionid"`
+	Name              string     `json:"name"`
+	AppIDs            []string   `json:"appids"`
+	ExpiresAt         *time.Time `json:"expires_at"`
+	Version           int        `json:"version"`
 }
 
 type AccessKey struct {
@@ -29,7 +30,7 @@ type AccessKey struct {
 }
 
 func (r *Repository) ListAccessKeys(ctx context.Context, tid int64) ([]AccessKey, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT k.id,k.name,k.access_key,k.expires_at,k.revoked_at,k.created_at,k.version,k.allow_unionid,s.authorizer_appid
+	rows, err := r.db.QueryContext(ctx, `SELECT k.id,k.name,k.access_key,k.expires_at,k.revoked_at,k.created_at,k.version,k.allow_unionid,k.allow_code2session,s.authorizer_appid
         FROM tenant_access_key k LEFT JOIN access_key_authorizer s ON s.key_id=k.id
         WHERE k.tenant_id=? ORDER BY k.id DESC,s.authorizer_appid`, tid)
 	if err != nil {
@@ -40,7 +41,7 @@ func (r *Repository) ListAccessKeys(ctx context.Context, tid int64) ([]AccessKey
 	for rows.Next() {
 		var k AccessKey
 		var app sql.NullString
-		if err := rows.Scan(&k.ID, &k.Name, &k.Key, &k.ExpiresAt, &k.RevokedAt, &k.CreatedAt, &k.Version, &k.AllowUnionID, &app); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Key, &k.ExpiresAt, &k.RevokedAt, &k.CreatedAt, &k.Version, &k.AllowUnionID, &k.AllowCode2Session, &app); err != nil {
 			return nil, err
 		}
 		if len(keys) == 0 || keys[len(keys)-1].ID != k.ID {
@@ -87,13 +88,13 @@ func (r *Repository) SaveAccessKey(ctx context.Context, tid int64, k *AccessKey,
 		}
 		now := time.Now()
 		if create {
-			_, err := tx.ExecContext(ctx, `INSERT INTO tenant_access_key(id,tenant_id,name,access_key,secret_enc,expires_at,allow_unionid,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, k.ID, tid, k.Name, k.Key, secretEnc, k.ExpiresAt, k.AllowUnionID, now, now)
+			_, err := tx.ExecContext(ctx, `INSERT INTO tenant_access_key(id,tenant_id,name,access_key,secret_enc,expires_at,allow_unionid,allow_code2session,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, k.ID, tid, k.Name, k.Key, secretEnc, k.ExpiresAt, k.AllowUnionID, k.AllowCode2Session, now, now)
 			if err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE tenant_access_key SET name=?,expires_at=?,allow_unionid=?,version=version+1,updated_at=?
-                WHERE id=? AND tenant_id=? AND version=? AND revoked_at IS NULL`, k.Name, k.ExpiresAt, k.AllowUnionID, now, k.ID, tid, k.Version)
+			res, err := tx.ExecContext(ctx, `UPDATE tenant_access_key SET name=?,expires_at=?,allow_unionid=?,allow_code2session=?,version=version+1,updated_at=?
+                WHERE id=? AND tenant_id=? AND version=? AND revoked_at IS NULL`, k.Name, k.ExpiresAt, k.AllowUnionID, k.AllowCode2Session, now, k.ID, tid, k.Version)
 			if err != nil {
 				return err
 			}
@@ -131,15 +132,19 @@ func (r *Repository) RevokeAccessKey(ctx context.Context, tid, id int64) error {
 
 // 取令牌不依赖登录会话。工作空间、账号和密钥均须有效，AppID 大小写精确匹配。
 func (r *Repository) CheckAccessKey(ctx context.Context, key, app string) (int64, string, error) {
-	id, _, enc, err := r.checkKey(ctx, key, app, false)
+	id, _, enc, err := r.checkKey(ctx, key, app, "")
 	return id, enc, err
 }
 
 func (r *Repository) CheckUnionIDKey(ctx context.Context, key, app string) (int64, int64, string, error) {
-	return r.checkKey(ctx, key, app, true)
+	return r.checkKey(ctx, key, app, "unionid")
 }
 
-func (r *Repository) checkKey(ctx context.Context, key, app string, unionID bool) (int64, int64, string, error) {
+func (r *Repository) CheckCode2SessionKey(ctx context.Context, key, app string) (int64, int64, string, error) {
+	return r.checkKey(ctx, key, app, "code2session")
+}
+
+func (r *Repository) checkKey(ctx context.Context, key, app, purpose string) (int64, int64, string, error) {
 	var id, tid int64
 	var secretEnc string
 	var expires *time.Time
@@ -149,7 +154,10 @@ func (r *Repository) checkKey(ctx context.Context, key, app string, unionID bool
         JOIN authorizer a ON a.appid=s.authorizer_appid AND a.tenant_id=k.tenant_id AND a.auth_status=1
         WHERE k.access_key=? AND k.revoked_at IS NULL AND s.authorizer_appid=? AND CAST(a.appid AS BINARY)=?
           AND (a.unauthorized_at IS NULL OR a.tenant_bound_at >= a.unauthorized_at)`
-	if unionID {
+	switch purpose {
+	case "code2session":
+		query += ` AND k.allow_code2session=1 AND a.account_type=2 AND a.tenant_bound_at IS NOT NULL AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)`
+	case "unionid":
 		query += ` AND k.allow_unionid=1 AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)`
 	}
 	err := r.db.QueryRowContext(ctx, query, StatusActive, key, app, app).Scan(&id, &tid, &secretEnc, &expires)

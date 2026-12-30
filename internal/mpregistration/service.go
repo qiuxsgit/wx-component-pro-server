@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -37,13 +38,17 @@ type Claims interface {
 }
 
 type Deps struct {
-	Store  *Repository
-	WeChat WeChat
-	Tokens SourceTokens
-	Flow   Authorization
-	Claims Claims
-	Hosts  func(context.Context) ([]string, error)
-	Logger *slog.Logger
+	Direct         DirectWeChat
+	Box            *secretbox.Box
+	ComponentToken func(context.Context) (string, error)
+	Phone          func(context.Context) (string, error)
+	Store          *Repository
+	WeChat         WeChat
+	Tokens         SourceTokens
+	Flow           Authorization
+	Claims         Claims
+	Hosts          func(context.Context) ([]string, error)
+	Logger         *slog.Logger
 }
 
 type Service struct{ deps Deps }
@@ -112,11 +117,22 @@ func (s *Service) Get(ctx context.Context, actor Actor, id int64) (Attempt, erro
 	if err != nil {
 		return Attempt{}, err
 	}
-	return s.result(ctx, row)
+	out, err := s.result(ctx, row)
+	if err != nil {
+		return Attempt{}, err
+	}
+	if err = s.details(ctx, row, &out); err != nil {
+		return Attempt{}, err
+	}
+	return out, nil
 }
 
 func (s *Service) List(ctx context.Context, actor Actor, limit, offset int) ([]Attempt, int64, error) {
-	rows, total, err := s.deps.Store.list(ctx, actor, limit, offset)
+	return s.Search(ctx, actor, Filter{Limit: limit, Offset: offset})
+}
+
+func (s *Service) Search(ctx context.Context, actor Actor, filter Filter) ([]Attempt, int64, error) {
+	rows, total, err := s.deps.Store.list(ctx, actor, filter)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -151,10 +167,13 @@ func (s *Service) Cancel(ctx context.Context, actor Actor, id int64) (Attempt, e
 	if err != nil {
 		return Attempt{}, err
 	}
+	if row.Kind != Official {
+		return Attempt{}, ErrInvalid
+	}
 	if row.status() != Awaiting {
 		return s.result(ctx, row)
 	}
-	if err = s.deps.Store.finishAwaiting(ctx, id, Cancelled, "本次注册已取消"); err != nil {
+	if err = s.deps.Store.cancel(ctx, actor, id); err != nil {
 		return Attempt{}, err
 	}
 	return s.Get(ctx, actor, id)
@@ -166,6 +185,9 @@ func (s *Service) Confirm(ctx context.Context, actor Actor, id int64, state, tic
 	row, err := s.deps.Store.get(ctx, actor, id)
 	if err != nil {
 		return Attempt{}, err
+	}
+	if row.Kind != Official || row.accountID != actor.AccountID || row.platform != actor.Platform || row.actorVersion != nil && *row.actorVersion != actor.SessionVersion {
+		return Attempt{}, ErrNotFound
 	}
 	hash := sha256.Sum256([]byte(state))
 	if len(state) != 43 || subtle.ConstantTimeCompare(hash[:], row.stateHash) != 1 || ticket == "" || len(ticket) > 2048 {
@@ -193,6 +215,7 @@ func (s *Service) Confirm(ctx context.Context, actor Actor, id int64, state, tic
 	work, done := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 	defer done()
 	scope := authorizer.RegistrationScope{
+		Platform: actor.Platform,
 		TenantID: actor.TenantID, AccountID: actor.AccountID, SessionVersion: actor.SessionVersion, SourceAppID: row.SourceAppID,
 	}
 	won, err := s.deps.Store.acquire(work, id, requestID, ticketHash[:], scope)

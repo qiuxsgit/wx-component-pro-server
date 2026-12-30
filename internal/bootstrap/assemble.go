@@ -12,6 +12,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/config"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpfiling"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxcrypto"
@@ -30,6 +31,9 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	authorizerTokenSvc := authorizer.NewTokenService(
 		r.authorizerRepo, r.mc, r.wx, componentTokenSvc, cred.AppID, r.logger, r.authorizerFetchHook())
 	authflowSvc := authflow.NewService(r.wx, componentTokenSvc, r.authorizerRepo, cred.AppID, r.logger, r.mc)
+	if r.Registration != nil {
+		authflowSvc.RecoverRegistration = r.Registration.RecoverAuthorized
+	}
 	pipeline := callback.NewPipeline(callback.PipelineDeps{
 		Crypto:            crypto,
 		ReplyReleaseCheck: authflowSvc.ReplyReleaseCheck,
@@ -56,6 +60,7 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	// 那时再补注册会漏掉窗口期内到达的推送。
 	filing := mpfiling.NewService(r.filingLibrary, r.wx, authorizerTokenSvc.Token, r.filingPhone)
 	filing.Register(pipeline)
+	pipeline.Register(mpregistration.NotifyRegistration, r.Registration)
 	pipeline.Register(
 		callback.InfoTypeComponentVerifyTicket,
 		component.NewTicketHandler(r.componentRepo, r.mc, cred.AppID, r.logger),

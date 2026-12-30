@@ -29,6 +29,7 @@ type AccessKeyStore interface {
 	ListAccessKeys(context.Context, int64) ([]tenant.AccessKey, error)
 	SaveAccessKey(context.Context, int64, *tenant.AccessKey, string) error
 	RevokeAccessKey(context.Context, int64, int64) error
+	CheckCode2SessionKey(context.Context, string, string) (int64, int64, string, error)
 	CheckUnionIDKey(context.Context, string, string) (int64, int64, string, error)
 	CheckAccessKey(context.Context, string, string) (int64, string, error)
 }
@@ -44,6 +45,7 @@ func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
 	a.reg(protected, "POST", base+"/:id/revoke", perm, "access_key.revoke", a.revokeAccessKey)
 	// 机器调用独立认证，不接受工作台 Cookie 代替密钥。
 	g.POST("/integration/authorizer-access-token", a.exchangeAccessKey)
+	g.POST("/integration/code2session", a.exchangeLoginCode)
 	g.POST("/integration/unionid", a.lookupUnionID)
 }
 
@@ -110,7 +112,7 @@ func (a *API) saveAccessKey(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	oplog.SetDetail(c, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "allow_unionid": k.AllowUnionID, "expires_at": k.ExpiresAt})
+	oplog.SetDetail(c, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "allow_unionid": k.AllowUnionID, "allow_code2session": k.AllowCode2Session, "expires_at": k.ExpiresAt})
 	if serverPublicKey != nil {
 		httpx.Created(c, gin.H{"id": strconv.FormatInt(k.ID, 10), "access_key": k.Key, "server_public_key": serverPublicKey})
 		return

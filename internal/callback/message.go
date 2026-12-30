@@ -132,6 +132,9 @@ const idempotencyKeyMaxLen = 128
 func (m *Message) idempotencyKey() string {
 	// 新通知的账号、任务号和阶段在不同的小写字段，同秒可能同时变化。
 	switch m.InfoType {
+	case "notify_third_fasteregister":
+		sum := sha256.Sum256(m.Raw)
+		return "registration:" + hex.EncodeToString(sum[:])
 	case "notify_3rd_wxa_auth", "notify_3rd_wxa_wxverify", "notify_3rd_wxa_auth_and_icp", "notify_icpfiling_verify_result", "notify_apply_icpfiling_result":
 		sum := sha256.Sum256(m.Raw)
 		key := "filing:" + hex.EncodeToString(sum[:])

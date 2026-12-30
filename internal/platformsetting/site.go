@@ -14,21 +14,22 @@ import (
 )
 
 type PublicSite struct {
-	ShowAgencyAds    bool    `json:"show_agency_ads,omitempty"`
-	ICPNumber        string  `json:"icp_number"`
-	ICPURL           string  `json:"icp_url"`
-	PoliceNumber     string  `json:"police_number"`
-	PoliceURL        string  `json:"police_url"`
-	PoliceIconURL    *string `json:"police_icon_url"`
-	HasCases         bool    `json:"has_cases"`
-	ProjectMCPOrigin string  `json:"project_mcp_origin,omitempty"`
-	PublicURL        string  `json:"public_url,omitempty"`
-	WechatName       string  `json:"wechat_name"`
-	WechatGuide      string  `json:"wechat_guide"`
-	WechatQRCodeURL  *string `json:"wechat_qrcode_url"`
-	ConsoleURL       string  `json:"console_url"`
-	PlatformName     string  `json:"platform_name"`
-	IconURL          *string `json:"icon_url"`
+	ShowAgencyAds     bool    `json:"show_agency_ads,omitempty"`
+	ICPNumber         string  `json:"icp_number"`
+	ICPURL            string  `json:"icp_url"`
+	PoliceNumber      string  `json:"police_number"`
+	PoliceURL         string  `json:"police_url"`
+	PoliceIconURL     *string `json:"police_icon_url"`
+	HasCases          bool    `json:"has_cases"`
+	IntegrationOrigin string  `json:"integration_origin,omitempty"`
+	ProjectMCPOrigin  string  `json:"project_mcp_origin,omitempty"`
+	PublicURL         string  `json:"public_url,omitempty"`
+	WechatName        string  `json:"wechat_name"`
+	WechatGuide       string  `json:"wechat_guide"`
+	WechatQRCodeURL   *string `json:"wechat_qrcode_url"`
+	ConsoleURL        string  `json:"console_url"`
+	PlatformName      string  `json:"platform_name"`
+	IconURL           *string `json:"icon_url"`
 }
 
 type SiteSettings struct {
@@ -58,13 +59,14 @@ func (r *Repository) PublicSite(ctx context.Context) (PublicSite, error) {
 }
 
 func (r *Repository) Site(ctx context.Context) (SiteSettings, error) {
-	const q = `SELECT c.config_value, m.config_value, SUBSTRING_INDEX(u.config_value, ',', 1), COALESCE(s.config_value, ''), IFNULL(NULLIF(p.public_site_icon_storage_id,0),''),
+	const q = `SELECT c.config_value, m.config_value, COALESCE(i.config_value, ''), SUBSTRING_INDEX(u.config_value, ',', 1), COALESCE(s.config_value, ''), IFNULL(NULLIF(p.public_site_icon_storage_id,0),''),
 		p.wechat_name, p.wechat_guide, IFNULL(NULLIF(p.wechat_qrcode_storage_id,0),''),
 		p.icp_number, p.icp_url, p.police_number, p.police_url, IFNULL(NULLIF(p.police_icon_storage_id,0),''),
  COALESCE((SELECT config_value='1' FROM system_config WHERE singleton IS NULL AND config_key=?),0)
- FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? JOIN system_config u ON u.config_key=? LEFT JOIN system_config AS s ON s.config_key = ? WHERE p.id = ?`
+ FROM platform_setting AS p JOIN system_config c ON c.config_key=? JOIN system_config m ON m.config_key=? JOIN system_config u ON u.config_key=? LEFT JOIN system_config AS s ON s.config_key = ?
+ LEFT JOIN system_config AS i ON i.config_key = ? WHERE p.id = ?`
 	var result SiteSettings
-	err := r.db.QueryRowContext(ctx, q, KeyShowAgencyAds, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPublicOrigins, KeyPlatformName, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.PublicURL, &result.PlatformName, &result.IconFileID,
+	err := r.db.QueryRowContext(ctx, q, KeyShowAgencyAds, KeyConsoleOrigin, KeyProjectMCPOrigin, KeyPublicOrigins, KeyPlatformName, KeyIntegrationOrigin, singletonID).Scan(&result.ConsoleURL, &result.ProjectMCPOrigin, &result.IntegrationOrigin, &result.PublicURL, &result.PlatformName, &result.IconFileID,
 		&result.WechatName, &result.WechatGuide, &result.WechatQRCodeFileID,
 		&result.ICPNumber, &result.ICPURL, &result.PoliceNumber, &result.PoliceURL, &result.PoliceIconFileID, &result.ShowAgencyAds)
 	if errors.Is(err, sql.ErrNoRows) {

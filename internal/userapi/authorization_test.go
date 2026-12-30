@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authflow"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
@@ -19,6 +22,7 @@ import (
 
 type claimBusiness struct {
 	pre, exchanges, claims int
+	registrationScope      authorizer.RegistrationScope
 	claimErr               error
 	afterExchange          func()
 	syncProfile            func(string) error
@@ -138,7 +142,102 @@ func TestTenantAuthorizeClaim(t *testing.T) {
 			t.Fatal(res)
 		}
 	}
-	if biz.pre != 2 || biz.exchanges != 2 || biz.claims != 2 {
+	if biz.pre != 2 || biz.exchanges != 2 || biz.claims != 2 || biz.registrationScope.RequireAuthorization {
 		t.Fatal(biz)
+	}
+}
+
+func (s *claimBusiness) ExchangeExpected(ctx context.Context, code, expected string) (string, error) {
+	if expected != "wxregistered" || strings.HasPrefix(code, "wrong") {
+		return "", authflow.ErrUnexpectedAppID
+	}
+	s.exchanges++
+	return expected, nil
+}
+
+func (s *claimBusiness) ClaimRegisteredMiniProgram(_ context.Context, app string, scope authorizer.RegistrationScope) (authorizer.OwnershipChange, error) {
+	if app != "wxregistered" {
+		return authorizer.OwnershipChange{}, authflow.ErrUnexpectedAppID
+	}
+	s.registrationScope = scope
+	s.claims++
+	return authorizer.OwnershipChange{Current: &scope.TenantID}, s.claimErr
+}
+
+type registrationClaimProbe struct {
+	RegistrationService
+}
+
+func (p registrationClaimProbe) Get(_ context.Context, actor mpregistration.Actor, id int64) (mpregistration.Attempt, error) {
+	if actor.Platform || actor.TenantID != 1 || id != 8 {
+		return mpregistration.Attempt{}, mpregistration.ErrNotFound
+	}
+	return mpregistration.Attempt{ID: id, AppID: "wxregistered", Status: mpregistration.Partial, Recovery: "authorize_existing"}, nil
+}
+
+func TestRegistrationClaimChecksExpectedAccount(t *testing.T) {
+	f := newFixture(t)
+	f.router = gin.New()
+	scopes := &registrationPermissions{scopeData: &scopeData{role: tenantperm.RoleAdmin, status: tenant.StatusActive}, allowed: tenantperm.AuthorizerAuthorize}
+	biz := &claimBusiness{}
+	New(Deps{Accounts: f.accounts, SMS: f.codes, Cache: f.cache, Sessions: usersession.NewStore(f.cache), Management: scopes, Registration: registrationClaimProbe{}, Claims: biz, AuthFlow: biz, RedirectHosts: func(context.Context) ([]string, error) { return []string{"portal.example"}, nil }}).Register(f.router.Group("/api/v1"))
+	f.loginSMS(t)
+	f.accounts.row.SessionVersion = 6
+	sid := f.loginSMS(t)
+	const path = "/tenants/1/auth-url?redirect_uri=https://portal.example/r&auth_type=2&registration_id=8"
+	const scan = "/tenants/1/authorizers/scan-attempts"
+	if res, _ := f.request(t, "GET", path, "", sid); res.Code != 403 || biz.pre != 0 {
+		t.Fatal(res, biz)
+	}
+	for _, kind := range []string{"pc", "scan"} {
+		for _, code := range []string{"wrong", "correct", "revoked", "during", "version"} {
+			scopes.role = tenantperm.RoleOwner
+			before := biz.claims
+			biz.registrationScope = authorizer.RegistrationScope{}
+			biz.claimErr = nil
+			var link struct{ URL string }
+			var res response
+			if kind == "pc" {
+				res, _ = f.request(t, "GET", path, "", sid)
+			} else {
+				res, _ = f.request(t, "POST", scan, `{"auth_type":2,"registration_id":"8"}`, sid)
+			}
+			if err := json.Unmarshal(res.Data, &link); err != nil || link.URL == "" {
+				t.Fatal(res, err)
+			}
+			u, _ := url.Parse(link.URL)
+			r, _ := url.Parse(u.Query().Get("redirect_uri"))
+			if code == "version" {
+				f.accounts.row.SessionVersion++
+				sid = f.loginSMS(t)
+			}
+			if code == "during" {
+				biz.claimErr = authorizer.ErrRegistrationScope
+			}
+			if code == "revoked" {
+				scopes.role = tenantperm.RoleAdmin
+			}
+			if kind == "pc" {
+				res, _ = f.request(t, "POST", "/tenants/1/authorizers/claim", fmt.Sprintf(`{"state":%q,"auth_code":%q}`, r.Query().Get("state"), code), sid)
+				if res.Code != map[string]int{"correct": 200, "wrong": 409, "revoked": 403, "during": 403, "version": 400}[code] {
+					t.Fatal(res)
+				}
+			} else {
+				w := httptest.NewRecorder()
+				f.router.ServeHTTP(w, httptest.NewRequest("GET", r.RequestURI()+"&auth_code="+code+"-scan", nil))
+				if strings.HasSuffix(w.Header().Get("Location"), "=succeeded") != (code == "correct") {
+					t.Fatal(w.Header())
+				}
+			}
+			if code == "correct" || code == "during" {
+				want := authorizer.RegistrationScope{RequireAuthorization: true, SessionVersion: f.accounts.row.SessionVersion, TenantID: 1, AccountID: f.accounts.row.ID}
+				if biz.registrationScope != want {
+					t.Fatal(kind, code, biz.registrationScope)
+				}
+			}
+			if (biz.claims > before) != (code == "correct" || code == "during") {
+				t.Fatal(kind, code, biz)
+			}
+		}
 	}
 }

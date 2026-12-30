@@ -19,7 +19,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/projectmcp"
@@ -28,6 +30,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 	"github.com/gin-gonic/gin"
 )
 
@@ -56,6 +59,8 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	MPLogin      openaccount.MPLoginStore
+	Code2Session func(context.Context, string, string) (*wxopen.SessionResult, error)
 	Analytics    *analytics.Service
 	UnionIDs     UnionIDService
 	OAUnionID    OAUnionIDClient
@@ -69,8 +74,11 @@ type Deps struct {
 	KeyTokens    interface {
 		Token(context.Context, string) (string, error)
 	}
-	TokenAudit       tokenaudit.Recorder
-	Registration     RegistrationService
+	TokenAudit tokenaudit.Recorder
+
+	Registration       RegistrationService
+	RegistrationBridge *mpregistration.Bridge
+
 	TemplatePolicies adminapi.TemplatePolicies
 	Claims           ClaimStore
 	AuthFlow         AuthorizationFlow
@@ -133,7 +141,7 @@ func (a *API) Register(g *gin.RouterGroup) {
 	a.reg(protected, "POST", "/auth/phone/verify", PermMember, skipAuthAudit, a.verifyCurrentPhone)
 	a.reg(g.Group("", a.requireUser), "PUT", "/auth/phone", PermMember, oplog.ActionAccountPhone, a.changePhone)
 	a.registerScan(g, protected)
-	a.registerMiniProgramRegistration(protected)
+	a.registerMiniProgramRegistration(g, protected)
 	a.registerOA(g, protected)
 	a.registerTenantRoutes(protected)
 	a.registerAccessKeys(g, protected)
@@ -183,6 +191,8 @@ func fail(c *gin.Context, err error) {
 		httpx.ErrorS(c, httpx.SubAuthorizerOwnedByOther, "该账号已被其他租户管理，请联系平台")
 	case errors.Is(err, authorizer.ErrNotFound), errors.Is(err, tenant.ErrNotFound), errors.Is(err, tenant.ErrNotMember):
 		httpx.ErrorS(c, httpx.SubNotFound, "资源不存在")
+	case errors.Is(err, authorizer.ErrRegistrationScope):
+		httpx.ErrorS(c, httpx.SubForbidden, "请重新核对小程序授权、工作空间和办理权限")
 	case errors.Is(err, tenant.ErrForbidden):
 		httpx.ErrorS(c, httpx.SubForbidden, "没有权限")
 	case errors.Is(err, tenant.ErrDisabled):

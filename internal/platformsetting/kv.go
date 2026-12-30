@@ -170,6 +170,12 @@ func normalizeSettingValue(key, value string) (string, error) {
 		return normalizePublicOrigins(value)
 	case KeyWeChatCallbackOrigin:
 		return NormalizeWeChatCallbackOrigin(value)
+	case KeyIntegrationOrigin:
+		origin, err := normalizeSiteOrigin(value, true)
+		if err != nil {
+			return "", fmt.Errorf("%w: 请填写服务商接口的 HTTPS 根地址，不含路径、查询参数或片段", ErrInvalid)
+		}
+		return origin, nil
 	case KeyOAAuthOrigin:
 		origin, err := normalizeSiteOrigin(value, true)
 		if err != nil {

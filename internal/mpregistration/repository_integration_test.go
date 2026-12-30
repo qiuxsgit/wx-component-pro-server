@@ -56,7 +56,7 @@ func registrationFixture(t *testing.T, w *testWeChat) (*Service, *Repository) {
 	testdb.Exec(t, db, "INSERT INTO account(id,phone,created_at,updated_at) VALUES (1201,'13800009101',NOW(6),NOW(6)),(1202,'13800009102',NOW(6),NOW(6))")
 	testdb.Exec(t, db, "INSERT INTO tenant(id,name,owner_account_id,created_at,updated_at) VALUES (9101,'registration',1201,NOW(6),NOW(6))")
 	testdb.Exec(t, db, "INSERT INTO tenant_member(id,tenant_id,account_id,role,created_at,updated_at) VALUES (9201,9101,1201,1,NOW(6),NOW(6)),(9202,9101,1202,2,NOW(6),NOW(6))")
-	testdb.Exec(t, db, "INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES (9201,9101,2,'authorizer.authorize',NOW(6),NOW(6))")
+	testdb.Exec(t, db, "INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES (9201,9101,2,'mp.registration.manage',NOW(6),NOW(6))")
 	t.Cleanup(func() {
 		testdb.Exec(t, db, "DELETE FROM tenant_role_permission WHERE tenant_id=9101")
 		testdb.Exec(t, db, "DELETE FROM tenant_member WHERE tenant_id=9101")
@@ -130,7 +130,7 @@ func TestRegistrationHistory(t *testing.T) {
 		       (-9454,9101,1202,?,'其他成员',UNHEX(REPEAT('00',32)),'cancelled','','',NOW(6),NOW(6),NOW(6)),
 		       (-9455,9102,1201,?,'其他空间',UNHEX(REPEAT('00',32)),'cancelled','','',NOW(6),NOW(6),NOW(6))`, source, registered, source, source, source, source)
 	items, total, err := svc.List(t.Context(), owner, 2, 0)
-	if err != nil || total != 3 || len(items) != 2 || items[0].ID != -9451 || items[0].Status != Succeeded ||
+	if err != nil || total != 4 || len(items) != 2 || items[0].ID != -9451 || items[0].Status != Succeeded ||
 		items[1].ID != -9452 || items[1].Status != Expired {
 		t.Fatalf("first page: %+v, %d, %v", items, total, err)
 	}
@@ -138,11 +138,11 @@ func TestRegistrationHistory(t *testing.T) {
 	if err != nil || detail.CreatedAt.IsZero() || !detail.CreatedAt.Equal(items[0].CreatedAt) || detail.Status != items[0].Status {
 		t.Fatalf("detail=%+v list=%+v err=%v", detail, items[0], err)
 	}
-	items, total, err = svc.List(t.Context(), owner, 2, 2)
-	if err != nil || total != 3 || len(items) != 1 || items[0].ID != -9450 {
+	items, total, err = svc.List(t.Context(), otherOwner, 2, 2)
+	if err != nil || total != 4 || len(items) != 2 || items[0].ID != -9454 || items[1].ID != -9450 {
 		t.Fatalf("second page: %+v, %d, %v", items, total, err)
 	}
-	items, total, err = svc.List(t.Context(), Actor{TenantID: owner.TenantID, AccountID: 9999}, 2, 0)
+	items, total, err = svc.List(t.Context(), Actor{TenantID: 9999, AccountID: owner.AccountID}, 2, 0)
 	if err != nil || total != 0 || items == nil || len(items) != 0 {
 		t.Fatalf("empty page: %+v, %d, %v", items, total, err)
 	}

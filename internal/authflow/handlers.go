@@ -46,6 +46,11 @@ func (h *authorizedHandler) Handle(ctx context.Context, m *callback.Message) err
 	// 日志键统一用 info_type：callback.Pipeline 打的也是 info_type，值域完全相同。
 	// 两边键名不一致会让「按 info_type=authorized 捞日志」漏掉 authflow 这半条链路。
 	h.logger.Info("authflow: 授权事件已处理", "info_type", h.infoType, "appid", appID)
+	if h.svc.RecoverRegistration != nil {
+		if err := h.svc.RecoverRegistration(ctx, appID); err != nil {
+			h.logger.Warn("小程序注册归属需刷新核实", "appid", appID)
+		}
+	}
 	return nil
 }
 

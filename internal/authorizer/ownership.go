@@ -84,6 +84,21 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 			FROM authorizer WHERE appid=? AND CAST(appid AS BINARY)=? FOR UPDATE`, appID, appID).Scan(&change.Previous, &stale, &authStatus, &accountType, &previousBoundAt)
 	}
 	err = readOwner()
+	if registration != nil && registration.RequireAuthorization {
+		// A manually confirmed AppID alone does not establish the account type.
+		// Require a verified mini program profile and live credentials under lock.
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && accountType != 2) {
+			return change, ErrRegistrationScope
+		}
+		if err != nil {
+			return change, err
+		}
+		var tokenID int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM authorizer_token WHERE authorizer_appid=? AND CAST(authorizer_appid AS BINARY)=? AND refresh_token<>'' FOR UPDATE`, appID, appID).Scan(&tokenID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return change, ErrRegistrationScope
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) && (action == claim || action == platformClaim) {
 		// Profile retrieval may have failed after the irreversible refresh-token write.
 		// Insert only from persisted credentials. A racing full profile must always win.
@@ -124,7 +139,7 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 	if err := guardFiling(ctx, tx, appID, change, previousBoundAt, stale, authStatus); err != nil {
 		return OwnershipChange{}, err
 	}
-	if (action == claim || action == platformClaim) && change.Previous != nil && !same && !stale {
+	if (action == claim || action == platformClaim) && change.Previous != nil && !same && (!stale || registration != nil) {
 		return change, ErrOwnedByOther
 	}
 	now := time.Now()
@@ -143,6 +158,18 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 		change.Current, boundAt, now, accountType, appID)
 	if err != nil {
 		return change, err
+	}
+	// Close matching partial registrations together with ownership. A later unbind must
+	// not make a previously satisfied registration eligible for automatic recovery.
+	if accountType == 2 && change.Current != nil {
+		_, err = tx.ExecContext(ctx, `UPDATE mp_registration_attempt SET status='succeeded',active_source_appid=NULL,
+			recovery='',message='',updated_at=NOW(6),
+			events=JSON_ARRAY_APPEND(COALESCE(events,JSON_ARRAY()),'$',JSON_OBJECT('actor_name','系统','message','已加入工作空间','created_at',?))
+			WHERE registration_appid=? AND tenant_id=? AND (status='partial' OR (status='processing' AND recovery='authorize_existing'))`,
+			now.Format(time.RFC3339Nano), appID, *change.Current)
+		if err != nil {
+			return change, err
+		}
 	}
 	if same && stale && change.Current != nil {
 		// 以数据库实际存下的微秒时间作为新版本，旧成员分配不自动恢复。

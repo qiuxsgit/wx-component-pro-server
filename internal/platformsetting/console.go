@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	KeyPublicOrigins    = "user_auth_public_origins"
-	KeyOAAuthOrigin     = "oa_auth_origin"
-	KeyConsoleOrigin    = "console_origin"
-	KeyOAConsoleOrigin  = "oa_console_origin"
-	KeyRedirectHosts    = "user_auth_redirect_hosts"
-	KeyProjectMCPOrigin = "project_mcp_origin"
+	KeyPublicOrigins     = "user_auth_public_origins"
+	KeyOAAuthOrigin      = "oa_auth_origin"
+	KeyConsoleOrigin     = "console_origin"
+	KeyOAConsoleOrigin   = "oa_console_origin"
+	KeyRedirectHosts     = "user_auth_redirect_hosts"
+	KeyProjectMCPOrigin  = "project_mcp_origin"
+	KeyIntegrationOrigin = "integration_origin"
 )
 
 type ConsoleOrigins struct {

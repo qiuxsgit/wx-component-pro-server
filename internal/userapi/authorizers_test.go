@@ -262,6 +262,8 @@ func (m *matrixAuthorizers) UnbindOwnership(_ context.Context, _ string, tid int
 func TestBusinessDispatchMatrix(t *testing.T) {
 	f := newFixture(t)
 	services := &matrixAuthorizers{}
+	users := &mpLoginProbe{dispatched: &services.calls}
+	users.scope.TenantID, users.scope.AppID = 1, "wx"
 	stats := &analyticsProbe{dispatched: &services.calls}
 	scopes := &stats.scopeData
 	flow := &claimBusiness{syncProfile: func(app string) error {
@@ -273,7 +275,7 @@ func TestBusinessDispatchMatrix(t *testing.T) {
 	}}
 	admin := adminapi.New(adminapi.Deps{Registry: services, Logger: slog.Default()})
 	a := New(Deps{Accounts: f.accounts, SMS: f.codes, Sessions: usersession.NewStore(f.cache),
-		Analytics: &analytics.Service{Store: stats}, Management: stats, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
+		OpenGroups: users, MPLogin: users, Analytics: &analytics.Service{Store: stats}, Management: stats, Ownership: scopes, Claims: services, AuthFlow: flow, TemplatePolicies: services, Authorizers: admin.TenantAuthorizers()})
 	f.router = gin.New()
 	a.Register(f.router.Group("/api/v1", func(c *gin.Context) { c.Request.Header.Set("X-Workspace-Request", "1") }))
 	sid := f.loginSMS(t)

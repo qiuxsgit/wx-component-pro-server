@@ -58,7 +58,7 @@ func TestWorkstationSettings(t *testing.T) {
 	db := testdb.Open(t)
 	r := platformsetting.NewRepository(db, nil)
 	ctx := t.Context()
-	for _, key := range []string{"console_origin", "oa_console_origin", "user_auth_redirect_hosts", "project_mcp_origin", "user_auth_public_origins", "oa_auth_origin"} {
+	for _, key := range []string{"console_origin", "oa_console_origin", "user_auth_redirect_hosts", "project_mcp_origin", "integration_origin", "user_auth_public_origins", "oa_auth_origin"} {
 		var original, remark string
 		if err := db.QueryRow("SELECT config_value,remark FROM system_config WHERE config_key=?", key).Scan(&original, &remark); err != nil {
 			t.Fatal(err)
@@ -85,9 +85,10 @@ func TestWorkstationSettings(t *testing.T) {
 	if origins, err := r.PublicOrigins(ctx); err != nil || len(origins) != 2 || origins[1] != "https://example.com" {
 		t.Fatal("public origins", origins, err)
 	}
+	save("integration_origin", "https://API.example.com:8443/")
 	save("project_mcp_origin", "")
 	save("user_auth_redirect_hosts", "")
-	if s, err := r.PublicSite(ctx); err != nil || s.ConsoleURL != "https://console.example.com" || s.PublicURL != "https://www.example.com" {
+	if s, err := r.PublicSite(ctx); err != nil || s.ConsoleURL != "https://console.example.com" || s.PublicURL != "https://www.example.com" || s.IntegrationOrigin != "https://api.example.com:8443" {
 		t.Fatal("site did not update", err)
 	}
 	if _, err := r.UpdateConsoleURL(ctx, "https://bad.other.com"); !errors.Is(err, platformsetting.ErrInvalid) {

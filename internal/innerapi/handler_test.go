@@ -847,6 +847,7 @@ func TestCode2SessionErrorDoesNotLeakUpstreamOrLogJsCode(t *testing.T) {
 }
 
 type loginProbe struct {
+	recorded   bool
 	captureErr error
 	captured   bool
 	attempted  bool
@@ -854,6 +855,10 @@ type loginProbe struct {
 	saved      bool
 }
 
+func (p *loginProbe) RecordMPLogin(_ context.Context, sc openaccount.Scope, id string) error {
+	p.recorded = sc.AppID == "wxA" && id == "oA"
+	return errors.New("record failure")
+}
 func (p *loginProbe) Capture(context.Context, string) (openaccount.Scope, openaccount.Snapshot, error) {
 	p.captured = true
 	return openaccount.Scope{AppID: "wxA"}, openaccount.Snapshot{State: "bound", BindingID: "7", OpenAppID: "A"}, p.captureErr
@@ -889,7 +894,7 @@ func TestUnionIDLoginWhitespace(t *testing.T) {
 	r := newFullAPI(innerapi.Deps{Session: p.session, OpenAccounts: p, Logger: slog.Default()})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/inner/code2session", strings.NewReader(`{"appid":"wxA","js_code":"js123"}`)))
-	if !p.captured || p.attempted || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"  "}}` {
+	if !p.recorded || !p.captured || p.attempted || w.Body.String() != `{"code":0,"msg":"","data":{"openid":"oA","session_key":"session","unionid":"  "}}` {
 		t.Fatal(p.captured, p.attempted, w.Body)
 	}
 }

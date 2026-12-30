@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -61,10 +60,7 @@ type SessionProvider interface {
 
 // Deps 是 innerapi 的依赖。
 type Deps struct {
-	OpenAccounts interface {
-		Capture(context.Context, string) (openaccount.Scope, openaccount.Snapshot, error)
-		SaveMP(context.Context, openaccount.Scope, openaccount.Snapshot, string, string) error
-	}
+	OpenAccounts      openaccount.MPLoginStore
 	ComponentToken    ComponentTokenProvider
 	AuthorizerToken   AuthorizerTokenProvider
 	AuthFlow          AuthFlowProvider
@@ -325,31 +321,10 @@ func (a *API) code2Session(c *gin.Context) {
 	}
 
 	if a.deps.OpenAccounts != nil {
-		reason := ""
-		switch {
-		case errors.Is(captureErr, openaccount.ErrChanged):
-			reason = "unavailable"
-		case captureErr != nil:
-			reason = "read_failed"
-		case snap.State != "bound":
-			reason = snap.State
-		case strings.TrimSpace(result.OpenID) == "" || strings.TrimSpace(result.UnionID) == "":
-			reason = "empty"
-		default:
-			write, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-			err = a.deps.OpenAccounts.SaveMP(write, sc, snap, result.OpenID, result.UnionID)
-			cancel()
-			switch {
-			case errors.Is(err, openaccount.ErrChanged):
-				reason = "changed"
-			case errors.Is(err, openaccount.ErrConflict):
-				reason = "conflict"
-			case err != nil:
-				reason = "write_failed"
-			}
-		}
-		if reason != "" {
-			a.deps.Logger.Info("inner: 跳过小程序身份采集", "reason", reason, "count", 1)
+		if captureErr == nil {
+			openaccount.CollectMPLogin(ctx, a.deps.OpenAccounts, sc, snap, result, a.deps.Logger)
+		} else {
+			a.deps.Logger.Info("inner: 跳过小程序身份采集", "reason", "read_failed")
 		}
 	}
 	// session_key 是该接口的正当返回值（调用方要用它解密用户数据），可以回传，

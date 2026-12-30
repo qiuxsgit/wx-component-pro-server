@@ -30,10 +30,12 @@ type scanResult struct {
 	Message string `json:"message,omitempty"`
 }
 type scanAttempt struct {
-	Processing    bool
-	Actor, Tenant int64
-	Expires       time.Time
-	Result        scanResult
+	ExpectedAppID  string `json:",omitempty"`
+	SessionVersion int64  `json:",omitempty"`
+	Processing     bool
+	Actor, Tenant  int64
+	Expires        time.Time
+	Result         scanResult
 }
 
 func (a *API) registerScan(g, protected *gin.RouterGroup) {
@@ -44,7 +46,8 @@ func (a *API) registerScan(g, protected *gin.RouterGroup) {
 
 func (a *API) startScan(c *gin.Context) {
 	var body struct {
-		AuthType int `json:"auth_type"`
+		AuthType       int     `json:"auth_type"`
+		RegistrationID *string `json:"registration_id"`
 	}
 	if !bind(c, &body) {
 		return
@@ -52,6 +55,14 @@ func (a *API) startScan(c *gin.Context) {
 	if body.AuthType < 1 || body.AuthType > 3 {
 		httpx.ErrorL(c, 400, "auth_type 须为 1/2/3")
 		return
+	}
+	var expected string
+	if body.RegistrationID != nil {
+		var ok bool
+		expected, ok = a.registrationTarget(c, *body.RegistrationID, body.AuthType)
+		if !ok {
+			return
+		}
 	}
 	ctx := c.Request.Context()
 	hosts, err := a.deps.RedirectHosts(ctx)
@@ -81,7 +92,7 @@ func (a *API) startScan(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	row := scanAttempt{Actor: currentUser(c).ID, Tenant: tenantID(c), Expires: expires, Result: scanResult{Status: "pending"}}
+	row := scanAttempt{ExpectedAppID: expected, SessionVersion: currentUser(c).SessionVersion, Actor: currentUser(c).ID, Tenant: tenantID(c), Expires: expires, Result: scanResult{Status: "pending"}}
 	raw, _ := json.Marshal(row)
 	// Retain terminal results long enough for a suspended desktop to poll.
 	ttl := time.Until(expires) + 10*time.Minute
@@ -174,6 +185,9 @@ func (a *API) finishScan(c *gin.Context, state, code string) string {
 		row.Result = scanResult{Status: "succeeded", AppID: app}
 	} else {
 		row.Result = scanResult{Status: "failed", Message: "授权未完成，请重新发起"}
+		if errors.Is(err, authflow.ErrUnexpectedAppID) {
+			row.Result.Message = "授权账号与注册结果不一致，请选择本次注册的小程序"
+		}
 		if errors.Is(err, authorizer.ErrOwnedByOther) {
 			row.Result.Message = "该账号已被其他租户管理，请联系平台"
 		}
@@ -198,7 +212,7 @@ func (a *API) claimScan(c *gin.Context, row scanAttempt, code string) (string, e
 	if err != nil {
 		return "", err
 	}
-	if u.Status != account.StatusActive {
+	if u.Status != account.StatusActive || (row.ExpectedAppID != "" && u.SessionVersion != row.SessionVersion) {
 		return "", errDisabled
 	}
 	if err = a.authorizeTenant(c, row.Tenant, row.Actor, tenantperm.AuthorizerAuthorize, false); err != nil {
@@ -207,7 +221,7 @@ func (a *API) claimScan(c *gin.Context, row scanAttempt, code string) (string, e
 	if code == "" {
 		return "", authflow.ErrInvalidState
 	}
-	app, err := a.deps.AuthFlow.Exchange(ctx, code)
+	app, err := a.exchangeClaim(c, row.Tenant, row.Actor, code, row.ExpectedAppID)
 	if err != nil {
 		return "", err
 	}
@@ -216,7 +230,7 @@ func (a *API) claimScan(c *gin.Context, row scanAttempt, code string) (string, e
 	if err = authflow.ReserveClaim(save, a.deps.Cache, code); err != nil {
 		return app, err
 	}
-	_, err = a.deps.Claims.ClaimOwnership(save, app, &row.Tenant)
+	err = a.claimExchanged(save, app, row.ExpectedAppID, row.Tenant, row.Actor, row.SessionVersion)
 	if err == nil {
 		a.refreshClaim(save, row.Tenant, app)
 	}

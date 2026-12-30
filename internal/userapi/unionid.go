@@ -32,7 +32,7 @@ type OAUnionIDClient interface {
 var unionOpenID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // 只接受两个指定字段。结构体解码会忽略键的大小写并覆盖重复字段。
-func parseUnionID(body []byte) (app, id string, ok bool) {
+func parseIntegrationPair(body []byte, field string) (app, id string, ok bool) {
 	d := json.NewDecoder(bytes.NewReader(body))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return
@@ -47,8 +47,8 @@ func parseUnionID(body []byte) (app, id string, ok bool) {
 			if d.Decode(&app) != nil || !keyIdentifier.MatchString(app) {
 				return
 			}
-		case "openid":
-			if d.Decode(&id) != nil || !unionOpenID.MatchString(id) {
+		case field:
+			if d.Decode(&id) != nil {
 				return
 			}
 		default:
@@ -66,8 +66,8 @@ func (a *API) lookupUnionID(c *gin.Context) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
-	app, id, ok := parseUnionID(body)
-	if err != nil || !ok || c.Request.URL.RawQuery != "" {
+	app, id, ok := parseIntegrationPair(body, "openid")
+	if err != nil || !ok || !unionOpenID.MatchString(id) || c.Request.URL.RawQuery != "" {
 		httpx.ErrorL(c, 400, "请仅在 JSON 正文中提供有效的 appid 和 openid")
 		return
 	}

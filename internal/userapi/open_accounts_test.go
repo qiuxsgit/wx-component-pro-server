@@ -118,6 +118,11 @@ func TestOpenAccountScope(t *testing.T) {
 	a.Register(f.router.Group("/api/v1"))
 	sid := f.loginSMS(t)
 	res, _ := f.request(t, "GET", "/tenants/1/open-accounts", "", sid)
+	if res.Code != 403 || p.tenant != 0 {
+		t.Fatal(res, p)
+	}
+	scopes.role, scopes.granted = tenantperm.RoleAdmin, true
+	res, _ = f.request(t, "GET", "/tenants/1/open-accounts", "", sid)
 	var data struct {
 		Groups   []struct{ ID string }
 		Accounts []struct {
@@ -126,7 +131,7 @@ func TestOpenAccountScope(t *testing.T) {
 			Allowed   bool
 		}
 	}
-	if err := json.Unmarshal(res.Data, &data); err != nil || p.uid == nil || *p.uid != f.accounts.row.ID || p.owner || p.tenant != 1 || !slices.Equal(p.apps, []string{"wxA"}) || len(data.Groups) != 1 || data.Groups[0].ID != "99" || len(data.Accounts) != 1 || data.Accounts[0].OpenAppID != "wxX" || !data.Accounts[0].Allowed || len(data.Accounts[0].Actions) != 0 {
+	if err := json.Unmarshal(res.Data, &data); err != nil || p.uid != nil || p.owner || p.tenant != 1 || !slices.Equal(p.apps, []string{"wxA"}) || len(data.Groups) != 1 || data.Groups[0].ID != "99" || len(data.Accounts) != 1 || data.Accounts[0].OpenAppID != "wxX" || !data.Accounts[0].Allowed || !slices.Equal(data.Accounts[0].Actions, []string{"refresh"}) {
 		t.Fatal(err, string(res.Data), p)
 	}
 	const path = "/tenants/1/authorizers/wxA/open-account/unbind"
