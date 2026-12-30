@@ -8,6 +8,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,27 @@ func (p *keyTokens) Token(_ context.Context, app string) (string, error) {
 	return "issued-" + app, nil
 }
 func (p *keyTokens) Record(r tokenaudit.Record) { p.audit = append(p.audit, r) }
+
+func enableTestPolicies(t *testing.T, db *sql.DB, tid, keyID int64) func(int64, string) {
+	t.Helper()
+	ids := testdb.IDGen(t, db, "access_key_policy_binding")
+	t.Cleanup(func() {
+		testdb.Exec(t, db, "UPDATE access_key_policy_state SET enabled=0 WHERE id=-1")
+		testdb.Exec(t, db, "DELETE FROM access_key_policy_binding WHERE key_id=?", keyID)
+		testdb.Exec(t, db, "DELETE FROM access_key_policy WHERE tenant_id=?", tid)
+	})
+	testdb.Exec(t, db, "UPDATE access_key_policy_state SET enabled=1 WHERE id=-1")
+	testdb.Exec(t, db, `INSERT INTO access_key_policy(id,tenant_id,code,name,document,kind)
+		VALUES(-940970,?,'Excluded','Excluded','{"Version":"1","Statement":[{"Effect":"Deny","Action":["wechat:GetAccessToken","oa:SendTemplateMessage","mp:MessageTarget"]}]}','custom')`, tid)
+	return func(policyID int64, app string) {
+		t.Helper()
+		id, err := ids.Next(t.Context(), "access_key_policy_binding")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testdb.Exec(t, db, "INSERT INTO access_key_policy_binding(id,key_id,policy_id,authorizer_appid) VALUES(?,?,?,?)", id, keyID, policyID, app)
+	}
+}
 
 func TestWorkspaceAccessKeys(t *testing.T) {
 	db := testdb.Open(t)
@@ -228,6 +250,23 @@ func TestWorkspaceAccessKeys(t *testing.T) {
 	tokens.during = nil
 	exchange(k2, "wxkey1", 403)
 	manage("PUT", "/"+k2.ID, edit, 409)
+	exec("UPDATE tenant_access_key SET expires_at=? WHERE id=?", time.Now().Add(-time.Minute), k.ID)
+	exchange(k, "wxkey1", 403)
+	exec("UPDATE tenant_access_key SET expires_at=? WHERE id=?", time.Now().Add(time.Minute), k.ID)
+	exchange(k, "wxkey1", 200)
+	bind := enableTestPolicies(t, db, 940962, keyID)
+	exchange(k, "wxkey1", 403) // 无策略时不能回读旧账号范围
+	bind(-3, "wxkey1")
+	exchange(k, "wxkey1", 200)
+	exchange(k, "WXKEY1", 403)
+	tokens.during = func() { bind(-940970, "wxkey1") }
+	before = tokens.calls
+	exchange(k, "wxkey1", 403)
+	if tokens.calls != before+1 {
+		t.Fatal("missing in-flight policy change")
+	}
+	tokens.during = nil
+	exchange(k, "wxkey1", 403)
 	logs, _ := json.Marshal([]any{tokens.audit, f.logs.rows})
 	if len(tokens.audit) == 0 || strings.Contains(string(logs), k.Secret) || strings.Contains(string(logs), "issued-") {
 		t.Fatal("unsafe audit")
@@ -309,7 +348,66 @@ func TestMessageKeyScopeAndTargets(t *testing.T) {
 	exec("UPDATE authorizer SET auth_status=0 WHERE id=-971")
 	_, err = repo.KeyMessageTarget(ctx, tid, k.ID, "wxTarget")
 	denied(err)
-	exec("UPDATE tenant_access_key SET expires_at=NOW()-INTERVAL 1 DAY WHERE id=?", k.ID)
+	exec("UPDATE authorizer SET auth_status=1 WHERE id=-971")
+	if err := repo.CheckKeyAction(ctx, tid, k.ID, "wxTarget", tenant.KeyMessageTarget); err != nil {
+		t.Fatal(err)
+	}
+	bind := enableTestPolicies(t, db, tid, k.ID)
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "oa_subscribe"))
+	if _, err = repo.KeyMessageTarget(ctx, tid, k.ID, "wxTarget"); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("stale key scope", err)
+	}
+	bind(-2, "wxOA")
+	bind(-940970, "wxOA")
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "oa_template"))
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "mp_subscribe"))
+	denied(repo.CheckMessageKeyID(ctx, tid+1, k.ID, "wxOA", "oa_subscribe"))
+	if err := repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "oa_subscribe"); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE authorizer SET raw_info=NULL WHERE id=-973")
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "oa_subscribe"))
+	exec(`UPDATE authorizer SET raw_info='{"verify_type_info":{"id":0}}' WHERE id=-973`)
+	bind(-4, "wxOtherMP")
+	if err := repo.CheckKeyAction(ctx, tid, k.ID, "wxOtherMP", tenant.KeyMessageTarget); err != nil {
+		t.Fatal(err)
+	}
+	denied(repo.CheckKeyAction(ctx, tid, k.ID, "wxothermp", tenant.KeyMessageTarget))
+	denied(repo.CheckKeyAction(ctx, tid, k.ID, "wxOA", tenant.KeyMessageTarget))
+	if _, err := repo.KeyMessageTarget(ctx, tid, k.ID, "wxOtherMP"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = repo.CheckAccessKey(ctx, k.Key, "wxOtherMP")
+	denied(err)
+	_, _, _, err = repo.CheckCode2SessionKey(ctx, k.Key, "wxOtherMP")
+	denied(err)
+	_, _, _, err = repo.CheckUnionIDKey(ctx, k.Key, "wxOtherMP")
+	denied(err)
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOtherMP", "mp_subscribe"))
+	bind(-1, "wxOtherMP")
+	if _, _, _, err = repo.CheckCode2SessionKey(ctx, k.Key, "wxOtherMP"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = repo.CheckUnionIDKey(ctx, k.Key, "wxOtherMP"); err != nil {
+		t.Fatal(err)
+	}
+	bind(-940970, "wxOtherMP")
+	denied(repo.CheckKeyAction(ctx, tid, k.ID, "wxOtherMP", tenant.KeyMessageTarget))
+	bind(-2, "wxOtherMP")
+	snapshot, err := repo.KeyMessageTarget(ctx, tid, k.ID, "wxOtherMP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CheckKeyMessageTarget(ctx, tid, k.ID, "wxOtherMP", snapshot.Ownership); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = repo.CheckMessageKey(ctx, k.Key, "wxOtherMP", "mp_subscribe"); err != nil {
+		t.Fatal(err)
+	}
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOtherMP", "oa_template"))
+	exec("UPDATE tenant_access_key SET expires_at=? WHERE id=?", time.Now().Add(-time.Minute), k.ID)
+	denied(repo.CheckKeyMessageTarget(ctx, tid, k.ID, "wxOtherMP", snapshot.Ownership))
+	denied(repo.CheckMessageKeyID(ctx, tid, k.ID, "wxOA", "oa_subscribe"))
 	_, _, _, err = repo.CheckMessageKey(ctx, k.Key, "wxOA", "oa_subscribe")
 	denied(err)
 	exec("UPDATE tenant_access_key SET expires_at=NULL WHERE id=?", k.ID)

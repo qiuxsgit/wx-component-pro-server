@@ -20,11 +20,11 @@ const (
  WHERE ma.tenant_id=m.tenant_id AND ma.account_id=m.account_id
  AND CAST(ma.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)))))`
 	platformTargets = ` AND EXISTS(SELECT 1 FROM admin_user u WHERE u.id=? AND u.status=1 AND u.role IN ('owner','admin'))`
-	keyTargets      = ` AND EXISTS(SELECT 1 FROM tenant_access_key k
- JOIN access_key_authorizer s ON s.key_id=k.id
+	// 小程序自身发送和跳转共用归属快照。具体动作由调用方分别校验。
+	keyTargets = ` AND EXISTS(SELECT 1 FROM tenant_access_key k` + keyScopeJoins + `
  WHERE k.tenant_id=a.tenant_id AND k.id=? AND k.revoked_at IS NULL
- AND (k.expires_at IS NULL OR k.expires_at>NOW(6))
- AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY))`
+ AND (k.expires_at IS NULL OR k.expires_at>?)
+ AND (s.id IS NOT NULL OR p.id IS NOT NULL))`
 )
 
 func (r *Repository) ListMessageTargets(ctx context.Context, tid, userID int64) ([]MessageTarget, error) {
@@ -90,6 +90,9 @@ func (r *Repository) messageTargets(ctx context.Context, tid, actorID int64, sco
  WHERE a.tenant_id=? AND a.account_type=2 AND a.auth_status=1 AND a.tenant_bound_at IS NOT NULL
  AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)` + scope
 	args := []any{tid, actorID}
+	if scope == keyTargets {
+		args = append(args, time.Now())
+	}
 	if app != "" {
 		query += ` AND a.appid=? AND CAST(a.appid AS BINARY)=?`
 		args = append(args, app, app)

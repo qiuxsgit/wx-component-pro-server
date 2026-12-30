@@ -99,7 +99,7 @@ func (a *API) sendMessage(c *gin.Context) {
 	ctx := c.Request.Context()
 	id, tid, enc, err := a.deps.AccessKeys.CheckMessageKey(ctx, sig.Key, in.AppID, in.Kind)
 	if errors.Is(err, tenant.ErrForbidden) {
-		httpx.ErrorS(c, httpx.SubForbidden, "请核对密钥有效期、代发开关及账号授权范围")
+		httpx.ErrorS(c, httpx.SubForbidden, "请核对密钥有效期、代发权限及账号授权范围")
 		return
 	}
 	if err != nil {
@@ -178,6 +178,14 @@ func (a *API) sendOA(c *gin.Context, in sendInput, tid, id int64) (oaclient.Mess
 		payload["miniprogram"] = mp
 	} else if in.URL != "" {
 		payload["url"] = in.URL
+	}
+	if err := a.deps.AccessKeys.CheckMessageKeyID(ctx, tid, id, in.AppID, in.Kind); err != nil {
+		return oaclient.MessageResult{}, err
+	}
+	if mp := in.MiniProgram; mp != nil {
+		if err := a.deps.AccessKeys.CheckKeyAction(ctx, tid, id, mp.AppID, tenant.KeyMessageTarget); err != nil {
+			return oaclient.MessageResult{}, err
+		}
 	}
 	req.Payload, _ = json.Marshal(payload)
 	return a.deps.OAMessages.Messages(ctx, req)

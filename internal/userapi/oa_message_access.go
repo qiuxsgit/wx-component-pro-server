@@ -12,6 +12,7 @@ import (
 type OAMessageStore interface {
 	CheckMessageAdmin(context.Context, int64) error
 	CheckMessageKeyID(context.Context, int64, int64, string, string) error
+	CheckKeyAction(context.Context, int64, int64, string, tenant.KeyAction) error
 	ListMessageTargets(context.Context, int64, int64) ([]tenant.MessageTarget, error)
 	ListPlatformMessageTargets(context.Context, int64, int64) ([]tenant.MessageTarget, error)
 	CheckMessageTarget(context.Context, int64, int64, string, string) error
@@ -124,6 +125,9 @@ func (a *API) checkMessageActor(c *gin.Context, in oaMessageGrant, tid, actor in
 			return nil, err
 		}
 		if in.Target != "" {
+			if err := store.CheckKeyAction(ctx, tid, actor, in.Target, tenant.KeyMessageTarget); err != nil {
+				return nil, err
+			}
 			return nil, store.CheckKeyMessageTarget(ctx, tid, actor, in.Target, in.Ownership)
 		}
 	default:

@@ -32,6 +32,7 @@ type AccessKeyStore interface {
 	CheckCode2SessionKey(context.Context, string, string) (int64, int64, string, error)
 	CheckMessageKey(context.Context, string, string, string) (int64, int64, string, error)
 	CheckMessageKeyID(context.Context, int64, int64, string, string) error
+	CheckKeyAction(context.Context, int64, int64, string, tenant.KeyAction) error
 	KeyMessageTarget(context.Context, int64, int64, string) (tenant.MessageTarget, error)
 	CheckKeyMessageTarget(context.Context, int64, int64, string, string) error
 	CheckUnionIDKey(context.Context, string, string) (int64, int64, string, error)

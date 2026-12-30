@@ -19,7 +19,7 @@ import (
 
 type messageScope struct {
 	OAMessageStore
-	revoked bool
+	revoked, denySend, denyTarget bool
 }
 
 func (s *messageScope) CheckMessageAdmin(_ context.Context, id int64) error {
@@ -29,7 +29,13 @@ func (s *messageScope) CheckMessageAdmin(_ context.Context, id int64) error {
 	return nil
 }
 func (s *messageScope) CheckMessageKeyID(_ context.Context, tid, key int64, app, kind string) error {
-	if tid != 1 || key != 2 || app != "wx_a" || kind != "oa_template" {
+	if s.denySend || tid != 1 || key != 2 || app != "wx_a" || kind != "oa_template" {
+		return tenant.ErrForbidden
+	}
+	return nil
+}
+func (s *messageScope) CheckKeyAction(_ context.Context, tid, key int64, app string, action tenant.KeyAction) error {
+	if s.denyTarget || tid != 1 || key != 2 || app != "wx_mp" || action != tenant.KeyMessageTarget {
 		return tenant.ErrForbidden
 	}
 	return nil
@@ -63,6 +69,13 @@ func TestMessageAccess(t *testing.T) {
 	for _, pair := range [][2]string{{"abc", "old"}, {"wx_mp", "other"}, {"now", "then"}, {"send", "delete"}, {"access_key", "admin"}, {"access_key", "unknown"}, {"oa_template", "mp_subscribe"}, {"\"1\"", "\"3\""}} {
 		check(strings.Replace(b, pair[0], pair[1], 1), 403)
 	}
+	scope.denyTarget = true
+	check(b, 403)
+	check(strings.Replace(b, `,"target_appid":"wx_mp","target_ownership":"now"`, "", 1), 200)
+	scope.denyTarget = false
+	scope.denySend = true
+	check(b, 403)
+	scope.denySend = false
 	scope.revoked = true
 	check(b, 403)
 }

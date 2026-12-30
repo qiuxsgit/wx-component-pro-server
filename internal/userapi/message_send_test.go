@@ -32,6 +32,7 @@ type sendProbe struct {
 	LogStore
 	enc                 string
 	off, revoked, moved bool
+	denyTarget          bool
 	audits              []oplog.Record
 	logs                bytes.Buffer
 	r                   *gin.Engine
@@ -66,7 +67,14 @@ func (p *sendProbe) KeyMessageTarget(_ context.Context, tid, key int64, app stri
 }
 
 func (p *sendProbe) CheckMessageKeyID(_ context.Context, tid, key int64, app, kind string) error {
-	if p.revoked || tid != 1 || key != 8 || app != "wxM" || kind != "mp_subscribe" {
+	if p.revoked || tid != 1 || key != 8 || kind == "mp_subscribe" && app != "wxM" || kind != "mp_subscribe" && app != "wxA" {
+		return tenant.ErrForbidden
+	}
+	return nil
+}
+
+func (p *sendProbe) CheckKeyAction(_ context.Context, tid, key int64, app string, action tenant.KeyAction) error {
+	if p.denyTarget || tid != 1 || key != 8 || app != "wxM" || action != tenant.KeyMessageTarget {
 		return tenant.ErrForbidden
 	}
 	return nil
@@ -94,7 +102,7 @@ func newSendProbe(t *testing.T, reply string) *sendProbe {
 		n := p.calls.Add(1)
 		if r.URL.Path == "/internal/oa/messages" {
 			var in oaclient.MessageRequest
-			if json.NewDecoder(r.Body).Decode(&in) != nil || in.TenantID != 1 || in.ActorID != 8 || in.Source != "access_key" || in.TargetOwnership != "123" || in.Binding != "42" || in.AppID != "wxA" || in.Action != "send" || strings.Contains(string(in.Payload), "kind") {
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.TenantID != 1 || in.ActorID != 8 || in.Source != "access_key" || strings.Contains(string(in.Payload), "miniprogram") != (in.TargetOwnership == "123") || in.Binding != "42" || in.AppID != "wxA" || in.Action != "send" || strings.Contains(string(in.Payload), "kind") {
 				t.Error("invalid OA request")
 			}
 			if reply != "retry" {
@@ -257,5 +265,24 @@ func TestSendMessageBindingFailure(t *testing.T) {
 		if json.Unmarshal([]byte(body), &res) != nil || res.SubCode != tc.code || strings.Contains(body, "private") || p.calls.Load() != 0 {
 			t.Fatal(body, p.calls.Load())
 		}
+	}
+}
+
+func TestKeyTargetBoundary(t *testing.T) {
+	p := newSendProbe(t, "retry")
+	p.denyTarget = true
+	p.run(t, signedSend(t, mpBody), 200)
+	without := strings.Replace(oaBody, `"miniprogram":{"appid":"wxM","pagepath":"pages/a"},`, "", 1)
+	p.run(t, signedSend(t, without), 200)
+	p.run(t, signedSend(t, strings.Replace(without, `"data":`, `"url":"https://example.com","data":`, 1)), 200)
+	p.run(t, signedSend(t, oaBody), 403)
+	p.denyTarget = false
+	p.off = true
+	p.run(t, signedSend(t, oaBody), 403)
+	p.off = false
+	p.revoked = true
+	p.run(t, signedSend(t, oaBody), 403)
+	if p.calls.Load() != 4 { // 小程序自动重试一次，服务号无跳转和网页跳转各一次
+		t.Fatal("unexpected deliveries", p.calls.Load())
 	}
 }

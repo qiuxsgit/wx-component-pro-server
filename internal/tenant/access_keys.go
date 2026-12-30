@@ -148,82 +148,115 @@ func (r *Repository) RevokeAccessKey(ctx context.Context, tid, id int64) error {
 	return err
 }
 
-// 取令牌不依赖登录会话。工作空间、账号和密钥均须有效，AppID 大小写精确匹配。
 func (r *Repository) CheckAccessKey(ctx context.Context, key, app string) (int64, string, error) {
-	id, _, enc, err := r.checkKey(ctx, key, app, "")
+	id, _, enc, err := r.checkKey(ctx, app, KeyGetAccessToken, "k.access_key=?", key)
 	return id, enc, err
 }
 
 func (r *Repository) CheckUnionIDKey(ctx context.Context, key, app string) (int64, int64, string, error) {
-	return r.checkKey(ctx, key, app, ` AND k.allow_unionid=1 AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)`)
+	return r.checkKey(ctx, app, KeyGetUnionID, "k.access_key=?", key)
 }
 
 func (r *Repository) CheckCode2SessionKey(ctx context.Context, key, app string) (int64, int64, string, error) {
-	return r.checkKey(ctx, key, app, ` AND k.allow_code2session=1 AND a.account_type=2 AND a.tenant_bound_at IS NOT NULL AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)`)
+	return r.checkKey(ctx, app, KeyCode2Session, "k.access_key=?", key)
 }
 
-func (r *Repository) checkKey(ctx context.Context, key, app, condition string) (int64, int64, string, error) {
-	var id, tid int64
-	var secretEnc string
-	var expires *time.Time
-	query := `SELECT k.id,k.tenant_id,k.secret_enc,k.expires_at FROM tenant_access_key k
-        JOIN tenant t ON t.id=k.tenant_id AND t.status=?
-        JOIN access_key_authorizer s ON s.key_id=k.id
-        JOIN authorizer a ON a.appid=s.authorizer_appid AND a.tenant_id=k.tenant_id AND a.auth_status=1
-        WHERE k.access_key=? AND k.revoked_at IS NULL AND s.authorizer_appid=? AND CAST(a.appid AS BINARY)=?
-          AND (a.unauthorized_at IS NULL OR a.tenant_bound_at >= a.unauthorized_at)`
-	query += condition
-	err := r.db.QueryRowContext(ctx, query, StatusActive, key, app, app).Scan(&id, &tid, &secretEnc, &expires)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, "", ErrForbidden
-	}
-	if err != nil {
-		return 0, 0, "", err
-	}
-	if expires != nil && !expires.After(time.Now()) {
-		return 0, 0, "", ErrForbidden
-	}
-	return id, tid, secretEnc, nil
-}
-
-// 仅拼接固定的用途条件，签名入口与跨服务复核共用同一组通道开关。
-func messageKeyCondition(kind string) string {
-	const current = ` AND a.tenant_bound_at IS NOT NULL AND CAST(s.authorizer_appid AS BINARY)=CAST(a.appid AS BINARY)`
-	const service = ` AND a.account_type=1 AND a.service_type=2 AND JSON_EXTRACT(a.raw_info,'$.verify_type_info.id')=CAST('0' AS JSON)`
+func messageKeyAction(kind string) KeyAction {
 	switch kind {
 	case "mp_subscribe":
-		return current + ` AND k.allow_subscribe_send=1 AND a.account_type=2`
+		return KeySendSubscribeMessage
 	case "oa_subscribe":
-		return current + ` AND k.allow_oa_subscribe_send=1` + service
+		return KeySendSubscribeNotification
 	case "oa_template":
-		return current + ` AND k.allow_oa_template_send=1` + service
+		return KeySendTemplateMessage
 	}
 	return ""
 }
 
 func (r *Repository) CheckMessageKey(ctx context.Context, key, app, kind string) (int64, int64, string, error) {
-	filter := messageKeyCondition(kind)
-	if filter == "" {
-		return 0, 0, "", ErrForbidden
-	}
-	return r.checkKey(ctx, key, app, filter)
+	return r.checkKey(ctx, app, messageKeyAction(kind), "k.access_key=?", key)
 }
 
 func (r *Repository) CheckMessageKeyID(ctx context.Context, tid, keyID int64, app, kind string) error {
-	filter := messageKeyCondition(kind)
-	if filter == "" {
-		return ErrForbidden
-	}
-	var ok bool
-	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_access_key k
- JOIN tenant t ON t.id=k.tenant_id AND t.status=1
- JOIN access_key_authorizer s ON s.key_id=k.id
- JOIN authorizer a ON a.appid=s.authorizer_appid AND a.tenant_id=k.tenant_id AND a.auth_status=1
- WHERE k.id=? AND k.tenant_id=? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>NOW(6))
- AND a.appid=? AND CAST(a.appid AS BINARY)=?
- AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)`+filter+`)`, keyID, tid, app, app).Scan(&ok)
-	if err == nil && !ok {
-		return ErrForbidden
-	}
+	return r.CheckKeyAction(ctx, tid, keyID, app, messageKeyAction(kind))
+}
+
+func (r *Repository) CheckKeyAction(ctx context.Context, tid, keyID int64, appID string, action KeyAction) error {
+	_, _, _, err := r.checkKey(ctx, appID, action, "k.tenant_id=? AND k.id=?", tid, keyID)
 	return err
+}
+
+// 模式和范围由同一条 SQL 读取，切换后即使新绑定为空也不会使用旧范围。
+const keyScopeJoins = `
+	JOIN access_key_policy_state m ON m.id=-1
+	LEFT JOIN access_key_authorizer s ON m.enabled=0 AND s.key_id=k.id
+		AND s.authorizer_appid=a.appid AND BINARY s.authorizer_appid=BINARY a.appid
+	LEFT JOIN access_key_policy_binding b ON m.enabled=1 AND b.key_id=k.id
+		AND b.authorizer_appid=BINARY a.appid
+	LEFT JOIN access_key_policy p ON p.id=b.policy_id AND
+		((p.tenant_id=-1 AND p.kind='system') OR (p.tenant_id=k.tenant_id AND p.kind IN ('legacy','custom')))`
+
+// 只拼接内部固定的密钥定位条件，签名入口和按 ID 复核共用全部账号与动作检查。
+func (r *Repository) checkKey(ctx context.Context, app string, action KeyAction, selector string, args ...any) (int64, int64, string, error) {
+	const bound = ` AND a.tenant_bound_at IS NOT NULL`
+	filter := ""
+	switch action {
+	case KeyGetAccessToken, KeyGetUnionID:
+	case KeyCode2Session, KeySendSubscribeMessage, KeyMessageTarget:
+		filter = bound
+	case KeySendSubscribeNotification, KeySendTemplateMessage:
+		filter = bound + ` AND a.service_type=2 AND JSON_EXTRACT(a.raw_info,'$.verify_type_info.id')=CAST('0' AS JSON)`
+	default:
+		return 0, 0, "", ErrForbidden
+	}
+	query := `SELECT k.id,k.tenant_id,k.secret_enc,a.account_type,m.enabled,
+		k.allow_unionid,k.allow_code2session,k.allow_subscribe_send,k.allow_oa_subscribe_send,k.allow_oa_template_send,
+		p.code,p.document
+		FROM tenant_access_key k JOIN tenant t ON t.id=k.tenant_id AND t.status=1
+		JOIN authorizer a ON a.tenant_id=k.tenant_id AND a.auth_status=1` + keyScopeJoins + `
+		WHERE ` + selector + ` AND a.appid=? AND CAST(a.appid AS BINARY)=?
+		AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>?)
+		AND (a.unauthorized_at IS NULL OR a.tenant_bound_at>=a.unauthorized_at)
+		AND (s.id IS NOT NULL OR b.id IS NOT NULL)` + filter
+	// expires_at 以应用本地时间写入 DATETIME，不能依赖数据库会话的时区。
+	rows, err := r.db.QueryContext(ctx, query, append(args, app, app, time.Now())...)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	var id, tid int64
+	var enc string
+	var rules []KeyRule
+	for rows.Next() {
+		var typ int8
+		var enabled bool
+		var c AccessKeyConfig
+		var code sql.NullString
+		var raw []byte
+		if err := rows.Scan(&id, &tid, &enc, &typ, &enabled, &c.AllowUnionID, &c.AllowCode2Session,
+			&c.AllowSubscribeSend, &c.AllowOASubscribeSend, &c.AllowOATemplateSend, &code, &raw); err != nil {
+			return 0, 0, "", err
+		}
+		if !enabled {
+			if LegacyKeyRules(c, typ)[action] {
+				return id, tid, enc, nil
+			}
+			return 0, 0, "", ErrForbidden
+		}
+		if !KeyActionApplies(action, typ) || !code.Valid {
+			return 0, 0, "", ErrForbidden
+		}
+		doc, err := ParseKeyDocument(raw)
+		if err != nil {
+			return 0, 0, "", err
+		}
+		rules = append(rules, KeyRule{Code: code.String, Document: doc})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, "", err
+	}
+	if !DecideKeyAction(rules, action).Allowed {
+		return 0, 0, "", ErrForbidden
+	}
+	return id, tid, enc, nil
 }
