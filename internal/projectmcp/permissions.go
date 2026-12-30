@@ -29,10 +29,15 @@ type access struct {
 	keys            []tenantperm.Key
 	accounts        []target
 	hasProjects, oa bool
+	agency          bool
 }
 
 // Grants refer to business actions. The server, never the caller, maps them to tools.
 var actions = map[string][]string{
+	mpStats:            {"get_mp_analytics", "get_mp_traffic_sources", "get_mp_retention", "get_mp_pages", "get_mp_portrait"},
+	oaStats:            {"get_oa_analytics", "get_oa_read_sources"},
+	adStats:            {"get_ad_revenue", "get_ad_units", "get_ad_settlements"},
+	projectFilter:      {syncStatus},
 	"project.create":   {"create_project"},
 	"project.manage":   {"update_project"},
 	"project.link":     {"set_project_authorizers"},
@@ -100,6 +105,9 @@ func ValidToken(t project.Token) bool {
 			return false
 		}
 	}
+	if slices.Contains(t.Grants, projectFilter) && !slices.ContainsFunc(domains, func(g string) bool { return slices.Contains(t.Grants, g) }) {
+		return false
+	}
 	needsAccounts := false
 	for _, g := range t.Grants {
 		if len(actions[g]) == 0 {
@@ -121,6 +129,9 @@ func (a access) has(key tenantperm.Key) bool {
 	return a.role == tenantperm.RoleOwner || slices.Contains(a.keys, key)
 }
 func (a access) allowed(name string, t target) bool {
+	if tool, ok := statTools[name]; ok {
+		return tool.allowed(a, name, t)
+	}
 	if name == "get_mcp_operation_result" {
 		return slices.ContainsFunc(approvalTools, a.visible)
 	}
@@ -303,6 +314,9 @@ func Actions() map[string][]string {
 	result := make(map[string][]string, len(actions))
 	for grant, names := range actions {
 		result[grant] = slices.Clone(names)
+		if slices.Contains(domains, grant) {
+			result[grant] = append(result[grant], syncStatus)
+		}
 		for _, name := range names {
 			if slices.Contains(approvalTools, name) {
 				result[grant] = append(result[grant], "get_mcp_operation_result")

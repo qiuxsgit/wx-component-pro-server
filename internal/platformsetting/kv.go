@@ -209,3 +209,9 @@ func ParseQuotaValue(key, value string) (int, error) {
 	}
 	return n, err
 }
+
+func (r *Repository) AgencyAdsEnabled(ctx context.Context) (bool, error) {
+	var enabled bool
+	err := r.db.QueryRowContext(ctx, `SELECT config_value='1' FROM system_config WHERE singleton IS NULL AND config_key=?`, KeyShowAgencyAds).Scan(&enabled)
+	return enabled, err
+}

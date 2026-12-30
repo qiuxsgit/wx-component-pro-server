@@ -229,6 +229,19 @@ func TestManagementToolSeed(t *testing.T) {
 	}
 }
 
+func TestWorkspaceAnalyticsToolSeed(t *testing.T) {
+	seed := managementSeed()
+	for _, name := range []string{
+		"get_mp_analytics", "get_mp_traffic_sources", "get_mp_retention", "get_mp_pages", "get_mp_portrait",
+		"get_oa_analytics", "get_oa_read_sources", "get_ad_revenue", "get_ad_units", "get_ad_settlements",
+		"get_analytics_sync_status",
+	} {
+		if strings.Count(seed, "'tool','project_mcp','project_"+name+"',") != 1 {
+			t.Errorf("expected one project_mcp tool description for %s", name)
+		}
+	}
+}
+
 func TestManagementWriteToolSeed(t *testing.T) {
 	fragments := defaultPrompts().Fragments
 	for _, name := range []string{"project_mass_send", "project_run_writing_assistant", "project_get_mcp_operation_result", "mcp_adjust_tenant_credits", "mcp_test_ai_agent"} {

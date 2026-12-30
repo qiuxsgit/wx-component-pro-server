@@ -10,7 +10,22 @@ import (
 
 type contract struct{ required, optional []string }
 
+func statsContract(required, optional []string) contract {
+	return contract{required, append(optional, "project_id", "appid", "end", "days", "page", "limit")}
+}
+
 var extra = map[string]contract{
+	"get_mp_analytics":           statsContract([]string{"view"}, []string{"metric"}),
+	"get_mp_traffic_sources":     statsContract([]string{"view"}, []string{"source"}),
+	"get_mp_retention":           statsContract(nil, nil),
+	"get_mp_pages":               statsContract(nil, nil),
+	"get_mp_portrait":            {nil, []string{"project_id", "appid", "end", "page", "limit"}},
+	"get_oa_analytics":           statsContract([]string{"view"}, []string{"metric"}),
+	"get_oa_read_sources":        statsContract([]string{"view"}, []string{"source"}),
+	"get_ad_revenue":             statsContract([]string{"view", "scope"}, []string{"metric", "group", "slot"}),
+	"get_ad_units":               statsContract([]string{"view", "scope"}, []string{"slot"}),
+	"get_ad_settlements":         statsContract([]string{"view", "scope"}, []string{"id"}),
+	syncStatus:                   statsContract([]string{"view", "scope"}, nil),
 	"create_project":             {[]string{"name"}, []string{"description"}},
 	"update_project":             {[]string{"project_id", "version"}, []string{"name", "description"}},
 	"set_project_authorizers":    {[]string{"project_id", "version", "appids"}, nil},
@@ -143,6 +158,12 @@ func (c contract) schema(name string, a access) map[string]any {
 			f["enum"] = []string{"body", "cover"}
 		case "description":
 			delete(f, "minLength")
+		case "days":
+			f = map[string]any{"type": "integer", "enum": []int{7, 14, 30}}
+		case "page":
+			f = map[string]any{"type": "integer", "minimum": 1, "maximum": 1000000}
+		case "group":
+			f["enum"] = []string{"account", "slot"}
 		case "limit":
 			f = map[string]any{"type": "integer", "minimum": 1, "maximum": 50}
 		case "offset", "before_at":
@@ -168,6 +189,9 @@ func (c contract) schema(name string, a access) map[string]any {
 			f = map[string]any{"type": "object", "properties": fields, "additionalProperties": false, "minProperties": 1}
 		}
 		props[k] = f
+	}
+	if tool, ok := statTools[name]; ok {
+		tool.schema(a, name, props)
 	}
 	return map[string]any{"type": "object", "properties": props, "required": append([]string{}, c.required...), "additionalProperties": false}
 }

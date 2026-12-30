@@ -50,6 +50,23 @@ func (a adTotals) values() map[string]float64 {
 	}
 	return v
 }
+func (f Filter) emptyAdDay(d Day) bool {
+	return f.publisher && d.State == "empty" && (f.AllowedAppIDs == nil || d.confirmedEmpty())
+}
+
+func (f Filter) matchesSlot(route string, item Item) bool {
+	if f.Slot == "" {
+		return true
+	}
+	if f.AllowedAppIDs == nil {
+		return item.ID == f.Slot || item.Labels["slot"] == f.Slot
+	}
+	if route == "ads/units" {
+		return item.Labels["slot"] == f.Slot
+	}
+	return item.ID == f.Slot
+}
+
 func adsReport(f Filter, route string, accounts []Account) Result {
 	if strings.HasPrefix(route, "ads/settlement") {
 		return settlements(f, route, accounts)
@@ -102,6 +119,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 	}
 	entries := map[string]*entry{}
 	var total float64
+	totalKnown := true
 	excluded := 0
 	for _, a := range accounts {
 		if route == "ads/contributions" {
@@ -109,7 +127,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 			days, empty := 0, 0
 			for _, d := range a.Days {
 				if d.Kind == "ads" && d.Date >= first {
-					if f.publisher && d.State == "empty" {
+					if f.emptyAdDay(d) {
 						empty++
 					}
 					if _, _, ok := reading(d, "income", ""); ok {
@@ -122,7 +140,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 			}
 			if !a.permits("ads") || days+empty != f.Days {
 				excluded++
-				if f.Group != "slot" {
+				if f.Group != "slot" && (f.AllowedAppIDs == nil || f.Slot == "") {
 					row := accountRow(a)
 					row.State, row.Message = "partial", "本期收入不完整，未计入贡献"
 					r.Items = append(r.Items, row)
@@ -146,7 +164,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 				items = []Item{{ID: a.AppID, Name: a.Name, Values: d.Values}}
 			}
 			for _, item := range items {
-				if f.Slot != "" && item.ID != f.Slot && item.Labels["slot"] != f.Slot {
+				if !f.matchesSlot(route, item) {
 					continue
 				}
 				id, app, name := a.AppID, a.AppID, a.Name
@@ -167,9 +185,18 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 				if route == "ads/units" {
 					e.row.Labels = map[string]string{"account": a.Name, "slot": item.Labels["slot"]}
 				}
+				if f.AllowedAppIDs != nil && route != "ads/efficiency" {
+					for k := range item.Values {
+						if d.Date >= first || k == "income" {
+							e.row.observe(k, a.AppID, d.Date, first)
+						}
+					}
+				}
 				if d.Date >= first {
 					e.now.add(item.Values)
-					total += item.Values["income"] / 100
+					income, known := item.Values["income"]
+					totalKnown = totalKnown && known
+					total += income / 100
 				} else {
 					e.prev.add(item.Values)
 				}
@@ -182,7 +209,7 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 		}
 		row := e.row
 		row.Values = e.now.values()
-		if total > 0 && !e.now.missing["income"] {
+		if total > 0 && !e.now.missing["income"] && (totalKnown || f.AllowedAppIDs == nil) {
 			row.Values["share_pct"] = e.now.income * 100 / total
 		}
 		expected := f.Days
@@ -199,6 +226,9 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 		} else if !f.publisher || e.prev.missing["income"] || e.now.missing["income"] {
 			r.State = "partial"
 			r.Message = "仅汇总微信已返回的广告数据"
+		}
+		if f.AllowedAppIDs != nil && row.Samples != nil {
+			row.comparisonReason("income")
 		}
 		if route == "ads/efficiency" {
 			var uv, pv float64
@@ -225,6 +255,9 @@ func adsReport(f Filter, route string, accounts []Account) Result {
 				if pv > 0 {
 					row.Values["per_thousand_visits"] = e.now.income * 1000 / pv
 				}
+			}
+			if f.AllowedAppIDs != nil && len(row.Values) < 3 && r.State != "delayed" {
+				r.State, r.Message = "partial", "访问或收益数据不完整，或访问分母为零"
 			}
 		}
 		r.Items = append(r.Items, row)
@@ -280,6 +313,7 @@ func settlements(f Filter, route string, accounts []Account) Result {
 		return cmp.Or(cmp.Compare(b.Labels["zone"], a.Labels["zone"]), cmp.Compare(a.AppID, b.AppID), cmp.Compare(a.ID, b.ID))
 	})
 	if len(r.Items) == 0 {
+		r.missingTarget = f.ID != ""
 		r.State = "empty"
 		r.Message = "当前日期范围暂无结算记录"
 	}

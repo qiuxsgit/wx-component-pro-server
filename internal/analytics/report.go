@@ -36,14 +36,28 @@ func report(f Filter, route string, accounts []Account) Result {
 			if a.Type == 1 {
 				m, second = "oa_read_daily_avg", "oa_new_user"
 			}
-			primary := metric(f, []Account{a}, m)
 			row := accountRow(a)
+			secondary := metric(f, []Account{a}, second)
+			put(row.Values, second, secondary.Value)
+			if f.AllowedAppIDs != nil {
+				if a.permits(kindOf(second)) {
+					row.Samples = secondary.Samples
+				}
+				if !a.permits(kindOf(m)) {
+					r.Items = append(r.Items, row)
+					continue
+				}
+			}
+			primary := metric(f, []Account{a}, m)
 			row.State = primary.State
 			if primary.State != "blocked" {
 				row.Message = primary.Message
 			}
 			put(row.Values, m, primary.Value)
-			put(row.Values, second, metric(f, []Account{a}, second).Value)
+			if f.AllowedAppIDs != nil {
+				maps.Copy(primary.Samples, row.Samples)
+				row.Samples = primary.Samples
+			}
 			compareRow(&row, primary)
 			r.Items = append(r.Items, row)
 		}
@@ -58,7 +72,7 @@ func report(f Filter, route string, accounts []Account) Result {
 		start := min(max(f.Page-1, 0)*f.Limit, len(r.Items))
 		r.Items = r.Items[start:min(start+f.Limit, len(r.Items))]
 	}
-	if r.State == "ok" && r.Value == nil && len(r.Items) == 0 && len(r.Points) == 0 {
+	if r.State == "ok" && r.Value == nil && len(r.Items) == 0 && len(r.Points) == 0 && (r.Total == 0 || f.AllowedAppIDs == nil) {
 		r.State = "empty"
 	}
 	return r
@@ -160,6 +174,7 @@ func metric(f Filter, accounts []Account, m string) Result {
 	// account has a complete period, without presenting a partial sum as a total.
 	byDate := map[string]bucket{}
 	partial := map[string]bucket{}
+	selected := map[string]map[string]bucket{}
 	eligible := 0
 	stale := false
 	for _, a := range accounts {
@@ -174,7 +189,7 @@ func metric(f Filter, accounts []Account, m string) Result {
 			if d.Kind != kind {
 				continue
 			}
-			if f.publisher && kind == "ads" && d.State == "empty" {
+			if kind == "ads" && f.emptyAdDay(d) {
 				values[d.Date] = bucket{}
 				if d.Date >= first {
 					n++
@@ -194,6 +209,12 @@ func metric(f Filter, accounts []Account, m string) Result {
 			}
 		}
 		target := partial
+		if f.AllowedAppIDs != nil && (n == f.Days || r.Covered == 0) {
+			if n == f.Days && r.Covered == 0 {
+				clear(selected)
+			}
+			selected[a.AppID] = values
+		}
 		if n == f.Days {
 			stale = stale || accountStale
 			target = byDate
@@ -272,6 +293,9 @@ func metric(f Filter, accounts []Account, m string) Result {
 		r.State = "partial"
 		r.Message = "部分日期或账号数据不完整"
 	}
+	if f.AllowedAppIDs != nil {
+		r.metricSample(f, m, selected)
+	}
 	return r
 }
 
@@ -283,7 +307,9 @@ func sources(f Filter, route string, accounts []Account) Result {
 	if route == "sources/accounts" {
 		for _, a := range accounts {
 			row := accountRow(a)
-			compareRow(&row, metric(f, []Account{a}, "source"))
+			v := metric(f, []Account{a}, "source")
+			compareRow(&row, v)
+			row.Samples = v.Samples
 			r.Items = append(r.Items, row)
 		}
 		sortItems(r.Items, "value")
@@ -303,6 +329,7 @@ func sources(f Filter, route string, accounts []Account) Result {
 	items := map[string]*sourceRow{}
 	first := f.date(1 - f.Days)
 	var current, prior, emptyCurrent, emptyPrior int
+	var emptyDays [][2]string
 	compare := route == "sources/comparison"
 	for _, a := range accounts {
 		for _, d := range a.Days {
@@ -310,6 +337,9 @@ func sources(f Filter, route string, accounts []Account) Result {
 				continue
 			}
 			if d.confirmedEmpty() {
+				if f.AllowedAppIDs != nil {
+					emptyDays = append(emptyDays, [2]string{a.AppID, d.Date})
+				}
 				if d.Date >= first {
 					emptyCurrent++
 				} else {
@@ -334,6 +364,9 @@ func sources(f Filter, route string, accounts []Account) Result {
 				if row == nil {
 					row = &sourceRow{Item: Item{ID: i.ID, Name: i.Name, Values: map[string]float64{}}}
 					items[i.ID] = row
+				}
+				if f.AllowedAppIDs != nil {
+					row.observe("count", a.AppID, d.Date, first)
 				}
 				if d.stale() {
 					row.State = "delayed"
@@ -371,6 +404,14 @@ func sources(f Filter, route string, accounts []Account) Result {
 		} else {
 			delete(val, "previous")
 		}
+		if f.AllowedAppIDs != nil {
+			for _, x := range emptyDays {
+				row.observe("count", x[0], x[1], first)
+			}
+			if compare {
+				row.comparisonReason("count")
+			}
+		}
 		total += val["value"]
 		r.Items = append(r.Items, row.Item)
 	}
@@ -403,15 +444,22 @@ func topics(f Filter, kind string, accounts []Account) Result {
 	for _, a := range accounts {
 		groups := map[string]Item{}
 		weights := map[string]bucket{}
+		engagement := accountRow(a)
 		for _, d := range a.Days {
 			if d.Date < first || d.State != "ok" {
 				continue
+			}
+			if f.AllowedAppIDs != nil && d.stale() {
+				r.State, r.Message = "delayed", "部分日期沿用上次成功数据"
 			}
 			if kind == "engagement" && d.Kind == "mp" {
 				for name, den := range map[string]string{"stay_time_uv": "mp_visit_uv_daily_avg", "stay_time_session": "mp_session_cnt", "visit_depth": "mp_session_cnt"} {
 					if value, ok := d.Values[name]; ok {
 						b := weights[name]
 						b.add(value, d.Values[den])
+						if f.AllowedAppIDs != nil && d.Values[den] > 0 {
+							engagement.observe(name, a.AppID, d.Date, first)
+						}
 						weights[name] = b
 					}
 				}
@@ -423,6 +471,11 @@ func topics(f Filter, kind string, accounts []Account) Result {
 			for _, i := range d.Groups[kind] {
 				if kind == "articles" {
 					i.AppID = a.AppID
+					if f.AllowedAppIDs != nil {
+						for k := range i.Values {
+							i.observe(k, a.AppID, d.Date, first)
+						}
+					}
 					r.Items = append(r.Items, i)
 					continue
 				}
@@ -434,6 +487,9 @@ func topics(f Filter, kind string, accounts []Account) Result {
 					item.Labels = maps.Clone(i.Labels)
 				}
 				for key, v := range i.Values {
+					if f.AllowedAppIDs != nil && key != "days" && (key != "stay" || i.Values["pv"] > 0) {
+						item.observe(key, a.AppID, d.Date, first)
+					}
 					switch key {
 					case "days":
 						item.Values[key] = v
@@ -449,7 +505,7 @@ func topics(f Filter, kind string, accounts []Account) Result {
 			}
 		}
 		if kind == "engagement" && len(weights) > 0 {
-			item := accountRow(a)
+			item := engagement
 			for k, b := range weights {
 				put(item.Values, k, b.average())
 			}
@@ -459,8 +515,11 @@ func topics(f Filter, kind string, accounts []Account) Result {
 			if b, ok := weights[item.ID]; ok {
 				put(item.Values, "stay", b.average())
 			}
-			if denom := item.Values["base"]; denom > 0 {
-				item.Values["rate"] = 100 * item.Values["count"] / denom
+			if count, ok := item.Values["count"]; (ok || f.AllowedAppIDs == nil) && item.Values["base"] > 0 {
+				item.Values["rate"] = 100 * count / item.Values["base"]
+				if f.AllowedAppIDs != nil {
+					item.Samples["rate"] = item.Samples["count"]
+				}
 			}
 			r.Items = append(r.Items, item)
 		}

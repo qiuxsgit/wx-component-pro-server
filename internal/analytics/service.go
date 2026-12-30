@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -157,11 +158,31 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 	if err := f.validate(route); err != nil {
 		return Result{}, err
 	}
+	scoped := f.AllowedAppIDs != nil
+	if scoped && route == "sync" {
+		return Result{}, tenant.ErrForbidden
+	}
 	rows, err := s.Store.Accounts(ctx, f)
+	if scoped && errors.Is(err, tenant.ErrNotFound) {
+		return Result{}, tenant.ErrForbidden
+	}
 	if err != nil {
 		return Result{}, err
 	}
 	accounts := slices.DeleteFunc(rows, func(a Account) bool { return !f.visible(a, route) })
+	if scoped {
+		allowed := make(map[string]bool, len(f.AllowedAppIDs))
+		for _, id := range f.AllowedAppIDs {
+			allowed[id] = true
+		}
+		accounts = slices.DeleteFunc(accounts, func(a Account) bool {
+			if !allowed[a.AppID] || f.AppID != "" && f.AppID != a.AppID {
+				return true
+			}
+			delete(allowed, a.AppID)
+			return false
+		})
+	}
 	if len(accounts) == 0 && f.AppID != "" {
 		return Result{}, tenant.ErrForbidden
 	}
@@ -189,7 +210,7 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 			}
 		}
 	}
-	if route == "ads/inventory" {
+	if route == "ads/inventory" || scoped && route == "portrait" {
 		begin = f.End
 	}
 	if f.publisher {
@@ -199,39 +220,85 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 			}
 		}
 	}
-	if err := read(ctx, accounts, readKinds, begin, f.End); err != nil {
-		return Result{}, err
+	if len(accounts) > 0 {
+		if err := read(ctx, accounts, readKinds, begin, f.End); err != nil {
+			return Result{}, err
+		}
 	}
+	targetTotal := len(accounts)
 	details := route == "sync/accounts"
 	for i := range accounts {
 		a := &accounts[i]
 		a.publisher = f.publisher
 		a.Days = slices.Clone(a.Days)
+		if scoped {
+			a.Days = slices.DeleteFunc(a.Days, func(d Day) bool {
+				return !slices.Contains(readKinds, d.Kind) || d.Date < begin || d.Date > f.End || !a.permits(d.Kind)
+			})
+			for j, d := range a.Days {
+				a.Days[j].Message = safeIssue(d)
+			}
+		}
 		if f.publisher {
 			for j := range a.Days {
 				a.Days[j].Kind = strings.TrimPrefix(a.Days[j].Kind, "publisher_")
 			}
 		}
 		if !details {
-			a.excludeDenied()
+			a.excludeDenied(scoped && status)
 		}
 	}
 	if !details {
 		accounts = slices.DeleteFunc(accounts, func(a Account) bool {
+			if scoped && route == "ads/efficiency" {
+				return !a.permits("ads") || !a.permits("mp")
+			}
 			if strings.HasPrefix(route, "ads/") {
 				return !a.permits(kinds[0])
 			}
 			return !slices.ContainsFunc(kinds, a.permits)
 		})
-		if len(accounts) == 0 {
+		if len(accounts) == 0 && !status {
+			if scoped && f.AppID != "" {
+				return Result{}, tenant.ErrForbidden
+			}
+			if scoped && (f.Source != "" || f.Slot != "" || f.ID != "") {
+				return Result{}, ErrInput
+			}
 			return Result{State: "empty", End: f.End, Items: []Item{}}, nil
 		}
 	}
 	if status {
-		return s.status(ctx, f, accounts, kinds, details)
+		r, err := s.status(ctx, f, accounts, kinds, details)
+		if scoped {
+			r.TargetTotal = targetTotal
+		}
+		return r, err
 	}
 
+	if scoped && (route == "sources/trend" || route == "sources/accounts") {
+		rows := sources(f, "sources/comparison", accounts).Items
+		if !slices.ContainsFunc(rows, func(i Item) bool { return i.ID == f.Source }) {
+			return Result{}, ErrInput
+		}
+	}
 	result := report(f, route, accounts)
+	if scoped {
+		compactSamples(result.Samples)
+		for _, item := range result.Items {
+			compactSamples(item.Samples)
+		}
+		if f.Slot != "" && result.Total == 0 || result.missingTarget {
+			return Result{}, ErrInput
+		}
+		for _, a := range accounts {
+			for _, d := range a.Days {
+				if !d.Updated.IsZero() && d.Updated.Format(time.RFC3339) > result.UpdatedAt {
+					result.UpdatedAt = d.Updated.Format(time.RFC3339)
+				}
+			}
+		}
+	}
 	if len(accounts) == 1 && (result.State == "empty" || result.State == "partial" || result.State == "delayed") {
 		for _, d := range accounts[0].Days {
 			if d.Date != f.End || d.Message == "" {
@@ -251,7 +318,7 @@ func (s *Service) Query(ctx context.Context, f Filter, route string) (Result, er
 }
 
 // 只忽略该类数据最新一次明确的拒绝。空结果、缺日及暂时错误仍按原口径展示。
-func (a *Account) excludeDenied() {
+func (a *Account) excludeDenied(keepAuxiliary bool) {
 	latest := map[string]Day{}
 	for _, d := range a.Days {
 		if d.Date > latest[d.Kind].Date {
@@ -259,6 +326,9 @@ func (a *Account) excludeDenied() {
 		}
 	}
 	for k, d := range latest {
+		if keepAuxiliary && adKind(k) && k != "ads" {
+			continue
+		}
 		if d.State == "blocked" || d.Attempt == "blocked" {
 			if a.denied == nil {
 				a.denied = map[string]bool{}
@@ -267,6 +337,26 @@ func (a *Account) excludeDenied() {
 		}
 	}
 	a.Days = slices.DeleteFunc(a.Days, func(d Day) bool { return !a.permits(d.Kind) })
+}
+
+// MCP 不回传历史快照中的错误原文。
+func safeIssue(d Day) string {
+	if d.Message == "小程序尚未完成流量主签约" || d.Message == "未完成服务商代运营签约（微信 1735）" {
+		return issueMessage(d)
+	}
+	state := d.Attempt
+	if state == "" {
+		state = d.State
+	}
+	switch state {
+	case "error":
+		return "微信统计查询失败"
+	case "delayed":
+		return "微信统计暂未就绪"
+	case "blocked":
+		return "微信统计接口拒绝访问"
+	}
+	return ""
 }
 func issueMessage(d Day) string {
 	if d.Message == "小程序尚未完成流量主签约" {
@@ -291,6 +381,9 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 			row.Kind = "oa"
 		}
 		expected, complete, empty := 0, 0, 0
+		labeled := details && f.AllowedAppIDs != nil
+		checked := map[string]int{}
+		issues := map[string]Day{}
 		for _, k := range kinds {
 			if a.permits(k) {
 				expected += 2 * f.Days
@@ -316,6 +409,9 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 						label = "结算记录"
 					}
 					auxiliary = label + " · " + issueMessage(d)
+					if labeled {
+						row.Labels[d.Kind] = attempt
+					}
 				}
 				continue
 			}
@@ -326,18 +422,45 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 				r.UpdatedAt = d.Updated.Format(time.RFC3339)
 			}
 			if d.confirmedEmpty() {
+				if labeled {
+					checked[d.Kind]++
+				}
 				empty++
 				continue
 			}
 			if d.State == "ok" && !d.stale() && hasCoreMetrics(d) {
+				if labeled {
+					checked[d.Kind]++
+				}
 				complete++
 				continue
 			}
 			if d.Attempt != "" {
 				d.State = d.Attempt
 			}
-			if (d.State == "error" || d.State == "blocked" || d.State == "delayed") && (d.Date > issue.Date || d.Date == issue.Date && d.State == "error") {
-				issue = d
+			if d.State == "error" || d.State == "blocked" || d.State == "delayed" {
+				if labeled && d.Date > issues[d.Kind].Date {
+					issues[d.Kind] = d
+				}
+				if d.Date > issue.Date || d.Date == issue.Date && d.State == "error" {
+					issue = d
+				}
+			}
+		}
+		if labeled {
+			for _, k := range kinds {
+				switch {
+				case !a.permits(k):
+					row.Labels[k] = "unauthorized"
+				case issues[k].State != "":
+					row.Labels[k] = issues[k].State
+				case checked[k] == 0:
+					row.Labels[k] = "empty"
+				case checked[k] < 2*f.Days:
+					row.Labels[k] = "partial"
+				default:
+					row.Labels[k] = "ok"
+				}
 			}
 		}
 		switch {
@@ -361,9 +484,13 @@ func (s *Service) status(ctx context.Context, f Filter, accounts []Account, kind
 		default:
 			row.State, row.Message = "partial", fmt.Sprintf("已查询 %d/%d 项日统计，%d 项无记录", complete+empty, expected, empty)
 		}
-		_, running, err := s.Cache.Get(ctx, lockKey(a))
-		if err != nil {
-			return r, err
+		var running bool
+		if f.AllowedAppIDs == nil {
+			var err error
+			_, running, err = s.Cache.Get(ctx, lockKey(a))
+			if err != nil {
+				return r, err
+			}
 		}
 		if running {
 			row.State = "running"

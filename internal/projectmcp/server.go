@@ -19,6 +19,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -195,6 +196,8 @@ func (t tool) handler(s *project.Store, logs *oplog.Repository, i project.Identi
 	}
 }
 
+func remoteOA(grant string) bool { return grant != oaStats && strings.HasPrefix(grant, "oa.") }
+
 func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Context) (string, error), options ...Services) http.Handler {
 	var deps Services
 	if len(options) > 0 {
@@ -215,19 +218,22 @@ func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Conte
 			http.Error(w, "invalid MCP token", http.StatusUnauthorized)
 			return
 		}
-		enableOA := false
-		if deps.OA != nil && deps.Origins != nil && slices.ContainsFunc(i.Grants, func(g string) bool { return strings.HasPrefix(g, "oa.") }) {
-			origins, err := deps.Origins(r.Context())
-			if err != nil {
-				http.Error(w, "公众号工作台地址暂不可用", http.StatusServiceUnavailable)
-				return
-			}
-			enableOA = origins.ValidForOA()
-		}
-		auth, err := loadAccess(r.Context(), s, i, enableOA)
+		auth, err := loadAccess(r.Context(), s, i, false)
 		if err != nil {
 			http.Error(w, "无法核验令牌权限", http.StatusServiceUnavailable)
 			return
+		}
+		if deps.AgencyAds != nil && slices.Contains(i.Grants, adStats) && auth.has(tenantperm.MPAdRevenueView) {
+			enabled, e := deps.AgencyAds(r.Context())
+			auth.agency = e == nil && enabled
+		}
+		if deps.OA != nil && deps.Origins != nil && slices.ContainsFunc(i.Grants, remoteOA) {
+			origins, e := deps.Origins(r.Context())
+			if e != nil && (deps.Analytics == nil || !auth.visible(syncStatus)) {
+				http.Error(w, "公众号工作台地址暂不可用", http.StatusServiceUnavailable)
+				return
+			}
+			auth.oa = e == nil && origins.ValidForOA()
 		}
 		var descriptions map[string]string
 		for _, names := range actions {

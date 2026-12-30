@@ -24,6 +24,7 @@ type Day struct {
 	State       string             `json:"state"`
 }
 type Item struct {
+	Samples     map[string]Sample  `json:"samples,omitempty"`
 	ID          string             `json:"id,omitempty"`
 	Name        string             `json:"name,omitempty"`
 	AppID       string             `json:"appid,omitempty"`
@@ -57,24 +58,29 @@ type Progress struct {
 	State     string `json:"state,omitempty"`
 }
 type Result struct {
-	Events    <-chan Progress `json:"-"`
-	State     string          `json:"state"`
-	Message   string          `json:"message,omitempty"`
-	End       string          `json:"end"`
-	UpdatedAt string          `json:"updated_at,omitempty"`
-	Blocked   int             `json:"blocked,omitempty"`
-	Queried   int             `json:"queried"`
-	Covered   int             `json:"covered"`
-	Total     int             `json:"total"`
-	Running   bool            `json:"running"`
-	Value     *float64        `json:"value"`
-	Previous  *float64        `json:"previous"`
-	Change    *float64        `json:"change"`
-	Points    []Point         `json:"points,omitempty"`
-	Items     []Item          `json:"items"`
+	missingTarget bool
+	TargetTotal   int               `json:"target_total,omitempty"`
+	Samples       map[string]Sample `json:"samples,omitempty"`
+	Events        <-chan Progress   `json:"-"`
+	State         string            `json:"state"`
+	Message       string            `json:"message,omitempty"`
+	End           string            `json:"end"`
+	UpdatedAt     string            `json:"updated_at,omitempty"`
+	Blocked       int               `json:"blocked,omitempty"`
+	Queried       int               `json:"queried"`
+	Covered       int               `json:"covered"`
+	Total         int               `json:"total"`
+	Running       bool              `json:"running"`
+	Value         *float64          `json:"value"`
+	Previous      *float64          `json:"previous"`
+	Change        *float64          `json:"change"`
+	Points        []Point           `json:"points,omitempty"`
+	Items         []Item            `json:"items"`
 }
 type Access struct{ MP, OA, Ads bool }
 type Filter struct {
+	// AllowedAppIDs 限制个人 MCP 的可读账号。nil 沿用看板范围，空切片不允许任何账号。
+	AllowedAppIDs []string
 	Access
 	publisher                                                      bool
 	TenantID, UserID, ProjectID                                    int64

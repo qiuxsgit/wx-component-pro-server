@@ -127,7 +127,7 @@ func (s *Store) SaveToken(ctx context.Context, a Actor, t *Token) (string, error
 			resources = append(resources, mcpgrant.Resource{Type: "authorizer", Key: app})
 		}
 	}
-	if slices.Contains(t.Grants, "project.read") {
+	if slices.Contains(t.Grants, "project.read") || slices.Contains(t.Grants, "analytics.project_filter") {
 		if t.All {
 			resources = append(resources, mcpgrant.Resource{Type: "project", Key: "*"})
 		} else {
@@ -182,6 +182,44 @@ func (s *Store) SaveToken(ctx context.Context, a Actor, t *Token) (string, error
 	}
 	t.ID = tokenID
 	return secret, nil
+}
+
+type AnalyticsProject struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AnalyticsProjects lists filter choices without loading files, members or account links.
+func (s *Store) AnalyticsProjects(ctx context.Context, i Identity) ([]AnalyticsProject, error) {
+	out := []AnalyticsProject{}
+	if !slices.Contains(i.Grants, "analytics.project_filter") || !i.All && len(i.ProjectIDs) == 0 {
+		return out, nil
+	}
+	query := "SELECT p.id,p.name FROM workspace_project p WHERE p.tenant_id=? AND EXISTS(SELECT 1" + actorSQL + allowedSQL + assignedSQL + ")"
+	args := []any{i.TenantID, i.TenantID, i.UserID, tenantperm.ProjectRead}
+	if !i.All {
+		query += " AND p.id IN (?" + strings.Repeat(",?", len(i.ProjectIDs)-1) + ")"
+		for _, id := range i.ProjectIDs {
+			pid, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				return nil, ErrInput
+			}
+			args = append(args, pid)
+		}
+	}
+	rows, err := s.DB.QueryContext(ctx, query+" ORDER BY p.name,p.id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // Read-only cursor.
+	for rows.Next() {
+		var p AnalyticsProject
+		if err = rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func changed(res sql.Result, err error) error {

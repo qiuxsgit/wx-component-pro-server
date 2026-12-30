@@ -186,11 +186,11 @@ func run() error {
 
 	creditService := aicredit.NewService(credits, models)
 	images := &imagejob.Service{DB: db, IDs: ids, Models: models, Credits: creditService, Binding: registry.AuthorizerRepo().OABinding, Storage: imageStorage(settings)}
-	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev}
 	stats := &analytics.Service{Store: &analytics.Repository{DB: db, IDs: ids}, Cache: mc, Tokens: registry.AuthorizerTokenProvider(), Client: wxopen.NewClient()}
 	if oa != nil {
 		stats.OA = oa
 	}
+	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev, Analytics: stats, AgencyAds: settings.AgencyAdsEnabled}
 	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts, oa, stats)
 	if err != nil {
 		return err

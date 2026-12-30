@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/analytics"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
@@ -24,10 +25,12 @@ import (
 )
 
 type Services struct {
-	OA      *oaclient.Client
-	Cache   cache.Cache
-	Origins func(context.Context) (platformsetting.ConsoleOrigins, error)
-	MP      func(context.Context) (*mpdev.Service, error)
+	Analytics *analytics.Service
+	AgencyAds func(context.Context) (bool, error)
+	OA        *oaclient.Client
+	Cache     cache.Cache
+	Origins   func(context.Context) (platformsetting.ConsoleOrigins, error)
+	MP        func(context.Context) (*mpdev.Service, error)
 }
 type arguments struct {
 	AppID     string `json:"appid"`
@@ -50,19 +53,33 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 		if len(raw) == 0 {
 			raw = json.RawMessage("{}")
 		}
-		_, err := parseExtra(name, raw)
-		if json.Unmarshal(raw, &in) != nil || in.Limit < 0 || in.Limit > 50 || in.Offset < 0 || in.Offset > 1000000 || in.Privacy < 0 || in.Privacy > 2 {
-			err = project.ErrInput
-		}
-		if in.Limit == 0 {
-			in.Limit = 20
-		}
-		t, _ := a.account(in.AppID)
+		var t target
 		var value any
-		if err == nil {
-			err = a.authorizeArgs(name, t, raw)
+		var err error
+		_, stats := statTools[name]
+		if stats {
+			var q statQuery
+			q, err = a.statRequest(name, raw)
+			if err == nil {
+				value, err = d.queryStats(ctx, s, i, q)
+				if err == nil {
+					t.AppID = q.filter.AppID
+				}
+			}
+		} else {
+			_, err = parseExtra(name, raw)
+			if json.Unmarshal(raw, &in) != nil || in.Limit < 0 || in.Limit > 50 || in.Offset < 0 || in.Offset > 1000000 || in.Privacy < 0 || in.Privacy > 2 {
+				err = project.ErrInput
+			}
+			if in.Limit == 0 {
+				in.Limit = 20
+			}
+			t, _ = a.account(in.AppID)
+			if err == nil {
+				err = a.authorizeArgs(name, t, raw)
+			}
 		}
-		if err == nil {
+		if err == nil && !stats {
 			switch {
 			case name == "get_mcp_operation_result":
 				value, err = d.result(ctx, i, a, raw)
@@ -72,7 +89,7 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 				value, err = projectChange(ctx, s, i, name, raw)
 			case name == "get_mp_trial_qrcode":
 				value, err = d.qrcode(ctx, t.AppID, raw)
-			case strings.HasPrefix(grantFor(name), "oa."):
+			case remoteOA(grantFor(name)):
 				value, err = d.oaCall(ctx, i, t, name, raw, in, requestID)
 			default:
 				value, err = d.query(ctx, s, i, a, name, t, in)
@@ -192,7 +209,7 @@ func CheckOA(ctx context.Context, s *project.Store, id int64, version int, actor
 	if err != nil {
 		return err
 	}
-	if i.Version != version || i.Actor != actor || !strings.HasPrefix(grantFor(name), "oa.") {
+	if i.Version != version || i.Actor != actor || !remoteOA(grantFor(name)) {
 		return tenant.ErrForbidden
 	}
 	a, err := loadAccess(ctx, s, i, true)
