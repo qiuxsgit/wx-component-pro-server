@@ -14,6 +14,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminapi"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
@@ -183,8 +184,11 @@ func (a *API) sendMP(c *gin.Context, in sendInput, tid, id int64) (mpdev.Message
 func (a *API) sendOA(c *gin.Context, in sendInput, tid, id int64) (oaclient.MessageResult, error) {
 	ctx := c.Request.Context()
 	binding, err := a.deps.OA.Profiles.OABinding(ctx, tid, in.AppID)
-	if err != nil {
+	if errors.Is(err, authorizer.ErrNotFound) {
 		return oaclient.MessageResult{}, tenant.ErrForbidden
+	}
+	if err != nil {
+		return oaclient.MessageResult{}, err
 	}
 	req := oaclient.MessageRequest{TenantID: tid, ActorID: id, Source: "access_key", Kind: in.Kind, Action: "send", AppID: in.AppID, Binding: binding}
 	payload := gin.H{"touser": in.ToUser, "template_id": in.TemplateID, "data": in.Data}

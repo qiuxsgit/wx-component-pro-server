@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,8 @@ import (
 )
 
 type sendProbe struct {
+	*oaTestStores
+	bindingErr error
 	AccessKeyStore
 	LogStore
 	enc                 string
@@ -34,6 +37,13 @@ type sendProbe struct {
 	r                   *gin.Engine
 	calls               atomic.Int32
 	invalidations       int
+}
+
+func (p *sendProbe) OABinding(ctx context.Context, tid int64, app string) (string, error) {
+	if p.bindingErr != nil {
+		return "", p.bindingErr
+	}
+	return p.oaTestStores.OABinding(ctx, tid, app)
 }
 
 func (p *sendProbe) Append(_ context.Context, r oplog.Record) error {
@@ -110,7 +120,7 @@ func newSendProbe(t *testing.T, reply string) *sendProbe {
 	}))
 	t.Cleanup(srv.Close)
 	client, _ := oaclient.New(srv.URL, "ak_test", strings.Repeat("a", 32))
-	profiles := &oaTestStores{row: authorizer.Profile{AppID: "wxA", AccountType: 1}, binding: "42"}
+	p.oaTestStores = &oaTestStores{row: authorizer.Profile{AppID: "wxA", AccountType: 1}, binding: "42"}
 	mini := mpdev.NewService(mpdev.Deps{
 		Profiles:  &oaTestStores{row: authorizer.Profile{AppID: "wxM", AccountType: 2, AuthStatus: 1, FuncIDs: []int{18}}},
 		AuthToken: p, Subscribe: wxopen.NewClient(wxopen.WithBaseURL(srv.URL)),
@@ -118,7 +128,7 @@ func newSendProbe(t *testing.T, reply string) *sendProbe {
 	})
 	a := New(Deps{
 		KeyBox: box, Cache: cache.NewLocal(), AccessKeys: p, Oplog: p,
-		Logger: slog.New(slog.NewTextHandler(&p.logs, nil)), OA: OAIntegration{Profiles: profiles}, OAMessages: client,
+		Logger: slog.New(slog.NewTextHandler(&p.logs, nil)), OA: OAIntegration{Profiles: p}, OAMessages: client,
 		MPDev: func(context.Context) (*mpdev.Service, error) { return mini, nil },
 	})
 	a.Register(p.r.Group("/api/v1"))
@@ -228,6 +238,24 @@ func TestMessageAudit(t *testing.T) {
 			if strings.Contains(string(data)+p.logs.String()+res, secret) {
 				t.Fatal("sensitive data leaked")
 			}
+		}
+	}
+}
+
+func TestSendMessageBindingFailure(t *testing.T) {
+	p := newSendProbe(t, "retry")
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{authorizer.ErrNotFound, 40301},
+		{errors.New("private database error"), 50200},
+	} {
+		p.bindingErr = tc.err
+		body := p.run(t, signedSend(t, oaBody), tc.code/100)
+		var res response
+		if json.Unmarshal([]byte(body), &res) != nil || res.SubCode != tc.code || strings.Contains(body, "private") || p.calls.Load() != 0 {
+			t.Fatal(body, p.calls.Load())
 		}
 	}
 }

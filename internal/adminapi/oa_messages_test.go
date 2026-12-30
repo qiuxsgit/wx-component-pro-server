@@ -2,6 +2,7 @@ package adminapi_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -57,8 +58,12 @@ func TestAdminOAMessages(t *testing.T) {
 		m.ExpectQuery("SELECT a.tenant_bound_at").WithArgs("wxA", "wxA", tid).WillReturnRows(rows)
 	}
 	binding(9)
-	if e := decode(t, doAuthed(r, "GET", base+"template-messages/targets?tenant_id=9", "")); e.Code != 403 || calls != 0 {
+	if e := decode(t, doAuthed(r, "GET", base+"template-messages/targets?tenant_id=9", "")); e.SubCode != 40301 || calls != 0 {
 		t.Fatal(e)
+	}
+	m.ExpectQuery("SELECT a.tenant_bound_at").WithArgs("wxA", "wxA", 7).WillReturnError(errors.New("private database error"))
+	if e := decode(t, doAuthed(r, "GET", base+"template-messages/targets?tenant_id=7", "")); e.SubCode != 50200 || strings.Contains(e.Message, "private") || calls != 0 {
+		t.Fatal(e, calls)
 	}
 	binding(7)
 	if e := decode(t, doAuthed(r, "GET", base+"subscription-notices/public-templates?tenant_id=7&category_id=5", "")); e.Code != 200 {

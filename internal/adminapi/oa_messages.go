@@ -2,6 +2,7 @@ package adminapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/adminsession"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
@@ -53,8 +55,12 @@ func (a *API) oaMessage(c *gin.Context, kind, action string) {
 	}
 	ctx := c.Request.Context()
 	binding, err := a.d.Profiles.OABinding(ctx, tid, app)
-	if err != nil {
+	if errors.Is(err, authorizer.ErrNotFound) {
 		httpx.ErrorS(c, httpx.SubForbidden, "请核对服务号授权及工作空间归属")
+		return
+	}
+	if err != nil {
+		httpx.ErrorS(c, 50200, "暂时无法核对服务号归属，请稍后重试")
 		return
 	}
 	oplog.SetTarget(c, oplog.Target{TenantID: &tid, AppID: app})
