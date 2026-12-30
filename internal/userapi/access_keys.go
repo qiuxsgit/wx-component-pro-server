@@ -58,26 +58,35 @@ func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
 }
 
 func (a *API) listAccessKeys(c *gin.Context) {
-	enabled, err := a.deps.AccessKeys.KeyPoliciesEnabled(c.Request.Context())
+	ctx, store := c.Request.Context(), a.deps.AccessKeys
+	enabled, err := store.KeyPoliciesEnabled(ctx)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	if enabled {
-		catalog, err := a.deps.AccessKeys.KeyCatalog(c.Request.Context(), workspaceKeyActor(c))
+	if !enabled {
+		keys, err := store.ListAccessKeys(ctx, tenantID(c))
 		if err != nil {
 			fail(c, err)
 			return
 		}
-		httpx.OK(c, gin.H{"policies_enabled": true, "items": catalog.Keys})
-		return
+		// 切换为单向操作。旧列表读取期间若已启用策略，丢弃旧投影并按新模式重读。
+		enabled, err = store.KeyPoliciesEnabled(ctx)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		if !enabled {
+			httpx.OK(c, gin.H{"items": keys})
+			return
+		}
 	}
-	keys, err := a.deps.AccessKeys.ListAccessKeys(c.Request.Context(), tenantID(c))
+	catalog, err := store.KeyCatalog(ctx, workspaceKeyActor(c))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	httpx.OK(c, gin.H{"items": keys})
+	httpx.OK(c, gin.H{"policies_enabled": true, "items": catalog.Keys})
 }
 
 func (a *API) issueWorkspaceKey(c *gin.Context, public []byte) (string, string, []byte, bool) {

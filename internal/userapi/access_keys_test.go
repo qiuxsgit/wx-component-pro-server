@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/account"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"github.com/gin-gonic/gin"
 )
@@ -100,5 +101,31 @@ func TestAccessKeyUnionIDOptIn(t *testing.T) {
 		if store.saved == nil || store.saved.AllowUnionID != tc.want {
 			t.Fatal(tc)
 		}
+	}
+}
+
+type keyModeProbe struct {
+	AccessKeyStore
+	enabled bool
+}
+
+func (p *keyModeProbe) KeyPoliciesEnabled(context.Context) (bool, error) { return p.enabled, nil }
+func (p *keyModeProbe) ListAccessKeys(context.Context, int64) ([]tenant.AccessKey, error) {
+	p.enabled = true
+	return []tenant.AccessKey{{ID: 1}}, nil
+}
+func (p *keyModeProbe) KeyCatalog(context.Context, tenant.KeyActor) (tenant.KeyCatalog, error) {
+	return tenant.KeyCatalog{Keys: []tenant.PolicyKey{{ID: 1, Bindings: []tenant.KeyBinding{}}}}, nil
+}
+
+func TestAccessKeyListModeSwitch(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set(userKey, &account.Account{ID: 1})
+	c.Set("tenant.membership", &tenant.Membership{Tenant: tenant.Tenant{ID: 17}})
+	c.Request = httptest.NewRequest("GET", "/", nil)
+	New(Deps{AccessKeys: &keyModeProbe{}}).listAccessKeys(c)
+	if !strings.Contains(w.Body.String(), `"policies_enabled":true`) || !strings.Contains(w.Body.String(), `"bindings":[]`) || strings.Contains(w.Body.String(), "allow_unionid") {
+		t.Fatal("legacy response after switch")
 	}
 }

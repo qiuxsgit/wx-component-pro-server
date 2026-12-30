@@ -187,10 +187,11 @@ func (w *keyWorkspace) loadPolicies(ctx context.Context, tx *sql.Tx, tid int64) 
 }
 
 func (w *keyWorkspace) loadKeys(ctx context.Context, tx *sql.Tx, tid int64) error {
+	// 下方按完整代码分组，字节序保证排序规则等价的不同代码不会交错。
 	rows, err := tx.QueryContext(ctx, `SELECT k.id,k.name,IF(?,k.access_key,''),k.version,k.expires_at,k.revoked_at,k.created_at,p.code,b.authorizer_appid
 		FROM tenant_access_key k LEFT JOIN access_key_policy_binding b ON b.key_id=k.id
 		LEFT JOIN access_key_policy p ON p.id=b.policy_id AND ((p.tenant_id=-1 AND p.kind='system') OR (p.tenant_id=k.tenant_id AND p.kind IN ('custom','legacy')))
-		WHERE k.tenant_id=? ORDER BY k.created_at DESC,k.access_key,p.code,b.authorizer_appid FOR SHARE`, w.scope == nil, tid)
+		WHERE k.tenant_id=? ORDER BY k.created_at DESC,k.access_key,BINARY p.code,b.authorizer_appid FOR SHARE`, w.scope == nil, tid)
 	if err != nil {
 		return err
 	}

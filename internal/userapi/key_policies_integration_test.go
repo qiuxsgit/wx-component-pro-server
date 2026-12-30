@@ -301,3 +301,27 @@ func TestKeyBindingConflictScope(t *testing.T) {
 		t.Fatal("B also restored")
 	}
 }
+
+func TestKeyBindingConflictCollation(t *testing.T) {
+	f := newPolicyFixture(t)
+	// 全角 T 在 MySQL 的 utf8mb4_0900_as_ci 下与 ASCII T 排序相等，但策略代码精确匹配。
+	testdb.Exec(t, f.db, "UPDATE authorizer SET appid='wxC',tenant_id=940982 WHERE id=-984")
+	f.call("POST", policies, `{"code":"ＴokenAccess",`+denyFields+"}", 201)
+	const denyB = `{"policy_code":"ＴokenAccess","appids":["wxB"]}`
+	id := f.create(t, `{"policy_code":"TokenAccess","appids":["wxA","wxC"]},`+denyB)
+	keyID, _ := strconv.ParseInt(id, 10, 64)
+	body, impact := f.preview(t, `"mode":"replace","key_id":"`+id+`"`, `"name":"x","version":1,"bindings":[{"policy_code":"TokenAccess","appids":["wxC"]},`+denyB+"]")
+	if !strings.Contains(impact, `"removed":["wechat:GetAccessToken"]`) {
+		t.Fatal("preview did not remove A")
+	}
+	f.call("PUT", keysPath+"/"+id, body, 200)
+	if err := f.repo.CheckKeyAction(t.Context(), 940982, keyID, "wxA", tenant.KeyGetAccessToken); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("A still has token access", err)
+	}
+	if err := f.repo.CheckKeyAction(t.Context(), 940982, keyID, "wxC", tenant.KeyGetAccessToken); err != nil {
+		t.Fatal("C lost token access", err)
+	}
+	if !strings.Contains(f.call("GET", policies+"/ＴokenAccess", "", 200), `"appids":["wxB"]`) {
+		t.Fatal("lost B binding")
+	}
+}
