@@ -4,8 +4,9 @@ package oplog
 import "time"
 
 const (
-	ActorPlatform = 1
-	ActorTenant   = 2
+	ActorPlatform  = 1
+	ActorTenant    = 2
+	ActorAccessKey = 3
 
 	ResultFailure = 0
 	ResultSuccess = 1

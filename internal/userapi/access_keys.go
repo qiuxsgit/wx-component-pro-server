@@ -30,6 +30,7 @@ type AccessKeyStore interface {
 	SaveAccessKey(context.Context, int64, *tenant.AccessKey, string) error
 	RevokeAccessKey(context.Context, int64, int64) error
 	CheckCode2SessionKey(context.Context, string, string) (int64, int64, string, error)
+	CheckMessageKey(context.Context, string, string, string) (int64, int64, string, error)
 	CheckUnionIDKey(context.Context, string, string) (int64, int64, string, error)
 	CheckAccessKey(context.Context, string, string) (int64, string, error)
 }
@@ -112,7 +113,12 @@ func (a *API) saveAccessKey(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	oplog.SetDetail(c, gin.H{"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "allow_unionid": k.AllowUnionID, "allow_code2session": k.AllowCode2Session, "expires_at": k.ExpiresAt})
+	oplog.SetDetail(c, gin.H{
+		"key_id": strconv.FormatInt(k.ID, 10), "appids": k.AppIDs, "expires_at": k.ExpiresAt,
+		"allow_unionid": k.AllowUnionID, "allow_code2session": k.AllowCode2Session,
+		"allow_subscribe_send": k.AllowSubscribeSend, "allow_oa_subscribe_send": k.AllowOASubscribeSend,
+		"allow_oa_template_send": k.AllowOATemplateSend,
+	})
 	if serverPublicKey != nil {
 		httpx.Created(c, gin.H{"id": strconv.FormatInt(k.ID, 10), "access_key": k.Key, "server_public_key": serverPublicKey})
 		return

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -195,8 +196,12 @@ func TestWorkspaceAccessKeys(t *testing.T) {
 	bad := k
 	bad.Secret = k2.Secret
 	exchange(bad, "wxkey1", 401)
-	const edit = `{"name":"订单","appids":["wxkey1"],"expires_at":"2099-01-01T00:00:00Z","version":1}`
+	const edit = `{"name":"订单","appids":["wxkey1"],"expires_at":"2099-01-01T00:00:00Z","version":1,"allow_subscribe_send":true,"allow_oa_template_send":true}`
 	manage("PUT", "/"+k.ID, edit, 200)
+	detail := f.logs.rows[len(f.logs.rows)-1].Detail
+	if detail["allow_subscribe_send"] != true || detail["allow_oa_subscribe_send"] != false || detail["allow_oa_template_send"] != true {
+		t.Fatal("missing message opt-ins in audit")
+	}
 	manage("PUT", "/"+k.ID, edit, 409)
 	exchange(k, "wxkey2", 403)
 	exchange(k2, "wxkey2", 200)
@@ -227,4 +232,90 @@ func TestWorkspaceAccessKeys(t *testing.T) {
 	if len(tokens.audit) == 0 || strings.Contains(string(logs), k.Secret) || strings.Contains(string(logs), "issued-") {
 		t.Fatal("unsafe audit")
 	}
+}
+
+func TestMessageKeyScopeAndTargets(t *testing.T) {
+	db := testdb.Open(t)
+	ctx := t.Context()
+	repo := tenant.NewRepository(db, testdb.IDGen(t, db, "tenant_access_key", "access_key_authorizer"))
+	exec := func(q string, args ...any) { t.Helper(); testdb.Exec(t, db, q, args...) }
+	const tid = 940971
+	const uid = 940972
+	exec("INSERT INTO tenant(id,name,owner_account_id,created_at,updated_at) VALUES(940971,'messages',1,NOW(),NOW())")
+	t.Cleanup(func() {
+		exec("DELETE FROM access_key_authorizer WHERE key_id IN (SELECT id FROM tenant_access_key WHERE tenant_id=940971)")
+		for _, table := range []string{"tenant_access_key", "member_authorizer", "tenant_member"} {
+			exec("DELETE FROM " + table + " WHERE tenant_id=940971")
+		}
+		exec("DELETE FROM authorizer WHERE id IN (-971,-972,-973)")
+		exec("DELETE FROM account WHERE id=940972")
+		exec("DELETE FROM admin_user WHERE id=940973")
+		exec("DELETE FROM tenant WHERE id=940971")
+	})
+	exec("INSERT INTO account(id,phone,created_at,updated_at) VALUES(940972,'19900400972',NOW(),NOW())")
+	exec("INSERT INTO admin_user(id,username,password_hash,created_at,updated_at) VALUES(940973,'msgtest','',NOW(),NOW())")
+	exec("INSERT INTO tenant_member VALUES(-971,940971,940972,3,NOW(),NOW())")
+	exec("INSERT INTO member_authorizer VALUES(-971,940971,940972,'wxTarget',NOW(),NOW())")
+	exec(`INSERT INTO authorizer(id,appid,tenant_id,account_type,tenant_bound_at,created_at,updated_at)
+ VALUES(-971,'wxTarget',940971,2,NOW(),NOW(),NOW()),(-972,'wxOtherMP',940971,2,NOW(),NOW(),NOW()),(-973,'wxOA',940971,1,NOW(),NOW(),NOW())`)
+	exec(`UPDATE authorizer SET service_type=2,raw_info='{"verify_type_info":{"id":0}}' WHERE id=-973`)
+	k := tenant.AccessKey{Key: "ak_msg", AccessKeyConfig: tenant.AccessKeyConfig{Name: "msg", AppIDs: []string{"wxTarget", "wxOA"}}}
+	for v, enabled := range []string{"", "mp_subscribe", "oa_template", "oa_subscribe"} {
+		k.Version = v
+		k.AllowSubscribeSend = enabled == "mp_subscribe"
+		k.AllowOASubscribeSend = enabled == "oa_subscribe"
+		k.AllowOATemplateSend = enabled == "oa_template"
+		if err := repo.SaveAccessKey(ctx, tid, &k, "sealed"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := repo.CheckAccessKey(ctx, k.Key, "wxTarget"); err != nil {
+			t.Fatal(err)
+		}
+		for kind, app := range map[string]string{"mp_subscribe": "wxTarget", "oa_template": "wxOA", "oa_subscribe": "wxOA"} {
+			_, _, _, err := repo.CheckMessageKey(ctx, k.Key, app, kind)
+			idErr := repo.CheckMessageKeyID(ctx, tid, k.ID, app, kind)
+			if (err == nil) != (kind == enabled) || (idErr == nil) != (kind == enabled) {
+				t.Fatalf("enabled=%s kind=%s err=%v idErr=%v", enabled, kind, err, idErr)
+			}
+		}
+	}
+	member, err := repo.ListMessageTargets(ctx, tid, uid)
+	if err != nil || len(member) != 1 || member[0].AppID != "wxTarget" {
+		t.Fatal(member, err)
+	}
+	platform, err := repo.ListPlatformMessageTargets(ctx, tid, 940973)
+	if err != nil || len(platform) != 2 {
+		t.Fatal(platform, err)
+	}
+	target, err := repo.KeyMessageTarget(ctx, tid, k.ID, "wxTarget")
+	if err != nil || target != member[0] {
+		t.Fatal(target, err)
+	}
+	denied := func(err error) {
+		t.Helper()
+		if !errors.Is(err, tenant.ErrForbidden) {
+			t.Fatalf("expected denied, got %v", err)
+		}
+	}
+	_, err = repo.KeyMessageTarget(ctx, tid, k.ID, "wxOtherMP")
+	denied(err)
+	denied(repo.CheckMessageKeyID(ctx, tid+1, k.ID, "wxOA", "oa_subscribe"))
+	exec("UPDATE authorizer SET tenant_id=940970 WHERE id=-971")
+	denied(repo.CheckMessageTarget(ctx, tid, uid, target.AppID, target.Ownership))
+	exec("UPDATE authorizer SET tenant_id=940971,tenant_bound_at=tenant_bound_at+INTERVAL 1 MICROSECOND WHERE id=-971")
+	denied(repo.CheckMessageTarget(ctx, tid, uid, target.AppID, target.Ownership))
+	denied(repo.CheckPlatformMessageTarget(ctx, tid, 940973, target.AppID, target.Ownership))
+	denied(repo.CheckKeyMessageTarget(ctx, tid, k.ID, target.AppID, target.Ownership))
+	exec("UPDATE authorizer SET auth_status=0 WHERE id=-971")
+	_, err = repo.KeyMessageTarget(ctx, tid, k.ID, "wxTarget")
+	denied(err)
+	exec("UPDATE tenant_access_key SET expires_at=NOW()-INTERVAL 1 DAY WHERE id=?", k.ID)
+	_, _, _, err = repo.CheckMessageKey(ctx, k.Key, "wxOA", "oa_subscribe")
+	denied(err)
+	exec("UPDATE tenant_access_key SET expires_at=NULL WHERE id=?", k.ID)
+	if err := repo.RevokeAccessKey(ctx, tid, k.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = repo.CheckMessageKey(ctx, k.Key, "wxOA", "oa_subscribe")
+	denied(err)
 }

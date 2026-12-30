@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 39 {
-		t.Errorf("清单有 %d 项，want 39", len(seen))
+	if len(seen) != 45 {
+		t.Errorf("清单有 %d 项，want 45", len(seen))
 	}
 }
 
@@ -182,5 +182,20 @@ func TestFilingPermissions(t *testing.T) {
 	}
 	if _, err := tenantperm.Normalize(tenantperm.RoleAdmin, both[1:]); !errors.Is(err, tenantperm.ErrNotGrantable) {
 		t.Fatalf("delete without view: %v", err)
+	}
+}
+
+func TestMessageGrants(t *testing.T) {
+	for _, k := range []tenantperm.Key{"mp.subscribe.manage", "mp.subscribe.send", "oa.subscribe.manage", "oa.subscribe.send", "oa.template.manage", "oa.template.send"} {
+		p, ok := tenantperm.Lookup(k)
+		if !ok || p.DefaultAdmin || p.DefaultUser {
+			t.Errorf("expected owner-only default %s", k)
+		}
+		for _, role := range []tenantperm.Role{tenantperm.RoleAdmin, tenantperm.RoleUser} {
+			got, err := tenantperm.Normalize(role, []tenantperm.Key{k})
+			if err != nil || len(got) != 1 || got[0] != k {
+				t.Errorf("independent grant %s to %v: %v", k, role, err)
+			}
+		}
 	}
 }

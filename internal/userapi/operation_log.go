@@ -13,7 +13,7 @@ import (
 
 func (a *API) operationLog(c *gin.Context) {
 	var q struct {
-		ActorType int       `form:"actor_type" binding:"oneof=0 1 2"`
+		ActorType int       `form:"actor_type" binding:"oneof=0 1 2 3"`
 		ActorID   string    `form:"actor_id"`
 		AppID     string    `form:"authorizer_appid"`
 		From      time.Time `form:"from"`

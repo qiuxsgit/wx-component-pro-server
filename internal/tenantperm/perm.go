@@ -79,6 +79,12 @@ const (
 	MPProfileManage         Key = "mp.profile.manage"
 	MPCategoryManage        Key = "mp.category.manage"
 	MPFilingManage          Key = "mp.filing.manage"
+	MPSubscribeManage       Key = "mp.subscribe.manage"
+	MPSubscribeSend         Key = "mp.subscribe.send"
+	OASubscribeManage       Key = "oa.subscribe.manage"
+	OASubscribeSend         Key = "oa.subscribe.send"
+	OATemplateManage        Key = "oa.template.manage"
+	OATemplateSend          Key = "oa.template.send"
 	MPMaterialView          Key = "mp.material.view"
 	MPMaterialDelete        Key = "mp.material.delete"
 	MPAudit                 Key = "mp.audit"
@@ -147,6 +153,12 @@ var catalog = []Permission{
 	{MPPrivacyManage, "管理小程序隐私保护指引", RoleUser, true, false},
 	{MPCategoryManage, "管理小程序服务类目和资质", RoleUser, true, false},
 	{MPFilingManage, "办理小程序认证和备案", RoleUser, false, false},
+	{MPSubscribeManage, "管理订阅消息模板", RoleUser, false, false},
+	{MPSubscribeSend, "发送订阅消息", RoleUser, false, false},
+	{OASubscribeManage, "管理订阅通知模板", RoleUser, false, false},
+	{OASubscribeSend, "发送订阅通知", RoleUser, false, false},
+	{OATemplateManage, "管理模板消息", RoleUser, false, false},
+	{OATemplateSend, "发送模板消息", RoleUser, false, false},
 	{MPMaterialView, "查看和复用认证备案资料", RoleUser, false, false},
 	{MPMaterialDelete, "删除认证备案资料", RoleAdmin, false, false},
 	{MPAudit, "提审、撤回审核、与微信校准", RoleUser, true, true},
