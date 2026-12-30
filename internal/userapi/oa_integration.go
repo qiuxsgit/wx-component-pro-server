@@ -29,6 +29,7 @@ import (
 
 // OAIntegration is an independently configured service caller, not a workspace key.
 type OAIntegration struct {
+	Messages     OAMessageStore
 	SyncAccounts func(context.Context, string) ([]authorizer.SyncAccount, error)
 	Key, Secret  string
 	Storage      func(context.Context) (*filestorage.Service, error)
@@ -77,6 +78,7 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	}
 	g.POST("/internal/oa/session", a.oaSession)
 	g.POST("/internal/oa/task-access", a.oaTaskAccess)
+	g.POST("/internal/oa/message-access", a.oaMessageAccess)
 	g.POST("/internal/oa/mcp-access", a.oaMCPAccess)
 	g.POST("/internal/oa/mcp-confirm", a.oaMCPConfirm)
 	if cfg.SyncAccounts != nil {

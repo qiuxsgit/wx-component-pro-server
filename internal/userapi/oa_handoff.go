@@ -36,7 +36,7 @@ func oaHash(value string) string {
 
 func validOAPage(page string) bool {
 	switch page {
-	case "overview", "docs", "access-keys", "menu", "auto-reply", "editor", "fans", "analytics",
+	case "overview", "docs", "access-keys", "menu", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
 		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
 		return true
 	}

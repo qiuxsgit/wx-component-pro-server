@@ -44,7 +44,7 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 		MPLogin:   openAccounts, Code2Session: registry.Code2Session,
 		OpenGroups: openGroups, OpenAccounts: openAccounts, UnionIDs: openAccounts, OAUnionID: oa,
 		MCP:                personalMCP,
-		OA:                 userapi.OAIntegration{SyncAccounts: profiles.SyncAccounts, PublicSite: settings.PublicSite, Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Storage: settings.Storage, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
+		OA:                 userapi.OAIntegration{Messages: tenants, SyncAccounts: profiles.SyncAccounts, PublicSite: settings.PublicSite, Origins: settings.ConsoleOrigins, Key: cfg.OAKey, Secret: cfg.OASecret, Profiles: profiles, Platform: registry, Storage: settings.Storage, Invalidate: registry.InvalidateOAToken, Exchange: registry.OAExchangeWebCode},
 		Projects:           &project.Store{DB: db, IDs: ids, Storage: settings.Storage},
 		KeyBox:             box,
 		AccessKeys:         tenants,

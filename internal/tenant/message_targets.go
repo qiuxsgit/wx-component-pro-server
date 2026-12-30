@@ -111,3 +111,12 @@ func (r *Repository) messageTargets(ctx context.Context, tid, actorID int64, sco
 	}
 	return targets, rows.Err()
 }
+
+func (r *Repository) CheckMessageAdmin(ctx context.Context, id int64) error {
+	var active bool
+	err := r.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM admin_user u WHERE u.id=? AND u.status=1 AND u.role IN ('owner','admin'))", id).Scan(&active)
+	if err == nil && !active {
+		return ErrForbidden
+	}
+	return err
+}
