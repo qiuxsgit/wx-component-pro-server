@@ -191,6 +191,11 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 		if _, err = tx.ExecContext(ctx, "DELETE FROM access_key_authorizer WHERE authorizer_appid=?", appID); err != nil {
 			return change, err
 		}
+		// 回迁后旧编辑页也不能重新提交已清理的授权。一个账号命中多条策略时只推进一次版本。
+		if _, err = tx.ExecContext(ctx, `UPDATE tenant_access_key k JOIN access_key_policy_binding b ON b.key_id=k.id
+			SET k.version=k.version+1,k.updated_at=? WHERE b.authorizer_appid=? AND k.tenant_id=?`, now, appID, *change.Previous); err != nil {
+			return change, err
+		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM access_key_policy_binding WHERE authorizer_appid=?", appID); err != nil {
 			return change, err
 		}

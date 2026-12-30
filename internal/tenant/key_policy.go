@@ -123,3 +123,11 @@ func DecideKeyAction(rules []KeyRule, action KeyAction) KeyDecision {
 	}
 	return d
 }
+
+// UnmarshalJSON 保持工作台与个人 MCP 的绑定字段和重复键规则一致。
+func (b *KeyBinding) UnmarshalJSON(raw []byte) error {
+	if err := decodeKeyObject(raw, map[string]any{"policy_code": &b.PolicyCode, "appids": &b.AppIDs}); err != nil {
+		return ErrKeyBinding
+	}
+	return nil
+}

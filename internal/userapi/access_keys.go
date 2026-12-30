@@ -26,6 +26,7 @@ import (
 )
 
 type AccessKeyStore interface {
+	KeyPolicyStore
 	ListAccessKeys(context.Context, int64) ([]tenant.AccessKey, error)
 	SaveAccessKey(context.Context, int64, *tenant.AccessKey, string) error
 	RevokeAccessKey(context.Context, int64, int64) error
@@ -42,6 +43,7 @@ type AccessKeyStore interface {
 var keyIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
+	a.registerKeyPolicies(protected)
 	const base = "/tenants/:tid/access-keys"
 	const perm = tenantperm.AccessKeyManage
 	a.reg(protected, "GET", base, perm, "", a.listAccessKeys)
@@ -56,6 +58,20 @@ func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
 }
 
 func (a *API) listAccessKeys(c *gin.Context) {
+	enabled, err := a.deps.AccessKeys.KeyPoliciesEnabled(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if enabled {
+		catalog, err := a.deps.AccessKeys.KeyCatalog(c.Request.Context(), workspaceKeyActor(c))
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		httpx.OK(c, gin.H{"policies_enabled": true, "items": catalog.Keys})
+		return
+	}
 	keys, err := a.deps.AccessKeys.ListAccessKeys(c.Request.Context(), tenantID(c))
 	if err != nil {
 		fail(c, err)
@@ -64,7 +80,38 @@ func (a *API) listAccessKeys(c *gin.Context) {
 	httpx.OK(c, gin.H{"items": keys})
 }
 
+func (a *API) issueWorkspaceKey(c *gin.Context, public []byte) (string, string, []byte, bool) {
+	key, secret, serverPublic, err := accesskey.Issue(public)
+	if errors.Is(err, accesskey.ErrPublicKey) {
+		httpx.ErrorL(c, 400, "创建密钥需要有效的 P-256 临时公钥")
+		return "", "", nil, false
+	}
+	if err != nil {
+		fail(c, err)
+		return "", "", nil, false
+	}
+	enc, err := a.deps.KeyBox.Seal(secret)
+	if err != nil {
+		fail(c, err)
+		return "", "", nil, false
+	}
+	return key, enc, serverPublic, true
+}
+
 func (a *API) saveAccessKey(c *gin.Context) {
+	enabled, err := a.deps.AccessKeys.KeyPoliciesEnabled(c.Request.Context())
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if enabled {
+		mode := "create"
+		if c.Param("id") != "" {
+			mode = "replace"
+		}
+		a.keyChange(mode)(c)
+		return
+	}
 	var input struct {
 		tenant.AccessKeyConfig
 		ClientPublicKey []byte `json:"client_public_key"`
@@ -92,19 +139,9 @@ func (a *API) saveAccessKey(c *gin.Context) {
 	var encrypted string
 	var serverPublicKey []byte
 	if c.Param("id") == "" {
-		key, secret, public, err := accesskey.Issue(input.ClientPublicKey)
-		if errors.Is(err, accesskey.ErrPublicKey) {
-			httpx.ErrorL(c, 400, "创建密钥需要有效的 P-256 临时公钥")
-			return
-		}
-		if err != nil {
-			fail(c, err)
-			return
-		}
-		k.Key, serverPublicKey = key, public
-		encrypted, err = a.deps.KeyBox.Seal(secret)
-		if err != nil {
-			fail(c, err)
+		var ok bool
+		k.Key, encrypted, serverPublicKey, ok = a.issueWorkspaceKey(c, input.ClientPublicKey)
+		if !ok {
 			return
 		}
 	} else {

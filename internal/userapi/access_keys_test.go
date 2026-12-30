@@ -70,6 +70,8 @@ type keyConfigProbe struct {
 	saved *tenant.AccessKey
 }
 
+func (p *keyConfigProbe) KeyPoliciesEnabled(context.Context) (bool, error) { return false, nil }
+
 func (p *keyConfigProbe) SaveAccessKey(_ context.Context, _ int64, k *tenant.AccessKey, _ string) error {
 	p.saved = k
 	return nil

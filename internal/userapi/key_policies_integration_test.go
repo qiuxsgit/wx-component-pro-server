@@ -1,0 +1,303 @@
+//go:build integration
+
+package userapi
+
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/testdb"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
+)
+
+type policyFixture struct {
+	db   *sql.DB
+	repo *tenant.Repository
+	call func(method, path, body string, want int) string
+	uid  int64
+}
+
+const (
+	policies    = "/access-key-policies"
+	keysPath    = "/access-keys"
+	previewPath = keysPath + "/preview"
+	denyDoc     = `{"Version":"1","Statement":[{"Effect":"Deny","Action":["wechat:GetAccessToken"]}]}`
+	denyFields  = `"name":"拒绝","document":` + denyDoc
+	grantA      = `{"policy_code":"TokenAccess","appids":["wxA"]}`
+	denyA       = `{"policy_code":"NoToken","appids":["wxA"]}`
+)
+
+func newPolicyFixture(t *testing.T) policyFixture {
+	t.Helper()
+	db := testdb.Open(t)
+	ids := testdb.IDGen(t, db, "tenant_access_key", "access_key_policy", "access_key_policy_binding")
+	repo := tenant.NewRepository(db, ids)
+	f := newFixture(t)
+	sid := f.loginSMS(t)
+	uid := f.accounts.row.ID
+	exec := func(q string, args ...any) { t.Helper(); testdb.Exec(t, db, q, args...) }
+	t.Cleanup(func() {
+		exec("UPDATE access_key_policy_state SET enabled=0 WHERE id=-1")
+		exec("DELETE FROM access_key_policy_binding WHERE key_id IN (SELECT id FROM tenant_access_key WHERE tenant_id=940982)")
+		for _, table := range []string{"tenant_access_key", "access_key_policy", "tenant_member"} {
+			exec("DELETE FROM " + table + " WHERE tenant_id=940982")
+		}
+		exec("DELETE FROM account WHERE id=?", uid)
+		exec("DELETE FROM authorizer WHERE id IN (-982,-983,-984)")
+		exec("DELETE FROM tenant WHERE id=940982")
+	})
+	exec("INSERT INTO tenant(id,name,owner_account_id,created_at,updated_at) VALUES(940982,'keys',?,NOW(),NOW())", uid)
+	exec("INSERT INTO account(id,phone,created_at,updated_at) VALUES(?,'19900400982',NOW(),NOW())", uid)
+	exec("INSERT INTO tenant_member VALUES(-982,940982,?,1,NOW(),NOW())", uid)
+	exec(`INSERT INTO authorizer(id,appid,tenant_id,account_type,auth_status,tenant_bound_at,created_at,updated_at)
+	VALUES (-982,'wxA',940982,2,1,NOW(),NOW(),NOW()),(-983,'wxB',940982,2,1,NOW(),NOW(),NOW()),(-984,'other',940983,2,1,NOW(),NOW(),NOW())`)
+	exec("UPDATE access_key_policy_state SET enabled=1 WHERE id=-1")
+	f.router = gin.New()
+	box, err := secretbox.New(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	New(Deps{KeyBox: box, Cache: f.cache, Accounts: f.accounts, Sessions: usersession.NewStore(f.cache), Management: repo, AccessKeys: repo, Oplog: f.logs}).Register(f.router.Group("/api/v1"))
+	call := func(method, path, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/tenants/940982"+path, strings.NewReader(body))
+		req.AddCookie(sid)
+		req.Header.Set("X-Workspace-Request", "1")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		var res response
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || res.Code != want {
+			t.Fatalf("%s %s want %d got HTTP %d code %d", method, path, want, w.Code, res.Code)
+		}
+		return string(res.Data)
+	}
+	return policyFixture{db, repo, call, uid}
+}
+
+func (f policyFixture) preview(t *testing.T, selector, fields string) (string, string) {
+	t.Helper()
+	data := f.call("POST", previewPath, "{"+selector+","+fields+"}", 200)
+	var p struct {
+		Version string `json:"preview_version"`
+	}
+	if json.Unmarshal([]byte(data), &p) != nil || p.Version == "" {
+		t.Fatal("missing preview version")
+	}
+	return "{" + fields + `,"preview_version":"` + p.Version + `"}`, data
+}
+
+func (f policyFixture) create(t *testing.T, bindings string) string {
+	t.Helper()
+	fields := `"name":"订单","expires_at":null,"bindings":[` + bindings + "]"
+	body, _ := f.preview(t, `"mode":"create"`, fields)
+	client, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := f.call("POST", keysPath, `{"client_public_key":"`+base64.StdEncoding.EncodeToString(client.PublicKey().Bytes())+`",`+body[1:], 201)
+	var k struct {
+		ID     string
+		AK     string `json:"access_key"`
+		Public []byte `json:"server_public_key"`
+	}
+	if json.Unmarshal([]byte(data), &k) != nil || k.ID == "" || k.AK == "" || len(k.Public) == 0 || strings.Contains(data, "secret") {
+		t.Fatal("invalid issuance")
+	}
+	return k.ID
+}
+
+func TestKeyPolicyManagement(t *testing.T) {
+	f := newPolicyFixture(t)
+	if !strings.Contains(f.call("GET", policies, "", 200), `"account_types"`) {
+		t.Fatal("missing action catalog")
+	}
+	for _, code := range []string{".", "..", "invalid/path"} {
+		f.call("POST", policies, `{"code":"`+code+`",`+denyFields+"}", 400)
+	}
+	f.call("POST", policies, `{"code":"tokEnAccess",`+denyFields+"}", 409)
+	f.call("POST", policies, `{"code":"NoToken",`+denyFields+"}", 201)
+	f.call("POST", policies, `{"code":"notoken",`+denyFields+"}", 409)
+	f.call("POST", policies, `{"code":"dup",`+strings.Replace(denyFields, `"Version"`, `"Version":"2","Version"`, 1)+"}", 400)
+	f.call("PUT", policies+"/NoToken", `{"version":1,"code":"Other",`+denyFields+"}", 400)
+	f.call("GET", policies+"/notoken", "", 404)
+	f.call("POST", previewPath, `{"mode":"policy","policy_code":"TokenAccess","version":1,`+denyFields+"}", 403)
+	f.call("POST", keysPath, `{"name":"old","appids":["wxA"]}`, 400)
+	f.call("POST", previewPath, `{"mode":"create","name":"x","bindings":[`+strings.Replace(grantA, "wxA", "other", 1)+"]}", 400)
+	f.preview(t, `"mode":"create"`, `"name":"订单","bindings":[`+grantA+"]")
+	if !strings.Contains(f.call("GET", keysPath, "", 200), `"items":[]`) {
+		t.Fatal("preview wrote a key")
+	}
+	id := f.create(t, grantA+","+denyA)
+	if !strings.Contains(f.call("GET", policies+"/NoToken", "", 200), `"appids":["wxA"]`) {
+		t.Fatal("missing linked key")
+	}
+	fields := `"version":1,"name":"改名","document":` + strings.Replace(denyDoc, "Deny", "Allow", 1)
+	change, data := f.preview(t, `"mode":"policy","policy_code":"NoToken"`, fields)
+	if !strings.Contains(data, `"restored":["wechat:GetAccessToken"]`) {
+		t.Fatal(data)
+	}
+	f.create(t, denyA)
+	f.call("PUT", policies+"/NoToken", change, 409)
+	change, _ = f.preview(t, `"mode":"policy","policy_code":"NoToken"`, fields)
+	f.call("PUT", policies+"/NoToken", change, 200)
+	first := `"mode":"replace","key_id":"` + id + `"`
+	stale, duplicate := f.preview(t, first, `"version":1,"name":"删重复","bindings":[`+grantA+"]")
+	if !strings.Contains(duplicate, `"removed":[]`) {
+		t.Fatal("duplicate allow falsely removed")
+	}
+	metadata, _ := f.preview(t, `"mode":"policy","policy_code":"NoToken"`, strings.Replace(strings.Replace(fields, `"version":1`, `"version":2`, 1), "改名", "再次改名", 1))
+	f.call("PUT", policies+"/NoToken", metadata, 200)
+	f.call("PUT", keysPath+"/"+id, stale, 409)
+	testdb.Exec(t, f.db, "UPDATE tenant_access_key SET expires_at='2020-01-01' WHERE id=?", id)
+	renew, _ := f.preview(t, `"mode":"replace","key_id":"`+id+`"`, `"version":1,"name":"续期","expires_at":null,"bindings":[`+grantA+"]")
+	f.call("PUT", keysPath+"/"+id, renew, 200)
+	kid, _ := strconv.ParseInt(id, 10, 64)
+	if err := f.repo.CheckKeyAction(t.Context(), 940982, kid, "wxA", tenant.KeyGetAccessToken); err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", keysPath+"/"+id+"/revoke", "{}", 200)
+	f.call("POST", previewPath, `{"mode":"replace","key_id":"`+id+`","version":3,"name":"x","bindings":[`+grantA+"]}", 409)
+}
+
+func TestKeyBindingConflict(t *testing.T) {
+	f := newPolicyFixture(t)
+	for _, code := range []string{"NoToken", "Never"} {
+		f.call("POST", policies, `{"code":"`+code+`",`+denyFields+"}", 201)
+	}
+	id := f.create(t, grantA+","+denyA+","+strings.Replace(denyA, "NoToken", "Never", 1))
+	path := keysPath + "/" + id
+	f.call("POST", previewPath, `{"mode":"append","key_id":"`+id+`","version":1,"bindings":[{"policy_code":"MessageTarget","appids":["wxB"]},`+grantA+"]}", 409)
+	f.call("POST", path+"/bindings", `{"version":1,"name":"test","bindings":[`+grantA+"]}", 400)
+	f.call("PUT", path, `{"version":1,"name":"test","appids":["wxA"]}`, 400)
+	f.call("POST", previewPath, `{"mode":"replace","key_id":"`+id+`","version":1,"name":"test","bindings":[{"policy_code":"MessageTarget","appids":["wxB"],"appids":["wxA"]}]}`, 400)
+	unchanged := f.call("GET", keysPath, "", 200)
+	if strings.Contains(unchanged, `"wxB"`) {
+		t.Fatal("partial submission")
+	}
+
+	selector := `"mode":"replace","key_id":"` + id + `"`
+	one, data := f.preview(t, selector, `"name":"x","version":1,"bindings":[`+grantA+","+denyA+"]")
+	if !strings.Contains(data, `"restored":[]`) || !strings.Contains(data, `"denied_by":{"wechat:GetAccessToken":["NoToken"]}`) {
+		t.Fatal(data)
+	}
+	f.call("PUT", path, one, 200)
+	f.call("PUT", path, one, 409)
+	last, data := f.preview(t, selector, `"name":"x","version":2,"bindings":[`+grantA+"]")
+	if !strings.Contains(data, `"restored":["wechat:GetAccessToken"]`) {
+		t.Fatal(data)
+	}
+	f.call("PUT", path, last, 200)
+	appendBody, _ := f.preview(t, `"mode":"append","key_id":"`+id+`"`, `"version":3,"bindings":[`+denyA+"]")
+	f.call("POST", path+"/bindings", appendBody, 200)
+	kid, _ := strconv.ParseInt(id, 10, 64)
+	if !errors.Is(f.repo.CheckKeyAction(t.Context(), 940982, kid, "wxA", tenant.KeyGetAccessToken), tenant.ErrForbidden) {
+		t.Fatal("denial not applied")
+	}
+	stale, _ := f.preview(t, selector, `"name":"x","version":4,"bindings":[`+grantA+"]")
+	owners := authorizer.NewRepository(f.db, nil)
+	tid := int64(940982)
+	if _, err := owners.MoveOwnership(t.Context(), "wxA", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owners.MoveOwnership(t.Context(), "wxA", &tid); err != nil {
+		t.Fatal(err)
+	}
+	f.call("PUT", path, stale, 409)
+	f.call("POST", previewPath, `{`+selector+`,"name":"x","version":4,"bindings":[`+grantA+"]}", 409)
+}
+
+func TestKeyBindingConflictScope(t *testing.T) {
+	f := newPolicyFixture(t)
+	ctx := t.Context()
+	f.call("POST", policies, `{"code":"NoToken",`+denyFields+"}", 201)
+	id := f.create(t, strings.ReplaceAll(grantA+","+denyA, `"wxA"`, `"wxA","wxB"`))
+	keyID, _ := strconv.ParseInt(id, 10, 64)
+	exec := func(q string, args ...any) { t.Helper(); testdb.Exec(t, f.db, q, args...) }
+	t.Cleanup(func() {
+		exec("DELETE FROM mcp_project_grant WHERE token_id=940982")
+		exec("DELETE FROM mcp_function_grant WHERE token_id=940982 AND token_kind='personal'")
+		exec("DELETE FROM project_mcp_token WHERE id=940982")
+	})
+	exec("INSERT INTO project_mcp_token(id,member_id,name,digest,fingerprint,created_at) VALUES(940982,-982,'key-test','test-digest','test',NOW())")
+	exec("INSERT INTO mcp_project_grant VALUES(-940982,940982,'authorizer','wxA')")
+	actor := tenant.KeyActor{TenantID: 940982, UserID: f.uid, TokenID: 940982, TokenVersion: 1}
+	if _, err := f.repo.KeyCatalog(ctx, actor); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("old token got read permission", err)
+	}
+	exec(`INSERT INTO mcp_function_grant VALUES(-940982,'personal',940982,'key.read'),(-940983,'personal',940982,'key.bind'),(-940984,'personal',940982,'key.policy')`)
+	catalog, err := f.repo.KeyCatalog(ctx, actor)
+	if err != nil || len(catalog.Keys) != 1 || catalog.Keys[0].AccessKey != "" {
+		t.Fatal("bad catalog", err)
+	}
+	noLeak := func(v any) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil || strings.Contains(string(raw), "wxB") {
+			t.Fatal("unscoped result")
+		}
+	}
+	noLeak(catalog)
+	change := tenant.KeyBindingChange{Actor: actor, Mode: "policy", Code: "NoToken", Name: "rename", Version: 1, Document: json.RawMessage(denyDoc), Preview: true}
+	if _, err := f.repo.ChangeKeyBindings(ctx, change); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("edited shared policy", err)
+	}
+	change = tenant.KeyBindingChange{Actor: actor, Mode: "delta", KeyID: keyID, Version: 1, Remove: []tenant.KeyBinding{{PolicyCode: "NoToken", AppIDs: []string{"wxA", "wxB"}}}, Preview: true}
+	if _, err := f.repo.ChangeKeyBindings(ctx, change); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("mixed scopes accepted", err)
+	}
+	change.Remove[0].AppIDs = []string{"wxA"}
+	preview, err := f.repo.ChangeKeyBindings(ctx, change)
+	if err != nil || !preview.ConfirmationRequired || len(preview.Keys[0].Accounts) != 1 {
+		t.Fatal("missing restoration", err)
+	}
+	noLeak(preview)
+	change.Preview = false
+	change.PreviewVersion = preview.PreviewVersion
+	exec("UPDATE authorizer SET tenant_bound_at=DATE_ADD(tenant_bound_at,INTERVAL 1 SECOND) WHERE appid='wxA'")
+	if _, err := f.repo.ChangeKeyBindings(ctx, change); !errors.Is(err, tenant.ErrKeyPolicyConflict) {
+		t.Fatal("ownership revision ignored", err)
+	}
+	change.Preview = true
+	preview, err = f.repo.ChangeKeyBindings(ctx, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Preview = false
+	change.PreviewVersion = preview.PreviewVersion
+	exec("UPDATE project_mcp_token SET version=2 WHERE id=940982")
+	if _, err := f.repo.ChangeKeyBindings(ctx, change); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("token revision ignored", err)
+	}
+	change.Actor.TokenVersion = 2
+	change.Preview = true
+	preview, err = f.repo.ChangeKeyBindings(ctx, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Preview = false
+	change.PreviewVersion = preview.PreviewVersion
+	applied, err := f.repo.ChangeKeyBindings(ctx, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noLeak(applied)
+	if err = f.repo.CheckKeyAction(ctx, 940982, keyID, "wxA", tenant.KeyGetAccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.repo.CheckKeyAction(ctx, 940982, keyID, "wxB", tenant.KeyGetAccessToken); !errors.Is(err, tenant.ErrForbidden) {
+		t.Fatal("B also restored")
+	}
+}
