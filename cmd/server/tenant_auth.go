@@ -40,6 +40,7 @@ func newUserAPI(cfg config.TenantAuthConfig, db *sql.DB, ids *idgen.Generator, m
 	}
 	tenants := tenant.NewRepository(db, ids)
 	return userapi.New(userapi.Deps{
+		OAMessages: oa, MPDev: registry.MPDev,
 		Analytics: stats,
 		MPLogin:   openAccounts, Code2Session: registry.Code2Session,
 		OpenGroups: openGroups, OpenAccounts: openAccounts, UnionIDs: openAccounts, OAUnionID: oa,

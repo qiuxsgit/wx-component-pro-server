@@ -25,6 +25,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/platformsetting"
@@ -59,6 +60,7 @@ type Pinger interface {
 
 // Deps 是 adminapi 的依赖，由 main 构造后注入。
 type Deps struct {
+	OAMessages         *oaclient.Client
 	Registration       RegistrationService
 	RegistrationBridge *mpregistration.Bridge
 

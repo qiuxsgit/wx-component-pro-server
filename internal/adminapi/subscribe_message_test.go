@@ -85,6 +85,11 @@ func TestSubscribeRoutes(t *testing.T) {
 	svc := mpdev.NewService(mpdev.Deps{Profiles: p, AuthToken: subscribeToken{}, Subscribe: wxopen.NewClient(wxopen.WithBaseURL(server.URL))})
 	reg := &fakeRegistry{initialized: true, mpdev: &fakeMPDev{SubscribeService: svc}}
 	api := adminapi.New(adminapi.Deps{Registry: reg, Tenants: tenant.NewRepository(db, nil)})
+	platform := newTestRouter(t, testEnv{initialized: true, loggedIn: true, tenants: tenant.NewRepository(db, nil), mpdev: &fakeMPDev{SubscribeService: svc}})
+	m.ExpectQuery("SELECT a.appid,a.nick_name,a.tenant_bound_at.*admin_user").WithArgs(99, 1, mpAppID, mpAppID).WillReturnRows(sqlmock.NewRows([]string{"appid", "name", "bound"}))
+	if e := decode(t, doAuthed(platform, "POST", "/api/admin/v1/authorizers/"+mpAppID+"/subscribe-messages/test-send?tenant_id=99", `{"touser":"one","template_id":"id","data":{"thing1":{"value":"茶"}}}`)); e.Code != 403 || calls.Load() != 0 {
+		t.Fatal(e, calls.Load())
+	}
 	denied := false
 	h := api.TenantAuthorizers().WithSubscribeChecks(func(*gin.Context) int64 { return 7 }, func(_ *gin.Context, k tenantperm.Key) error {
 		if k != tenantperm.MPSubscribeSend || denied {

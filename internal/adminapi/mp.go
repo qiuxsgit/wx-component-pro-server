@@ -26,6 +26,7 @@ import (
 // 它们都是"代某个授权方做事"，与平台区的模板库（服务商级）不是一回事。
 func (a *API) registerMP(g *gin.RouterGroup) {
 	mp := g.Group("/authorizers/:appid")
+	a.registerOAMessages(mp)
 	mp.GET("/slots", a.mpSlots)
 	mp.GET("/versions", a.mpVersions)
 	mp.GET("/audits", a.mpAudits)

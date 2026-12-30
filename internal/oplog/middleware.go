@@ -33,7 +33,7 @@ func Middleware(writer Writer, action string, resolve func(*gin.Context) (Actor,
 
 		completed := false
 		defer func() {
-			if record.Actor.ID == 0 || (record.Actor.Type != ActorTenant && record.Actor.Type != ActorPlatform) {
+			if record.Actor.ID == 0 || (record.Actor.Type != ActorTenant && record.Actor.Type != ActorPlatform && record.Actor.Type != ActorAccessKey) {
 				return
 			}
 			if record.ErrorCode == 0 {

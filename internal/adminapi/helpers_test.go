@@ -26,9 +26,11 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/dispatch"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/reconcile"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/setup"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tokenaudit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -56,8 +58,10 @@ const testMaxPageSize = 200
 
 // testEnv 描述一次测试要造出的世界。
 type testEnv struct {
-	oplog    oplog.Writer
-	profiles *authorizer.Repository
+	oplog      oplog.Writer
+	profiles   *authorizer.Repository
+	tenants    *tenant.Repository
+	oaMessages *oaclient.Client
 	// initialized 决定 fakeSetup 表现为「已初始化」还是「等待初始化」。
 	initialized bool
 	// setupToken 是有效的初始 token 明文；非空时其 SHA-256 摘要会预置进缓存。
@@ -612,6 +616,8 @@ func newTestRouter(t *testing.T, env testEnv) *gin.Engine {
 	api := adminapi.New(adminapi.Deps{
 		Oplog:             env.oplog,
 		Profiles:          env.profiles,
+		Tenants:           env.tenants,
+		OAMessages:        env.oaMessages,
 		Setup:             &fakeSetup{mc: mc, initialized: env.initialized, completeErr: env.setupCompleteErr},
 		Users:             users,
 		Registry:          reg,

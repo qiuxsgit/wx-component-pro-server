@@ -31,6 +31,9 @@ type AccessKeyStore interface {
 	RevokeAccessKey(context.Context, int64, int64) error
 	CheckCode2SessionKey(context.Context, string, string) (int64, int64, string, error)
 	CheckMessageKey(context.Context, string, string, string) (int64, int64, string, error)
+	CheckMessageKeyID(context.Context, int64, int64, string, string) error
+	KeyMessageTarget(context.Context, int64, int64, string) (tenant.MessageTarget, error)
+	CheckKeyMessageTarget(context.Context, int64, int64, string, string) error
 	CheckUnionIDKey(context.Context, string, string) (int64, int64, string, error)
 	CheckAccessKey(context.Context, string, string) (int64, string, error)
 }
@@ -48,6 +51,7 @@ func (a *API) registerAccessKeys(g, protected *gin.RouterGroup) {
 	g.POST("/integration/authorizer-access-token", a.exchangeAccessKey)
 	g.POST("/integration/code2session", a.exchangeLoginCode)
 	g.POST("/integration/unionid", a.lookupUnionID)
+	g.POST("/integration/messages/send", append(a.audited("integration.messages.send"), a.sendMessage)...)
 }
 
 func (a *API) listAccessKeys(c *gin.Context) {

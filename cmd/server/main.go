@@ -159,6 +159,7 @@ func run() error {
 	credits := aicredit.NewRepository(db, ids)
 	mcpTokens := mcp.NewTokenService(mcp.NewTokenRepository(db, ids))
 	adminAPI := adminapi.New(adminapi.Deps{
+		OAMessages:         oa,
 		Registration:       registry.Registration,
 		RegistrationBridge: registry.RegistrationBridge,
 		TemplatePolicies:   templatePolicies,

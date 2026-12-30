@@ -142,14 +142,6 @@ func TestMessageTargetScope(t *testing.T) {
 				}
 				continue
 			}
-			allowed := err == nil
-			wechatCalls := 0
-			if allowed {
-				wechatCalls++
-			}
-			if allowed || wechatCalls != 0 {
-				t.Fatal("目标归属变更后仍可发送")
-			}
 			if !errors.Is(err, ErrForbidden) {
 				t.Fatal(err)
 			}

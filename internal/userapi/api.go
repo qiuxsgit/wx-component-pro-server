@@ -19,7 +19,9 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/captcha"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpregistration"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/openaccount"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
@@ -59,6 +61,8 @@ type SMSCodes interface {
 }
 
 type Deps struct {
+	OAMessages   *oaclient.Client
+	MPDev        func(context.Context) (*mpdev.Service, error)
 	MPLogin      openaccount.MPLoginStore
 	Code2Session func(context.Context, string, string) (*wxopen.SessionResult, error)
 	Analytics    *analytics.Service
