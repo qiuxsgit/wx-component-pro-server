@@ -297,7 +297,8 @@ func TestMessageKeyScopeAndTargets(t *testing.T) {
 	exec("INSERT INTO member_authorizer VALUES(-971,940971,940972,'wxTarget',NOW(),NOW())")
 	exec(`INSERT INTO authorizer(id,appid,tenant_id,account_type,tenant_bound_at,created_at,updated_at)
  VALUES(-971,'wxTarget',940971,2,NOW(),NOW(),NOW()),(-972,'wxOtherMP',940971,2,NOW(),NOW(),NOW()),(-973,'wxOA',940971,1,NOW(),NOW(),NOW())`)
-	exec(`UPDATE authorizer SET service_type=2,raw_info='{"verify_type_info":{"id":0}}' WHERE id=-973`)
+	exec("UPDATE authorizer SET func_ids='[18,25]' WHERE id IN (-971,-972)")
+	exec(`UPDATE authorizer SET service_type=2,func_ids='[7,24,89]',raw_info='{"verify_type_info":{"id":0}}' WHERE id=-973`)
 	k := tenant.AccessKey{Key: "ak_msg", AccessKeyConfig: tenant.AccessKeyConfig{Name: "msg", AppIDs: []string{"wxTarget", "wxOA"}}}
 	for v, enabled := range []string{"", "mp_subscribe", "oa_template", "oa_subscribe"} {
 		k.Version = v

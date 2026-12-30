@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 )
@@ -152,6 +153,50 @@ func (r *Repository) bindLegacyKeys(ctx context.Context, tx *sql.Tx, scopes []le
 	return nil
 }
 
+// 预置策略可单独复用，空库和未被旧密钥引用的策略也必须逐项核对。
+func verifyKeyPresets(ctx context.Context, tx *sql.Tx) error {
+	expected := map[int64]struct {
+		code    string
+		actions []KeyAction
+	}{
+		-1: {"UserIdentity", []KeyAction{KeyCode2Session, KeyGetUnionID}},
+		-2: {"MessageSend", []KeyAction{KeySendSubscribeMessage, KeySendSubscribeNotification, KeySendTemplateMessage}},
+		-3: {"TokenAccess", []KeyAction{KeyGetAccessToken}},
+		-4: {"MessageTarget", []KeyAction{KeyMessageTarget}},
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,code,document FROM access_key_policy WHERE tenant_id=-1 AND kind='system' FOR UPDATE`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor
+	for rows.Next() {
+		var id int64
+		var code string
+		var raw []byte
+		if err := rows.Scan(&id, &code, &raw); err != nil {
+			return err
+		}
+		doc, err := ParseKeyDocument(raw)
+		want, ok := expected[id]
+		if err != nil || !ok || code != want.code || len(doc.Statement) != 1 || doc.Statement[0].Effect != "Allow" {
+			return fmt.Errorf("密钥策略 %d 与系统预置不符", id)
+		}
+		slices.Sort(doc.Statement[0].Action)
+		slices.Sort(want.actions)
+		if !slices.Equal(doc.Statement[0].Action, want.actions) {
+			return fmt.Errorf("密钥策略 %d 与系统预置不符", id)
+		}
+		delete(expected, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(expected) > 0 {
+		return errors.New("缺少系统预置密钥策略")
+	}
+	return nil
+}
+
 // 从库中回读每个实际绑定，核对每一对密钥与账号，空范围也不能出现额外绑定。
 func verifyKeyBindings(ctx context.Context, tx *sql.Tx, scopes []legacyKeyScope) error {
 	type pair struct {
@@ -179,14 +224,8 @@ func verifyKeyBindings(ctx context.Context, tx *sql.Tx, scopes []legacyKeyScope)
 		if err != nil {
 			return err
 		}
-		// 即使合并后的操作等价，也不能把令牌权限混进独立的跳转策略。
-		if policyID < 0 {
-			stmt := rule.Document.Statement[0]
-			isToken := policyID == -3 && rule.Code == "TokenAccess" && stmt.Action[0] == KeyGetAccessToken
-			isTarget := policyID == -4 && rule.Code == "MessageTarget" && stmt.Action[0] == KeyMessageTarget
-			if len(rule.Document.Statement) != 1 || stmt.Effect != "Allow" || len(stmt.Action) != 1 || (!isToken && !isTarget) {
-				return errors.New("令牌或跳转目标策略与系统预置不符")
-			}
+		if policyID < 0 && policyID != -3 && policyID != -4 {
+			return errors.New("迁移出现额外系统策略")
 		}
 		actual[key] = append(actual[key], rule)
 	}
@@ -226,6 +265,9 @@ func MigrateKeyPolicies(ctx context.Context, db *sql.DB, loadIDs func(context.Co
 		return err
 	}
 	if err := tx.QueryRowContext(ctx, keyPolicyMode+" FOR UPDATE").Scan(&enabled); err != nil || enabled {
+		return err
+	}
+	if err := verifyKeyPresets(ctx, tx); err != nil {
 		return err
 	}
 	scopes, err := legacyKeyScopes(ctx, tx)

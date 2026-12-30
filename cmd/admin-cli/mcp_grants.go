@@ -22,7 +22,7 @@ func grantMigrationIDs(ctx context.Context) (*idgen.Generator, error) {
 		return nil, err
 	}
 	if cfg.Cache.Type != "redis" {
-		return nil, errors.New("迁移存量 MCP 授权需要 MC_TYPE=redis")
+		return nil, errors.New("迁移取号需要 MC_TYPE=redis")
 	}
 	mc, err := cache.New(ctx, cfg.Cache)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -178,7 +179,10 @@ func TestKeyPolicyManagement(t *testing.T) {
 	f.call("PUT", policies+"/NoToken", metadata, 200)
 	f.call("PUT", keysPath+"/"+id, stale, 409)
 	testdb.Exec(t, f.db, "UPDATE tenant_access_key SET expires_at='2020-01-01' WHERE id=?", id)
-	renew, _ := f.preview(t, `"mode":"replace","key_id":"`+id+`"`, `"version":1,"name":"续期","expires_at":null,"bindings":[`+grantA+"]")
+	renew, impact := f.preview(t, `"mode":"replace","key_id":"`+id+`"`, `"version":1,"name":"续期","expires_at":null,"bindings":[`+grantA+"]")
+	if !strings.Contains(impact, `"added":["wechat:GetAccessToken"]`) || !strings.Contains(impact, `"confirmation_required":true`) {
+		t.Fatal(impact)
+	}
 	f.call("PUT", keysPath+"/"+id, renew, 200)
 	kid, _ := strconv.ParseInt(id, 10, 64)
 	if err := f.repo.CheckKeyAction(t.Context(), 940982, kid, "wxA", tenant.KeyGetAccessToken); err != nil {
@@ -205,17 +209,24 @@ func TestKeyBindingConflict(t *testing.T) {
 	}
 
 	selector := `"mode":"replace","key_id":"` + id + `"`
+	testdb.Exec(t, f.db, "UPDATE authorizer SET auth_status=0,unauthorized_at=NOW(6) WHERE appid='wxA'")
 	one, data := f.preview(t, selector, `"name":"x","version":1,"bindings":[`+grantA+","+denyA+"]")
-	if !strings.Contains(data, `"restored":[]`) || !strings.Contains(data, `"denied_by":{"wechat:GetAccessToken":["NoToken"]}`) {
+	if !strings.Contains(data, `"confirmation_required":false`) || !strings.Contains(data, `"restored":[]`) || !strings.Contains(data, `"denied_by":{"wechat:GetAccessToken":["NoToken"]}`) {
 		t.Fatal(data)
 	}
 	f.call("PUT", path, one, 200)
 	f.call("PUT", path, one, 409)
 	last, data := f.preview(t, selector, `"name":"x","version":2,"bindings":[`+grantA+"]")
-	if !strings.Contains(data, `"restored":["wechat:GetAccessToken"]`) {
-		t.Fatal(data)
+	for _, want := range []string{`"confirmation_required":true`, `"allowed":[]`, `"restored":["wechat:GetAccessToken"]`, `"unavailable":["wechat:GetAccessToken"]`} {
+		if !strings.Contains(data, want) {
+			t.Fatal(data)
+		}
 	}
 	f.call("PUT", path, last, 200)
+	testdb.Exec(t, f.db, "UPDATE authorizer SET auth_status=1,tenant_bound_at=NOW(6) WHERE appid='wxA'")
+	if !strings.Contains(f.call("GET", keysPath, "", 200), `"allowed":["wechat:GetAccessToken"]`) {
+		t.Fatal("same workspace reauthorization did not restore token access")
+	}
 	appendBody, _ := f.preview(t, `"mode":"append","key_id":"`+id+`"`, `"version":3,"bindings":[`+denyA+"]")
 	f.call("POST", path+"/bindings", appendBody, 200)
 	kid, _ := strconv.ParseInt(id, 10, 64)
@@ -402,4 +413,80 @@ func TestMCPKeyPolicyConfirmation(t *testing.T) {
 	if f.logs.rows[len(f.logs.rows)-1].Detail["change"] != nil {
 		t.Fatal("failed request logged as a change")
 	}
+}
+
+func TestKeyActionAvailability(t *testing.T) {
+	f := newPolicyFixture(t)
+	testdb.Exec(t, f.db, `UPDATE authorizer SET account_type=1,service_type=2,raw_info='{"verify_type_info":{"id":0}}' WHERE appid='wxB'`)
+	const bindings = `{"policy_code":"MessageSend","appids":["wxA","wxB"]},{"policy_code":"UserIdentity","appids":["wxA","wxB"]}`
+	f.create(t, bindings)
+	const login, identity, mp, oa, template = tenant.KeyCode2Session, tenant.KeyGetUnionID, tenant.KeySendSubscribeMessage, tenant.KeySendSubscribeNotification, tenant.KeySendTemplateMessage
+	check := func(index int, allowed, unavailable []tenant.KeyAction) {
+		t.Helper()
+		catalog, err := f.repo.KeyCatalog(t.Context(), tenant.KeyActor{TenantID: 940982, UserID: f.uid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := catalog.Keys[0].Accounts[index]
+		if !slices.Equal(a.Allowed, allowed) || !slices.Equal(a.Unavailable, unavailable) {
+			t.Errorf("%s allowed=%v unavailable=%v", a.AppID, a.Allowed, a.Unavailable)
+		}
+	}
+	check(0, []tenant.KeyAction{login}, []tenant.KeyAction{identity, mp})
+	check(1, nil, []tenant.KeyAction{identity, oa, template})
+	testdb.Exec(t, f.db, "UPDATE authorizer SET func_ids='[18,25]' WHERE appid='wxA'")
+	check(0, []tenant.KeyAction{login, identity, mp}, nil)
+	testdb.Exec(t, f.db, "UPDATE authorizer SET tenant_bound_at=NULL WHERE appid='wxA'")
+	check(0, nil, []tenant.KeyAction{login, identity, mp})
+	for _, id := range []int{7, 100, 101} {
+		testdb.Exec(t, f.db, "UPDATE authorizer SET func_ids=JSON_ARRAY(24,89,?) WHERE appid='wxB'", id)
+		check(1, []tenant.KeyAction{identity, oa, template}, nil)
+	}
+	testdb.Exec(t, f.db, "UPDATE authorizer SET account_type=0 WHERE appid='wxB'")
+	check(1, nil, nil)
+}
+
+func TestKeyTokenGrants(t *testing.T) {
+	f := newPolicyFixture(t)
+	const path = "/mcp-tokens"
+	const grants = `"grants":["key.read","key.bind","key.policy"],"all_appids":true`
+	const create = `{"name":"test",` + grants + "}"
+	exec := func(q string) { t.Helper(); testdb.Exec(t, f.db, q) }
+	t.Cleanup(func() {
+		exec("DELETE FROM mcp_project_grant WHERE token_id IN (SELECT id FROM project_mcp_token WHERE member_id=-982)")
+		exec("DELETE FROM mcp_function_grant WHERE token_kind='personal' AND token_id IN (SELECT id FROM project_mcp_token WHERE member_id=-982)")
+		exec("DELETE FROM project_mcp_token WHERE member_id=-982")
+		exec("DELETE FROM tenant_role_permission WHERE tenant_id=940982")
+	})
+	check := func(enabled bool) {
+		t.Helper()
+		var data struct{ Actions map[string][]string }
+		if json.Unmarshal([]byte(f.call("GET", path, "", 200)), &data) != nil || len(data.Actions["account.read"]) == 0 {
+			t.Fatal("missing account tools")
+		}
+		for _, key := range []string{"key.read", "key.bind", "key.policy"} {
+			if (len(data.Actions[key]) > 0) != enabled {
+				t.Errorf("%s available, want %t", key, enabled)
+			}
+		}
+	}
+	exec("UPDATE access_key_policy_state SET enabled=0 WHERE id=-1")
+	check(false)
+	f.call("POST", path, create, 403)
+	exec("UPDATE access_key_policy_state SET enabled=1 WHERE id=-1")
+	check(true)
+	var token struct{ ID string }
+	if json.Unmarshal([]byte(f.call("POST", path, create, 200)), &token) != nil || token.ID == "" {
+		t.Fatal("token creation failed")
+	}
+	exec("UPDATE tenant_member SET role=2 WHERE id=-982")
+	check(false)
+	f.call("POST", path, create, 403)
+	f.call("PUT", path+"/"+token.ID, `{"name":"renamed","version":1,`+grants+"}", 403)
+	f.call("PUT", path+"/"+token.ID, `{"name":"renamed","version":1,"grants":["account.read"],"all_appids":true}`, 200)
+	exec("INSERT INTO tenant_role_permission(id,tenant_id,role,permission_key,created_at,updated_at) VALUES(-982,940982,2,'access_key.manage',NOW(),NOW())")
+	check(true)
+	exec("UPDATE tenant_member SET role=3 WHERE id=-982")
+	check(false)
+	f.call("POST", path, create, 403)
 }

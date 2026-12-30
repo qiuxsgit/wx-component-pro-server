@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
@@ -152,5 +153,14 @@ func TestGrantMigrationConcurrentRetrySkipsClearedRows(t *testing.T) {
 	m.ExpectRollback()
 	if err := migrateMCPGrants(t.Context(), db, func(context.Context) (*idgen.Generator, error) { return idgen.New(cache.NewLocal(), 1, 1), nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigrationIDError(t *testing.T) {
+	t.Setenv("MC_TYPE", "local")
+	t.Setenv("CONFIG_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+	_, err := grantMigrationIDs(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "MC_TYPE=redis") || strings.Contains(err.Error(), "MCP") {
+		t.Fatalf("shared migration ID error: %v", err)
 	}
 }

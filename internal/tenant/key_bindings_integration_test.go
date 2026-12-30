@@ -45,6 +45,19 @@ func TestKeyBindingMigration(t *testing.T) {
 		testdb.Exec(t, db, "DELETE FROM access_key_policy WHERE tenant_id IN (SELECT id FROM tenant WHERE name LIKE ?)", namePrefix+"%")
 	})
 	noIDs := func(context.Context) (*idgen.Generator, error) { return nil, errors.New("unexpected Redis access") }
+	for _, id := range []int{-1, -2, -3, -4} {
+		var original string
+		if err := db.QueryRow("SELECT document FROM access_key_policy WHERE id=?", id).Scan(&original); err != nil {
+			t.Fatal(err)
+		}
+		testdb.Exec(t, db, `UPDATE access_key_policy SET document=JSON_ARRAY_APPEND(document,'$.Statement[0].Action','mp:MessageTarget') WHERE id=?`, id)
+		err := tenant.MigrateKeyPolicies(ctx, db, noIDs)
+		testdb.Exec(t, db, "UPDATE access_key_policy SET document=? WHERE id=?", original, id)
+		if err == nil {
+			t.Fatalf("activated altered preset %d without legacy keys", id)
+		}
+		mode(false)
+	}
 	if err := tenant.MigrateKeyPolicies(ctx, db, noIDs); err != nil {
 		t.Fatalf("empty installation: %v", err)
 	}

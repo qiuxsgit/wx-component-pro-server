@@ -3,6 +3,7 @@ package tenant
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -48,6 +49,7 @@ type keyAccount struct {
 	Type                        int8
 	Authorized, VerifiedService bool
 	BoundAt                     *time.Time
+	FuncIDs                     []int
 }
 
 type keyWorkspace struct {
@@ -158,7 +160,7 @@ func (r *Repository) withKeyWorkspace(ctx context.Context, a KeyActor, grant str
 func (w *keyWorkspace) loadAccounts(ctx context.Context, tx *sql.Tx, tid int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT appid,account_type,tenant_bound_at,
 		COALESCE(auth_status=1 AND (unauthorized_at IS NULL OR tenant_bound_at>=unauthorized_at),0),
-		COALESCE(service_type=2 AND JSON_EXTRACT(raw_info,'$.verify_type_info.id')=CAST('0' AS JSON),0)
+		COALESCE(service_type=2 AND JSON_EXTRACT(raw_info,'$.verify_type_info.id')=CAST('0' AS JSON),0),func_ids
 		FROM authorizer WHERE tenant_id=? FOR SHARE`, tid)
 	if err != nil {
 		return err
@@ -167,8 +169,14 @@ func (w *keyWorkspace) loadAccounts(ctx context.Context, tx *sql.Tx, tid int64) 
 	for rows.Next() {
 		var app string
 		var account keyAccount
-		if err := rows.Scan(&app, &account.Type, &account.BoundAt, &account.Authorized, &account.VerifiedService); err != nil {
+		var funcs []byte
+		if err := rows.Scan(&app, &account.Type, &account.BoundAt, &account.Authorized, &account.VerifiedService, &funcs); err != nil {
 			return err
+		}
+		if len(funcs) > 0 {
+			if err := json.Unmarshal(funcs, &account.FuncIDs); err != nil {
+				return err
+			}
 		}
 		w.accounts[app] = account
 	}

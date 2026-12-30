@@ -424,6 +424,17 @@ func TestScopedKeyPatch(t *testing.T) {
 	if got := call(reader, "get_key_permissions", `{"key_id":"977654"}`, ""); !strings.Contains(got, `"denied_by":{"wechat:GetAccessToken":["Shared"]}`) || strings.Contains(got, "PrivateDeny") {
 		t.Fatal(got)
 	}
+	for _, args := range []string{`{"key_id":"1","key_id":"977654"}`, `{"key_id":"977654","extra":true}`} {
+		t.Run(args, func(t *testing.T) {
+			i, err := s.Authenticate(ctx, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.keyOperation(ctx, s, i, access{}, "get_key_permissions", json.RawMessage(args)); !errors.Is(err, project.ErrInput) {
+				t.Errorf("invalid key arguments accepted: %v", err)
+			}
+		})
+	}
 	const patch = "patch_key_bindings"
 	const remove = `{"key_id":"977654","version":1,"add":[],"remove":[{"policy_code":"Shared","appids":["wxA"]}]}`
 	const mixed = `{"key_id":"977654","version":1,"add":[{"policy_code":"TokenAccess","appids":["wxA"]}],"remove":[{"policy_code":"Shared","appids":["wxB"]}]}`
@@ -463,6 +474,10 @@ func TestScopedKeyPatch(t *testing.T) {
 	result := func(secret, id, wantErr string) string {
 		return call(secret, "get_mcp_operation_result", `{"request_id":"`+id+`"}`, wantErr)
 	}
+	exec("UPDATE tenant_access_key SET expires_at='2001-01-01' WHERE id=977654")
+	pending()
+	check(2, 3)
+	exec("UPDATE tenant_access_key SET expires_at=NULL WHERE id=977654")
 	first := pending()
 	check(2, 3)
 	result(other, first, "FORBIDDEN")
@@ -518,19 +533,38 @@ func TestScopedKeyPatch(t *testing.T) {
 	call(writer, "create_key_policy", `{"code":"Local","name":"local","document":`+doc+`}`, "")
 	call(writer, "update_key_policy", `{"code":"Local","name":"new","version":1,"document":`+doc+`}`, "")
 	call(writer, patch, `{"key_id":"977654","version":3,"add":[{"policy_code":"Local","appids":["wxA"]}],"remove":[]}`, "")
-	var link confirmationLink
-	raw := call(writer, patch, `{"key_id":"977654","version":4,"add":[],"remove":[{"policy_code":"Local","appids":["wxA"]}]}`, "")
-	if json.Unmarshal([]byte(raw), &link) != nil || link.State != "confirmation_required" {
-		t.Fatal(raw)
+	exec("UPDATE authorizer SET auth_status=0,unauthorized_at=NOW(6) WHERE appid='wxA'")
+	requestRestore := func() string {
+		t.Helper()
+		var link confirmationLink
+		raw := call(writer, patch, `{"key_id":"977654","version":4,"add":[],"remove":[{"policy_code":"Local","appids":["wxA"]}]}`, "")
+		if json.Unmarshal([]byte(raw), &link) != nil || link.State != "confirmation_required" {
+			t.Fatal(raw)
+		}
+		return link.ID
 	}
-	p, err = d.Pending(ctx, s, actor, link.ID, false)
+	restoreID := requestRestore()
+	p, err = d.Pending(ctx, s, actor, restoreID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(4, 5)
+	if b, _ := json.Marshal(p.Preview()); !strings.Contains(string(b), `"unavailable":["mp:MessageTarget","wechat:GetAccessToken"]`) || !strings.Contains(string(b), `"restored":["wechat:GetAccessToken"]`) {
+		t.Fatal(string(b))
+	}
+	exec("UPDATE authorizer SET auth_status=1,tenant_bound_at=NOW(6) WHERE appid='wxA'")
+	if _, err := d.Pending(ctx, s, actor, restoreID, true); err == nil {
+		t.Fatal("stale confirmation accepted after reauthorization")
+	}
+	restoreID = requestRestore()
+	p, err = d.Pending(ctx, s, actor, restoreID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Revoke(ctx, actor, token.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Pending(ctx, s, actor, link.ID, true); !errors.Is(err, tenant.ErrForbidden) {
+	if _, err := d.Pending(ctx, s, actor, restoreID, true); !errors.Is(err, tenant.ErrForbidden) {
 		t.Fatal(err)
 	}
 	if _, err := d.ExecuteConfirmed(ctx, s, p, "after-revoke"); !errors.Is(err, tenant.ErrForbidden) {

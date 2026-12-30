@@ -52,16 +52,26 @@ type KeyAccountImpact struct {
 }
 
 func (w *keyWorkspace) available(k PolicyKey, a keyAccount, action KeyAction) bool {
-	if !a.Authorized || !KeyActionApplies(action, a.Type) || k.RevokedAt != nil || k.ExpiresAt != nil && !k.ExpiresAt.After(w.now) {
+	if !a.Authorized || k.RevokedAt != nil || k.ExpiresAt != nil && !k.ExpiresAt.After(w.now) {
+		return false
+	}
+	if action == KeyGetAccessToken {
+		return true
+	}
+	if a.BoundAt == nil {
 		return false
 	}
 	switch action {
-	case KeyGetAccessToken, KeyGetUnionID:
-		return true
-	case KeySendSubscribeNotification, KeySendTemplateMessage:
-		return a.BoundAt != nil && a.VerifiedService
+	case KeyGetUnionID:
+		return a.Type == 1 && slices.Contains(a.FuncIDs, 24) || a.Type == 2 && slices.Contains(a.FuncIDs, 25)
+	case KeySendSubscribeMessage:
+		return slices.Contains(a.FuncIDs, 18)
+	case KeySendSubscribeNotification:
+		return a.VerifiedService && slices.Contains(a.FuncIDs, 89)
+	case KeySendTemplateMessage:
+		return a.VerifiedService && (slices.Contains(a.FuncIDs, 7) || slices.Contains(a.FuncIDs, 100) || slices.Contains(a.FuncIDs, 101))
 	default:
-		return a.BoundAt != nil
+		return true
 	}
 }
 
@@ -100,27 +110,32 @@ func (w *keyWorkspace) accountChanges(before, after PolicyKey, override *KeyPoli
 			Added: []KeyAction{}, Removed: []KeyAction{}, Restored: []KeyAction{},
 		}
 		for _, action := range KeyActions() {
+			if !KeyActionApplies(action, a.Type) || action == KeyGetUnionID && a.Type != 1 && a.Type != 2 {
+				continue
+			}
 			was := DecideKeyAction(old[app], action)
 			now := DecideKeyAction(next[app], action)
 			if len(now.DeniedBy) > 0 {
 				item.DeniedBy[action] = now.DeniedBy
 			}
-			available := w.available(after, a, action)
-			if !available {
-				item.Unavailable = append(item.Unavailable, action)
-			} else if now.Allowed {
-				item.Allowed = append(item.Allowed, action)
+			if !now.Allowed {
+				if was.Allowed {
+					item.Removed = append(item.Removed, action)
+				}
+				continue
 			}
-			prev := was.Allowed && w.available(before, a, action)
-			current := now.Allowed && available
-			if current && !prev {
+			available := w.available(after, a, action)
+			if available {
+				item.Allowed = append(item.Allowed, action)
+			} else {
+				item.Unavailable = append(item.Unavailable, action)
+			}
+			// 重新授权后原绑定仍生效。即使当前不可用也要确认权限恢复，续期重新可用同样计入新增。
+			if !was.Allowed || available && !w.available(before, a, action) {
 				item.Added = append(item.Added, action)
 				if len(was.DeniedBy) > 0 {
 					item.Restored = append(item.Restored, action)
 				}
-			}
-			if prev && !current {
-				item.Removed = append(item.Removed, action)
 			}
 		}
 		items = append(items, item)

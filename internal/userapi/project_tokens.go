@@ -1,7 +1,10 @@
 package userapi
 
 import (
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oplog"
@@ -11,6 +14,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func (a *API) canGrantKeyTools(c *gin.Context) (bool, error) {
+	role := currentMembership(c).Role
+	if role == tenantperm.RoleUser {
+		return false, nil
+	}
+	ctx := c.Request.Context()
+	allowed, err := a.deps.Management.HasPermission(ctx, tenantID(c), role, tenantperm.AccessKeyManage)
+	if err != nil || !allowed {
+		return false, err
+	}
+	return a.deps.AccessKeys.KeyPoliciesEnabled(ctx)
+}
+
 func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 	const base = "/tenants/:tid/mcp-tokens"
 	const confirm = "/tenants/:tid/mcp-confirmations/:ticket"
@@ -18,8 +34,17 @@ func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 	a.reg(g, "POST", confirm, PermMember, "mcp.confirm", a.mcpConfirmation)
 	s := a.deps.Projects
 	a.reg(g, "GET", base, PermMember, "", func(c *gin.Context) {
+		allowed, err := a.canGrantKeyTools(c)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		actions := projectmcp.Actions()
+		if !allowed {
+			maps.DeleteFunc(actions, func(grant string, _ []string) bool { return strings.HasPrefix(grant, "key.") })
+		}
 		items, err := s.Tokens(c.Request.Context(), projectActor(c))
-		projectResult(c, gin.H{"items": items, "actions": projectmcp.Actions()}, err)
+		projectResult(c, gin.H{"items": items, "actions": actions}, err)
 	})
 	mutate := func(c *gin.Context) {
 		if c.GetHeader("X-Workspace-Request") != "1" {
@@ -47,6 +72,17 @@ func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 		if !projectmcp.ValidToken(token) {
 			httpx.ErrorL(c, 400, "请核对令牌权限、前置读取权限和微信账号范围")
 			return
+		}
+		if slices.Contains(token.Grants, "key.read") {
+			allowed, err := a.canGrantKeyTools(c)
+			if err != nil {
+				fail(c, err)
+				return
+			}
+			if !allowed {
+				httpx.ErrorL(c, 403, "当前无法授予密钥操作权限")
+				return
+			}
 		}
 		if len(token.AppIDs) > 0 {
 			var uid *int64

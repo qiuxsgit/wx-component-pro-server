@@ -29,14 +29,16 @@ func (d Services) keyOperation(ctx context.Context, s *project.Store, i project.
 		case "list_access_keys":
 			return map[string]any{"items": catalog.Keys}, nil
 		}
-		var in struct {
-			KeyID int64 `json:"key_id,string"`
+		var id string
+		if keyFields(raw, map[string]any{"key_id": &id}) != nil {
+			return nil, project.ErrInput
 		}
-		if json.Unmarshal(raw, &in) != nil || in.KeyID <= 0 {
+		keyID, ok := parseKeyID(id)
+		if !ok {
 			return nil, project.ErrInput
 		}
 		for _, k := range catalog.Keys {
-			if k.ID == in.KeyID {
+			if k.ID == keyID {
 				return k, nil
 			}
 		}
@@ -71,6 +73,11 @@ func (d Services) keyOperation(ctx context.Context, s *project.Store, i project.
 	change.Preview = false
 	change.PreviewVersion = impact.PreviewVersion
 	return applyKeyChange(ctx, repo, change)
+}
+
+func parseKeyID(id string) (int64, bool) {
+	keyID, err := strconv.ParseInt(id, 10, 64)
+	return keyID, err == nil && keyID > 0 && id == strconv.FormatInt(keyID, 10)
 }
 
 // 只解码本次操作的字段，拒绝重复项，避免确认页与实际执行对同一参数的解释不同。
@@ -124,8 +131,8 @@ func keyChange(i project.Identity, a access, name string, raw json.RawMessage) (
 		if keyFields(raw, map[string]any{"key_id": &id, "version": &change.Version, "add": &change.Add, "remove": &change.Remove}) != nil || change.Version < 1 {
 			return change, project.ErrInput
 		}
-		keyID, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || keyID <= 0 || id != strconv.FormatInt(keyID, 10) {
+		keyID, ok := parseKeyID(id)
+		if !ok {
 			return change, project.ErrInput
 		}
 		change.KeyID = keyID
