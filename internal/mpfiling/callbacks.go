@@ -71,7 +71,7 @@ func parseNotice(m *callback.Message) (notice, error) {
 	return n, nil
 }
 
-// 通知仅触发查单，不复制事件内容。无任务号的备案结果不直接更新任何申请。
+// 先按原任务查单。仅匹配原单的支付完成通知可在查单失败时恢复审核中状态。
 func (svc *Service) Handle(ctx context.Context, m *callback.Message) error {
 	n, err := parseNotice(m)
 	if err != nil {
@@ -139,9 +139,9 @@ func (svc *Service) Handle(ctx context.Context, m *callback.Message) error {
 	}
 	tok, err := svc.token(ctx, s.AppID)
 	if err != nil {
-		return ErrWeChat
+		tok = ""
 	}
-	if err = svc.reconcile(ctx, s, a, tok); errors.Is(err, ErrConflict) || errors.Is(err, ErrScope) {
+	if _, err = svc.syncProgress(ctx, s, a, tok); errors.Is(err, ErrConflict) || errors.Is(err, ErrScope) {
 		return callback.Skip("申请已更新")
 	}
 	return err

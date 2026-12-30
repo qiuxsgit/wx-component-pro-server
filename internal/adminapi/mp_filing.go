@@ -180,7 +180,21 @@ func filingApplication(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (a
 	if err != nil {
 		return nil, err
 	}
-	return svc.Application(c.Request.Context(), s, id)
+	ctx := c.Request.Context()
+	item, err := svc.Application(ctx, s, id)
+	if err != nil || (item.Kind != "annual" && item.Kind != "auth") || (item.State != "authorizing" && item.State != "paying") {
+		return item, err
+	}
+	// 详情不能绕过首页查单，重新给已支付的办理人展示旧授权或支付链接。
+	overview, err := svc.Refresh(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	if overview.Current != nil && overview.Current.ID == item.ID {
+		return *overview.Current, nil
+	}
+	// 查单期间申请可能已结束，只读回原申请。
+	return svc.Application(ctx, s, id)
 }
 
 func saveFilingDraft(c *gin.Context, svc MPFilingService, s mpfiling.Scope) (any, error) {

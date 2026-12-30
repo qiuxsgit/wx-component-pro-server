@@ -42,7 +42,13 @@ func (r *filingRegistry) ScopeFor(_ context.Context, s mpfiling.Scope) (mpfiling
 	s.Manage, s.View = true, true
 	return s, nil
 }
+func (*filingRegistry) Application(context.Context, mpfiling.Scope, int64) (mpfiling.Progress, error) {
+	return mpfiling.Progress{ID: "8", Kind: "annual", State: "authorizing", AuthURL: "https://mp.weixin.qq.com/stale"}, nil
+}
 func (*filingRegistry) Refresh(_ context.Context, s mpfiling.Scope) (mpfiling.Overview, error) {
+	if s.AppID == "pending" {
+		return mpfiling.Overview{Current: &mpfiling.Progress{ID: "8", Kind: "annual", State: "unknown"}, Warning: "暂未同步"}, nil
+	}
 	return mpfiling.Overview{Manage: s.Manage, View: s.View}, nil
 }
 func (*filingRegistry) ListMaterials(_ context.Context, s mpfiling.Scope, f mpfiling.MaterialFilter) ([]mpfiling.Material, int, error) {
@@ -99,6 +105,9 @@ func TestFilingRoutes(t *testing.T) {
 	}
 	if e.Code != 200 || !reg.last.Platform || reg.last.Actor != 7 || reg.last.SessionVersion != 4 || reg.last.TenantID != 0 || reg.last.AppID != "wx" || reg.last.UpdatedBy == "" || strings.Contains(reg.last.UpdatedBy, "private-login") {
 		t.Fatalf("scope %+v %+v", reg.last, e)
+	}
+	if e := get("/api/admin/v1/authorizers/pending/filing/applications/8?tenant_id=8"); e.Code != 200 || strings.Contains(string(e.Data), "stale") || !strings.Contains(string(e.Data), `"state":"unknown"`) {
+		t.Fatal("detail restored an unverified link", string(e.Data))
 	}
 	if e := get(library); e.Code != 200 || reg.last.TenantID != 8 || reg.last.AppID != "" || !strings.Contains(string(e.Data), `"id":"9007199254740993"`) || !strings.Contains(string(e.Data), `"delete":false`) {
 		t.Fatalf("library %+v %+v", reg.last, e)

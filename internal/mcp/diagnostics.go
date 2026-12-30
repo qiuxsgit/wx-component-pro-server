@@ -210,7 +210,8 @@ func (d diagnostics) page(ctx context.Context, q filters, window bool, query str
 const (
 	paging           = "limit offset"
 	history          = "from until limit offset"
-	callbackSelect   = "SELECT CAST(id AS CHAR) AS id,source,authorizer_appid,info_type,msg_type,process_status,received_at FROM callback_event"
+	callbackColumns  = "SELECT CAST(id AS CHAR) AS id,source,authorizer_appid,info_type,msg_type,process_status,received_at"
+	callbackSelect   = callbackColumns + " FROM callback_event"
 	customerSelect   = `SELECT CAST(id AS CHAR) AS id,CASE WHEN CHAR_LENGTH(phone)=11 THEN CONCAT(LEFT(phone,3),'****',RIGHT(phone,4)) END AS masked_phone,status,tenant_quota,created_at,last_login_at FROM account`
 	tenantSelect     = `SELECT CAST(id AS CHAR) AS id,name,CAST(owner_account_id AS CHAR) AS owner_account_id,status,created_at FROM tenant`
 	authorizerSelect = `SELECT appid,account_type,nick_name,CAST(tenant_id AS CHAR) AS tenant_id,tenant_bound_at,auth_status,authorized_at,unauthorized_at,updated_at FROM authorizer`
@@ -278,6 +279,7 @@ func (d diagnostics) platform() []toolDefinition {
 		diagnostic("get_callback_event_summary", readCallbacks, "id", "", func(ctx context.Context, q filters) (any, error) {
 			return d.one(ctx, callbackSelect+" WHERE id=?", q.id)
 		}),
+		diagnostic("decrypt_callback_event", decryptCallbacks, "id", "", d.decryptCallbackEvent),
 		diagnostic("list_token_audits", readTokens, "", "appid "+history, func(ctx context.Context, q filters) (any, error) {
 			return d.page(ctx, q, true, `SELECT CAST(id AS CHAR) AS id,caller_kind,token_kind,target_appid,action,result_code,request_id,created_at FROM token_audit
    WHERE created_at>=? AND created_at<? AND (?='' OR target_appid=?) ORDER BY created_at DESC,id DESC`, q.from, q.until, q.appid, q.appid)

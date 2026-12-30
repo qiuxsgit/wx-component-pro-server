@@ -222,7 +222,7 @@ func NewAgent(model Model) *Agent { return NewAgentWithPrompts(model, defaultPro
 
 func TestManagementToolSeed(t *testing.T) {
 	fragments := defaultPrompts().Fragments
-	for _, name := range []string{"project_update_platform_article", "project_push_platform_draft", "mcp_get_platform_status", "mcp_list_mcp_call_logs", "mcp_get_image_access_detail"} {
+	for _, name := range []string{"project_update_platform_article", "project_push_platform_draft", "mcp_get_platform_status", "mcp_list_mcp_call_logs", "mcp_get_image_access_detail", "mcp_decrypt_callback_event"} {
 		if fragments[name] == "" {
 			t.Errorf("missing %s", name)
 		}

@@ -187,12 +187,16 @@ func (svc *Service) Refresh(ctx context.Context, s Scope) (Overview, error) {
 	if p.icp || p.profile {
 		tok, err = svc.token(ctx, s.AppID)
 		if err != nil {
+			tok = ""
 			o.Warning = ErrWeChat.Error()
 		}
 	}
-	if tok != "" && a.ID != 0 && (p.auth || a.Kind == "icp" && p.icp) {
-		if err = svc.reconcile(ctx, s, a, tok); err != nil && !errors.Is(err, ErrConflict) {
-			o.Warning = ErrWeChat.Error()
+	if a.ID != 0 && (p.auth || a.Kind == "icp" && p.icp) {
+		recovered, syncErr := svc.syncProgress(ctx, s, a, tok)
+		if recovered {
+			o.Warning = "已根据微信支付完成通知恢复审核进度，最新审核结果暂未同步，请勿重复支付。"
+		} else if syncErr != nil && !errors.Is(syncErr, ErrConflict) {
+			o.Warning = "微信办理进度暂未同步，当前显示上次记录。请稍后刷新，勿重复提交或支付。"
 		}
 	}
 	o.WeChat = svc.account(ctx, s, p, tok, s.Manage && (a.ID == 0 || a.Kind == "auth" && a.State == "draft"))
@@ -230,6 +234,9 @@ func (svc *Service) Refresh(ctx context.Context, s Scope) (Overview, error) {
 			s.Manage = false
 		}
 		item := a.progress(s)
+		if o.Warning != "" && a.awaitingPayment() {
+			item.State, item.AuthURL, item.PayURL = "unknown", "", ""
+		}
 		if o.Blocked[a.Kind] != "" {
 			item.Actions = slices.DeleteFunc(item.Actions, func(action string) bool { return action == "verify" || action == "submit" || action == "refill" })
 		}

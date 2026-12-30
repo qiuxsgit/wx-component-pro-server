@@ -16,6 +16,7 @@ const (
 	readCustomers        = "customer.read"
 	readAuthorizers      = "authorizer.read"
 	readCallbacks        = "callback.read"
+	decryptCallbacks     = "callback.decrypt"
 	readTokens           = "token.read"
 	readCosts            = "cost.read"
 	readSystem           = "system.read"
@@ -75,6 +76,7 @@ func permissionOptions() []PermissionOption {
 		{Group: "平台与客户", Label: "查看客户与工作空间", Key: readCustomers},
 		{Group: "平台与客户", Label: "查看授权方与对账差异", Key: readAuthorizers},
 		{Group: "平台与客户", Label: "查看回调摘要", Key: readCallbacks},
+		{Group: "平台与客户", Label: "解码回调详情（脱敏）", Key: decryptCallbacks},
 		{Group: "平台与客户", Label: "查看微信令牌审计", Key: readTokens},
 		{Group: "AI 与费用", Label: "读取 Agent 和模型配置", Key: readAI},
 		{Group: "AI 与费用", Label: "编辑 Agent 和提示词", Key: writeAI},

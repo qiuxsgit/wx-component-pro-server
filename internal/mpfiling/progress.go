@@ -342,7 +342,7 @@ func (a *application) auditResult(n int, audit wxopen.FilingAudit) bool {
 	return false
 }
 
-// 回调与页面刷新都只用查单结果。账号、归属、任务号及版本必须仍匹配。
+// 以微信实时查单为准。账号、归属、任务号及版本必须仍匹配。
 func (svc *Service) reconcile(ctx context.Context, s Scope, a application, token string) error {
 	if a.Sending || a.State == "draft" {
 		return nil
@@ -357,8 +357,16 @@ func (svc *Service) reconcile(ctx context.Context, s Scope, a application, token
 		a.combinedResult(r)
 	case a.TaskID != "":
 		r, err := svc.wx.QueryMiniProgramAuth(ctx, token, a.TaskID)
-		if err != nil || r.TaskStatus == nil && r.ApplyStatus == nil || r.AppID != "" && r.AppID != s.AppID || r.TaskID != "" && r.TaskID != a.TaskID {
-			return ErrWeChat
+		if err != nil {
+			return authQueryError(err)
+		}
+		if r.AppID != "" && r.AppID != s.AppID || r.TaskID != "" && r.TaskID != a.TaskID {
+			return errAuthMismatch
+		}
+		// 任务 12 表示审核单已创建，缺失审核单状态时不能继续引导授权或付款。
+		if r.TaskStatus == nil && r.ApplyStatus == nil ||
+			r.TaskStatus != nil && *r.TaskStatus == 12 && (r.ApplyStatus == nil || *r.ApplyStatus == 0) {
+			return authQueryError(nil)
 		}
 		a.authResult(r)
 	case a.Kind == "icp" && a.State != "preparing":

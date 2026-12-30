@@ -34,7 +34,7 @@ func TestPlatformScopes(t *testing.T) {
 		includes string
 	}{
 		{nil, 0, ""}, {[]string{readAI, readPricing, readImage}, 23, "get_image_model"}, {[]string{writeAI, writePricing, writeImage}, 12, "upsert_model_price"}, {[]string{deleteAI}, 4, "delete_ai_rule"}, {originalGrants, 39, "get_ai_tool"},
-		{[]string{readCallbacks}, 2, "get_callback_event_summary"}, {[]string{readTokens}, 1, "list_token_audits"},
+		{[]string{decryptCallbacks}, 1, "decrypt_callback_event"}, {[]string{readCallbacks}, 2, "get_callback_event_summary"}, {[]string{readTokens}, 1, "list_token_audits"},
 		{[]string{writePricing}, 2, "upsert_model_billing"}, {[]string{writeImage}, 1, "set_image_model"}, {[]string{readCustomers, readAuthorizers}, 9, "preview_authorizer_reconcile"},
 		{[]string{readCosts}, 8, "get_ai_cost_analysis"}, {[]string{readSystem}, 5, "get_storage_status"}, {[]string{readMCPAudit}, 2, "list_mcp_call_logs"},
 		{[]string{readStatus}, 3, "diagnose_platform"}, {[]string{readAgentDiagnostics}, 0, ""}, {[]string{readAgentDiagnostics, readAI}, 27, "preview_ai_agent_prompt"},
@@ -55,7 +55,7 @@ func TestPlatformConcurrentAuthorization(t *testing.T) {
 	h := NewServer(ToolsDependencies{
 		PublicOrigin: func(context.Context) (string, error) { return "https://platform.example", nil },
 		Tokens: authFunc(func(_ context.Context, token string) (TokenIdentity, error) {
-			return TokenIdentity{Permissions: map[string][]string{"logs": {readTokens}, "callbacks": {readCallbacks}}[token]}, nil
+			return TokenIdentity{Permissions: map[string][]string{"logs": {readTokens}, "callbacks": {readCallbacks}, "decode": {decryptCallbacks}}[token]}, nil
 		}),
 		descriptions: func(_ context.Context, keys []string) (map[string]string, error) {
 			for _, key := range keys {
@@ -63,12 +63,12 @@ func TestPlatformConcurrentAuthorization(t *testing.T) {
 					t.Errorf("unrelated description loaded %q", key)
 				}
 			}
-			return map[string]string{"mcp_list_token_audits": "审计", "mcp_list_callback_events": "回调", "mcp_get_callback_event_summary": "摘要"}, nil
+			return map[string]string{"mcp_list_token_audits": "审计", "mcp_list_callback_events": "回调", "mcp_get_callback_event_summary": "摘要", "mcp_decrypt_callback_event": "脱敏解码"}, nil
 		},
 		tools: platformTools(nil, nil, nil, nil),
 	})
 	var wg sync.WaitGroup
-	for _, token := range []string{"logs", "callbacks", "empty", "logs", "callbacks"} {
+	for _, token := range []string{"logs", "callbacks", "empty", "logs", "callbacks", "decode"} {
 		wg.Go(func() {
 			rpc := func(body string) string {
 				r := httptest.NewRequest("POST", "https://platform.example/mcp", strings.NewReader(body))
@@ -80,6 +80,12 @@ func TestPlatformConcurrentAuthorization(t *testing.T) {
 				return w.Body.String()
 			}
 			list := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			if strings.Contains(list, "decrypt_callback_event") != (token == "decode") {
+				t.Errorf("wrong decode permission for %s: %s", token, list)
+			}
+			if token != "decode" && !strings.Contains(rpc(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"decrypt_callback_event","arguments":{"id":"42"}}}`), "FORBIDDEN") {
+				t.Errorf("decode accepted for %s", token)
+			}
 			if strings.Contains(list, "list_token_audits") != (token == "logs") || strings.Contains(list, "list_callback_events") != (token == "callbacks") || strings.Contains(list, "error") || strings.Contains(list, "get_ai_") {
 				t.Errorf("token %s: %s", token, list)
 			}
@@ -333,7 +339,7 @@ func TestImageAccessDetail(t *testing.T) {
 }
 
 func TestPlatformP1P2Grants(t *testing.T) {
-	if n := len(PlatformPermissions()); n != 31 {
-		t.Fatalf("expected 17 general and 14 approval permissions, got %d", n)
+	if n := len(PlatformPermissions()); n != 32 {
+		t.Fatalf("expected 18 general and 14 approval permissions, got %d", n)
 	}
 }

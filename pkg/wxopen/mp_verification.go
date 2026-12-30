@@ -2,9 +2,11 @@ package wxopen
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
+	"reflect"
 )
 
 func (c *Client) VerifyMiniProgram(ctx context.Context, token string, data AuthData, refill bool) (VerificationResult, error) {
@@ -31,7 +33,19 @@ func (c *Client) VerifyMiniProgram(ctx context.Context, token string, data AuthD
 
 func (c *Client) QueryMiniProgramAuth(ctx context.Context, token, taskID string) (VerificationResult, error) {
 	var out VerificationResult
-	err := c.mpFilingClient().PostJSON(ctx, "/wxa/sec/queryauth", url.Values{"access_token": {token}}, map[string]string{"taskid": taskID}, &out)
+	// 订单号可以是整数或带引号的整数，避免经由浮点数丢失精度。
+	wire := struct {
+		*VerificationResult
+		OrderID json.Number `json:"orderid"`
+	}{VerificationResult: &out}
+	err := c.mpFilingClient().PostJSON(ctx, "/wxa/sec/queryauth", url.Values{"access_token": {token}}, map[string]string{"taskid": taskID}, &wire)
+	if err == nil && wire.OrderID != "" {
+		id, parseErr := wire.OrderID.Int64()
+		if parseErr != nil {
+			return VerificationResult{}, &json.UnmarshalTypeError{Field: "orderid", Value: "number", Type: reflect.TypeFor[int64]()}
+		}
+		out.OrderID = &id
+	}
 	return out, err
 }
 

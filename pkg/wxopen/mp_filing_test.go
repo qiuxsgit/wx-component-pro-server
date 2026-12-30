@@ -210,3 +210,13 @@ func TestFilingDoesNotFollowRedirect(t *testing.T) {
 		t.Fatal("redirect should fail without credentials")
 	}
 }
+
+func TestQueryAuthPaidOrder(t *testing.T) {
+	for _, order := range []string{`9007199254740993`, `"9007199254740993"`} {
+		c := filingMock(t, "/wxa/sec/queryauth", "POST", `{"errcode":0,"task_status":12,"apply_status":2,"orderid":`+order+`}`, nil)
+		r, err := c.QueryMiniProgramAuth(t.Context(), "test-secret", "task")
+		if err != nil || r.OrderID == nil || *r.OrderID != 9007199254740993 || r.ApplyStatus == nil || *r.ApplyStatus != 2 {
+			t.Fatal(order, r, err)
+		}
+	}
+}
