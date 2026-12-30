@@ -35,6 +35,10 @@ func (a *API) subscribeRoutes(member tenantperm.Key, userID func(*gin.Context) i
 	var routes []AuthorizerRoute
 	add := func(method, path string, perm tenantperm.Key) {
 		routes = append(routes, AuthorizerRoute{method, "/subscribe-messages" + path, perm, func(c *gin.Context) {
+			if member != "" && method == http.MethodPost && c.GetHeader("X-Workspace-Request") != "1" {
+				httpx.ErrorL(c, http.StatusBadRequest, "请从工作台提交订阅消息操作")
+				return
+			}
 			svc, app, ok := a.mpService(c)
 			if !ok {
 				return

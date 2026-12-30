@@ -155,7 +155,9 @@ func (c *Client) SubscribeTemplates(ctx context.Context, token string) (Subscrib
 		}
 		enums := make(map[string][]string, len(t.Enums))
 		for _, e := range t.Enums {
-			enums[e.Code] = e.Values
+			if len(e.Values) > 0 {
+				enums[e.Code] = e.Values
+			}
 		}
 		out.Items[i] = SubscribeTemplate{t.ID, t.Title, t.Content, t.Example, t.Type, enums}
 	}

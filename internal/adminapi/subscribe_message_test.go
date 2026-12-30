@@ -126,9 +126,22 @@ func TestSubscribeRoutes(t *testing.T) {
 		m.ExpectQuery("SELECT a.appid,a.nick_name,a.tenant_bound_at.*tenant_member").WithArgs(8, 7, "wx", "wx").WillReturnRows(sqlmock.NewRows([]string{"appid", "name", "bound"}).AddRow("wx", "app", time.UnixMicro(version)))
 	}
 	const body = `{"touser":"recipient","template_id":"private","page":"index?key=hidden","data":{"thing1":{"value":"sensitive"}}`
+	for path, payload := range map[string]string{
+		"templates":        `{"tid":"1","kid_list":[1,2],"scene_desc":"付款"}`,
+		"templates/delete": `{"template_id":"private"}`,
+		"test-send":        body + "}",
+	} {
+		if e := decode(t, doAnon(r, "POST", "/8/wx/subscribe-messages/"+path, payload)); e.Code != 400 || calls.Load() != 0 {
+			t.Fatal(path, e, calls.Load())
+		}
+	}
 	run := func(extra string, want int) {
 		t.Helper()
-		e := decode(t, doAnon(r, "POST", "/8/wx/subscribe-messages/test-send", body+extra+"}"))
+		req := httptest.NewRequest("POST", "/8/wx/subscribe-messages/test-send", strings.NewReader(body+extra+"}"))
+		req.Header.Set("X-Workspace-Request", "1")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		e := decode(t, w)
 		if e.Code != want {
 			t.Fatal(e)
 		}

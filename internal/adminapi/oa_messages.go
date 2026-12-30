@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -97,6 +98,28 @@ func (a *API) oaMessage(c *gin.Context, kind, action string) {
 	httpx.OK(c, out.Data)
 }
 
+// MessageFields 解析通知请求对象，拒绝重名键和 null 值。
+func MessageFields(raw []byte) map[string]json.RawMessage {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	obj := map[string]json.RawMessage{}
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		var val json.RawMessage
+		if err != nil || !ok || obj[key] != nil || d.Decode(&val) != nil || string(val) == "null" {
+			return nil
+		}
+		obj[key] = val
+	}
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || d.Decode(new(any)) != io.EOF {
+		return nil
+	}
+	return obj
+}
+
 func oaPayload(c *gin.Context, req *oaclient.MessageRequest) bool {
 	switch req.Action {
 	case "public-templates":
@@ -111,8 +134,8 @@ func oaPayload(c *gin.Context, req *oaclient.MessageRequest) bool {
 		req.Payload, _ = json.Marshal(gin.H{"tid": c.Query("tid")})
 	case "add", "delete", "send":
 		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20))
-		var body map[string]json.RawMessage
-		if err != nil || json.Unmarshal(raw, &body) != nil || body == nil || body["appid"] != nil || body["kind"] != nil {
+		body := MessageFields(raw)
+		if err != nil || body == nil || body["appid"] != nil || body["kind"] != nil {
 			return false
 		}
 		if ownership, ok := body["target_ownership"]; ok {

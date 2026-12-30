@@ -1,7 +1,6 @@
 package userapi
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,28 +38,6 @@ var (
 	sendID    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 )
 
-// 标准结构体解码会合并重名键、忽略大小写。逐层检查原始对象，拒绝歧义。
-func messageFields(raw []byte) map[string]json.RawMessage {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return nil
-	}
-	obj := map[string]json.RawMessage{}
-	for d.More() {
-		tok, err := d.Token()
-		key, ok := tok.(string)
-		var val json.RawMessage
-		if err != nil || !ok || obj[key] != nil || d.Decode(&val) != nil || string(val) == "null" {
-			return nil
-		}
-		obj[key] = val
-	}
-	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || d.Decode(new(any)) != io.EOF {
-		return nil
-	}
-	return obj
-}
-
 func (in *sendInput) parse(body []byte) bool {
 	if json.Unmarshal(body, in) != nil || !keyIdentifier.MatchString(in.AppID) || !sendID.MatchString(in.ToUser) || !sendID.MatchString(in.TemplateID) {
 		return false
@@ -69,7 +46,7 @@ func (in *sendInput) parse(body []byte) bool {
 	if !mp && in.Kind != "oa_subscribe" && in.Kind != "oa_template" {
 		return false
 	}
-	fields := messageFields(body)
+	fields := adminapi.MessageFields(body)
 	if fields == nil {
 		return false
 	}
@@ -89,17 +66,17 @@ func (in *sendInput) parse(body []byte) bool {
 		}
 	}
 	if in.MiniProgram != nil {
-		target := messageFields(fields["miniprogram"])
+		target := adminapi.MessageFields(fields["miniprogram"])
 		if fields["url"] != nil || len(target) != 2 || target["appid"] == nil || target["pagepath"] == nil || !keyIdentifier.MatchString(in.MiniProgram.AppID) || in.MiniProgram.PagePath == "" {
 			return false
 		}
 	}
-	data := messageFields(fields["data"])
+	data := adminapi.MessageFields(fields["data"])
 	if len(data) == 0 {
 		return false
 	}
 	for name, raw := range data {
-		value := messageFields(raw)
+		value := adminapi.MessageFields(raw)
 		if !sendField.MatchString(name) || len(value) != 1 || value["value"] == nil || strings.TrimSpace(in.Data[name].Value) == "" {
 			return false
 		}

@@ -17,7 +17,7 @@ func TestSubscribeEndpoints(t *testing.T) {
 		{"GET", prefix + "getpubtemplatetitles?access_token=account&ids=616&limit=20&start=5", "", `{"errcode":0,"count":55,"data":[{"tid":99,"title":"付款","type":2,"categoryId":"616"},{"tid":100,"type":3,"categoryId":616}]}`},
 		{"GET", prefix + "getpubtemplatekeywords?access_token=account&tid=99", "", `{"errcode":0,"data":[{"kid":4,"name":"物品","rule":"thing","example":"茶"}]}`},
 		{"POST", prefix + "addtemplate?access_token=account", `{"tid":"99","kidList":[4,1],"sceneDesc":"付款"}`, `{"errcode":0,"priTmplId":"private"}`},
-		{"GET", prefix + "gettemplate?access_token=account", "", `{"errcode":0,"data":[{"priTmplId":"private","title":"付款","type":2,"content":"{{phrase1.DATA}}","example":"成功","keywordEnumValueList":[{"keywordCode":"phrase1","enumValueList":["成功","失败"]}]}]}`},
+		{"GET", prefix + "gettemplate?access_token=account", "", `{"errcode":0,"data":[{"priTmplId":"private","title":"付款","type":2,"content":"{{phrase1.DATA}}","example":"成功","keywordEnumValueList":[{"keywordCode":"phrase1","enumValueList":["成功","失败"]},{"keywordCode":"phrase2","enumValueList":null},{"keywordCode":"phrase3","enumValueList":[]}]}]}`},
 		{"POST", "/cgi-bin/message/subscribe/send?access_token=account", `{"touser":"user","template_id":"private","data":{"phrase1":{"value":"成功"}},"page":"index?foo=bar","miniprogram_state":"trial","lang":"zh_CN"}`, `{"errcode":0}`},
 		{"POST", prefix + "deltemplate?access_token=account", `{"priTmplId":"private"}`, `{"errcode":0}`},
 	}
@@ -51,7 +51,7 @@ func TestSubscribeEndpoints(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	list, err := c.SubscribeTemplates(ctx, "account")
-	if err != nil || list.Total != 1 || list.Items[0].TemplateID != id || list.Items[0].Enums["phrase1"][0] != "成功" {
+	if err != nil || list.Total != 1 || list.Items[0].TemplateID != id || len(list.Items[0].Enums) != 1 || list.Items[0].Enums["phrase1"][0] != "成功" {
 		t.Fatal(list, err)
 	}
 	err = c.SendSubscribeMessage(ctx, "account", wxopen.SubscribeMessage{ToUser: "user", TemplateID: id, Data: map[string]wxopen.MessageValue{"phrase1": {Value: "成功"}}, Page: "index?foo=bar", MiniprogramState: "trial", Lang: "zh_CN"})

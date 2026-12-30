@@ -77,10 +77,12 @@ func TestAdminOAMessages(t *testing.T) {
 	if len(audit) != 1 || audit[0].Detail["result"] != "accepted" || audit[0].Detail["template_id"] != "private" {
 		t.Fatal(audit)
 	}
-	m.ExpectQuery("SELECT tenant_id").WithArgs("wxA").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}).AddRow(7))
-	binding(7)
-	if e := decode(t, doAuthed(r, "POST", send+"?tenant_id=7", strings.Replace(body, "{", `{"kind":"oa_subscribe",`, 1))); e.Code != 400 || calls != 2 {
-		t.Fatal(e, calls)
+	for _, prefix := range []string{`{"kind":"oa_subscribe",`, `{"touser":"other",`, `{"target_ownership":"1",`} {
+		m.ExpectQuery("SELECT tenant_id").WithArgs("wxA").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}).AddRow(7))
+		binding(7)
+		if e := decode(t, doAuthed(r, "POST", send+"?tenant_id=7", strings.Replace(body, "{", prefix, 1))); e.Code != 400 || calls != 2 {
+			t.Fatal(e, calls)
+		}
 	}
 	if err := m.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
