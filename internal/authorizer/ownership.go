@@ -191,6 +191,9 @@ func (r *Repository) changeOwnership(ctx context.Context, appID string, tid *int
 		if _, err = tx.ExecContext(ctx, "DELETE FROM access_key_authorizer WHERE authorizer_appid=?", appID); err != nil {
 			return change, err
 		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM access_key_policy_binding WHERE authorizer_appid=?", appID); err != nil {
+			return change, err
+		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM member_authorizer WHERE authorizer_appid=?", appID); err != nil {
 			return change, err
 		}

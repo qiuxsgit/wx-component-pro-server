@@ -79,6 +79,13 @@ func (r *Repository) SaveAccessKey(ctx context.Context, tid int64, k *AccessKey,
 		if tn.Status != StatusActive {
 			return ErrDisabled
 		}
+		enabled, err := lockKeyPolicyMode(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			return ErrKeyConflict
+		}
 		// 与归属迁移共用授权方行锁，避免迁出后重新写入旧空间的授权。
 		for _, app := range k.AppIDs {
 			var owned string

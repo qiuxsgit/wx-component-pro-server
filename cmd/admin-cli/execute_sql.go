@@ -58,6 +58,11 @@ func executeSQL(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("MCP 令牌授权迁移失败: %w", err)
 		}
 	}
+	if activateKeyPolicies(raw) {
+		if err := migrateKeyPolicies(ctx, db); err != nil {
+			return fmt.Errorf("访问密钥策略迁移失败: %w", err)
+		}
+	}
 	_, err = fmt.Fprintf(out, "executed=%d ignored=%d\n", summary.Executed, summary.Ignored)
 	return err
 }
