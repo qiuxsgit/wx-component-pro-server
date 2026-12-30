@@ -44,13 +44,15 @@ func (r *Registry) build(cred config.ComponentConfig) (*Components, error) {
 	})
 
 	mpdevSvc := mpdev.NewService(mpdev.Deps{
-		Cache:          r.mc,
-		Wx:             r.wx,
-		ComponentToken: componentTokenSvc,
-		AuthToken:      authorizerTokenSvc,
-		Versions:       r.mpVersionRepo,
-		Profiles:       r.authorizerRepo,
-		ProfileData:    r.authorizerRepo,
+		Subscribe:       r.wx,
+		InvalidateToken: authorizerTokenSvc.Invalidate,
+		Cache:           r.mc,
+		Wx:              r.wx,
+		ComponentToken:  componentTokenSvc,
+		AuthToken:       authorizerTokenSvc,
+		Versions:        r.mpVersionRepo,
+		Profiles:        r.authorizerRepo,
+		ProfileData:     r.authorizerRepo,
 		// 提审、撤回成功后的自定义事件经管线落流水并下推。
 		Events: pipeline,
 		Logger: r.logger,

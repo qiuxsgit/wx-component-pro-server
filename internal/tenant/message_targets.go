@@ -35,6 +35,14 @@ func (r *Repository) ListPlatformMessageTargets(ctx context.Context, tid, adminI
 	return r.messageTargets(ctx, tid, adminID, platformTargets, "")
 }
 
+func (r *Repository) MemberMessageTarget(ctx context.Context, tid, userID int64, app string) (MessageTarget, error) {
+	return r.messageTarget(ctx, tid, userID, memberTargets, app)
+}
+
+func (r *Repository) PlatformMessageTarget(ctx context.Context, tid, adminID int64, app string) (MessageTarget, error) {
+	return r.messageTarget(ctx, tid, adminID, platformTargets, app)
+}
+
 func (r *Repository) KeyMessageTarget(ctx context.Context, tid, keyID int64, app string) (MessageTarget, error) {
 	return r.messageTarget(ctx, tid, keyID, keyTargets, app)
 }

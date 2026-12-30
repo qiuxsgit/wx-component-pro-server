@@ -37,7 +37,9 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 			return false
 		}
 		return true
-	}, canRelease)
+	}, canRelease).WithSubscribeChecks(func(c *gin.Context) int64 { return currentUser(c).ID }, func(c *gin.Context, perm tenantperm.Key) error {
+		return a.authorize(c, perm, true)
+	})
 	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) {
 		h.Templates(c, tenantID(c), a.deps.TemplatePolicies, currentMembership(c).Tenant.DeveloperMode)
 	})

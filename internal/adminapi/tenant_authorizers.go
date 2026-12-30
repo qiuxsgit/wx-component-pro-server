@@ -8,6 +8,8 @@ import (
 
 // TenantAuthorizers exposes only operations on an already scoped authorizer.
 type TenantAuthorizers struct {
+	userID     func(*gin.Context) int64
+	recheck    func(*gin.Context, tenantperm.Key) error
 	api        API
 	canRelease func(*gin.Context) bool
 }
@@ -18,6 +20,11 @@ func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{a
 func (h TenantAuthorizers) WithWriteChecks(check, canRelease func(*gin.Context) bool) TenantAuthorizers {
 	h.api.recheckOwnership = check
 	h.canRelease = canRelease
+	return h
+}
+
+func (h TenantAuthorizers) WithSubscribeChecks(userID func(*gin.Context) int64, recheck func(*gin.Context, tenantperm.Key) error) TenantAuthorizers {
+	h.userID, h.recheck = userID, recheck
 	return h
 }
 
@@ -34,7 +41,8 @@ type AuthorizerRoute struct {
 // Routes are relative to the tenant's /authorizers/:appid. userapi adds scope and audit.
 func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Context) int64) []AuthorizerRoute {
 	a := &h.api
-	return append(a.mpSettingsRoutes(member), []AuthorizerRoute{
+	routes := append(a.mpSettingsRoutes(member), a.subscribeRoutes(member, h.userID, h.recheck)...)
+	return append(routes, []AuthorizerRoute{
 		{"GET", "", member, a.getAuthorizer},
 		{"GET", "/funcinfo", member, a.getAuthorizerFuncInfo},
 		{"GET", "/slots", member, a.mpSlots},

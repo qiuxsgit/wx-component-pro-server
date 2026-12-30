@@ -42,7 +42,7 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.GET("/business-domain", a.mpBusinessDomains)
 	a.write(mp, http.MethodPost, "/business-domain", string(tenantperm.MPDomain), a.mpChangeBusinessDomains)
 	mp.GET("/privacy", a.mpGetPrivacy)
-	for _, r := range a.mpSettingsRoutes("") {
+	for _, r := range append(a.mpSettingsRoutes(""), a.subscribeRoutes("", nil, nil)...) {
 		if r.Method == http.MethodGet {
 			mp.GET(r.Path, r.Handler)
 		} else {

@@ -16,13 +16,15 @@ import (
 
 // Deps 是 Service 的依赖。
 type Deps struct {
-	Cache          cache.Cache
-	Wx             WxClient
-	ComponentToken ComponentTokenProvider
-	AuthToken      AuthorizerTokenProvider
-	Versions       VersionStore
-	Profiles       ProfileStore
-	ProfileData    ProfileData
+	Subscribe       SubscribeClient
+	InvalidateToken func(context.Context, string) error
+	Cache           cache.Cache
+	Wx              WxClient
+	ComponentToken  ComponentTokenProvider
+	AuthToken       AuthorizerTokenProvider
+	Versions        VersionStore
+	Profiles        ProfileStore
+	ProfileData     ProfileData
 	// Events 接收提审、撤回成功后的自定义事件。为 nil 时不发。
 	Events EventSink
 	Logger *slog.Logger
