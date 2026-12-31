@@ -50,7 +50,8 @@ type Summary struct {
 // TenantSummary adds the WeChat service type used by the tenant console.
 type TenantSummary struct {
 	Summary
-	ServiceType int8 `json:"service_type"`
+	ServiceType int8   `json:"service_type"`
+	Binding     string `json:"-"`
 }
 
 // ListProfilesForTenant limits users to their assignments within the owning tenant.
@@ -64,7 +65,7 @@ func (r *Repository) ListOAProfiles(ctx context.Context, tenantID int64, account
 }
 
 func (r *Repository) listProfilesForTenant(ctx context.Context, tenantID int64, accountID *int64, oaOnly bool) ([]TenantSummary, error) {
-	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status, a.service_type
+	query := `SELECT a.appid, a.account_type, a.nick_name, a.head_img, a.auth_status, a.service_type, a.tenant_bound_at
         FROM authorizer a WHERE a.tenant_id = ?`
 	args := []any{tenantID}
 	if oaOnly {
@@ -84,8 +85,12 @@ func (r *Repository) listProfilesForTenant(ctx context.Context, tenantID int64, 
 	out := []TenantSummary{}
 	for rows.Next() {
 		var p TenantSummary
-		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus, &p.ServiceType); err != nil {
+		var bound sql.NullTime
+		if err := rows.Scan(&p.AppID, &p.AccountType, &p.NickName, &p.HeadImg, &p.AuthStatus, &p.ServiceType, &bound); err != nil {
 			return nil, fmt.Errorf("authorizer.ListProfilesForTenant scan: %w", err)
+		}
+		if oaOnly && bound.Valid {
+			p.Binding = strconv.FormatInt(bound.Time.UnixMicro(), 10)
 		}
 		out = append(out, p)
 	}

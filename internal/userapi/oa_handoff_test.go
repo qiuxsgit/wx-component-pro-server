@@ -24,7 +24,7 @@ func TestOAHandoff(t *testing.T) {
 	stores := &oaTestStores{row: authorizer.Profile{AppID: "wx_a", AccountType: 1, AuthStatus: 1}, binding: "original"}
 	const console = "https://console.example.com"
 	const origin = "https://oa.example.com"
-	const path = "/tenants/1/authorizers/wx_a/oa-entry"
+	path := "/tenants/1/authorizers/wx_a/oa-entry"
 	f.router = gin.New()
 	origins := platformsetting.ConsoleOrigins{Console: console, OA: origin}
 	api := New(Deps{Accounts: f.accounts, Management: stores, Ownership: stores, Cache: f.cache, Oplog: f.logs, Sessions: sessions, OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: stores, Platform: stores, Origins: func(context.Context) (platformsetting.ConsoleOrigins, error) { return origins, nil }}})
@@ -183,10 +183,50 @@ func TestOAHandoff(t *testing.T) {
 	if again.Code != 200 || json.Unmarshal(again.Data, &ref) != nil || ref.Session == old || session(old) != 401 || session(ref.Session) != 200 {
 		t.Fatal("new handoff revived expired reference")
 	}
+	page = "workspace"
+	if issue(console).Code != 400 {
+		t.Fatal("workspace page allowed on account")
+	}
+	path = "/tenants/1/authorizers//oa-entry"
+	if issue(console).Code == 200 {
+		t.Fatal("empty appid on account route")
+	}
+	path = "/tenants/1/oa-entry"
+	entry, _ = f.request(t, http.MethodGet, path, "", cookie)
+	if !strings.Contains(string(entry.Data), origin) {
+		t.Fatal("workspace unavailable")
+	}
+	page = "editor"
+	if issue(console).Code != 400 {
+		t.Fatal("account page without account")
+	}
+	stores.row = authorizer.Profile{}
+	page = "workspace/calendar"
+	grant := code()
+	use := func(tid string) response {
+		return call("/internal/oa/handoff", "", map[string]string{"tenant_id": tid, "page": page, "state": state, "code": grant, "verifier": verifier})
+	}
+	if use("2").Code != 403 {
+		t.Fatal("cross workspace")
+	}
+	grant = code()
+	result := use("1")
+	if result.Code != 200 || json.Unmarshal(result.Data, &ref) != nil || use("1").Code != 403 {
+		t.Fatal("workspace handoff or replay")
+	}
+	workspace := func() response {
+		return call("/internal/oa/workspace-session", "", map[string]string{"tenant_id": "1", "session": ref.Session})
+	}
+	if res := workspace(); res.Code != 200 || !strings.Contains(string(res.Data), `"accounts":[]`) {
+		t.Fatalf("empty workspace: %s", res.Data)
+	}
+	if call("/internal/oa/session", "", map[string]string{"tenant_id": "1", "session": ref.Session}).Code != 403 || call("/internal/oa/workspace-session", "", map[string]string{"tenant_id": "1", "appid": "wx_a", "session": ref.Session}).Code != 403 {
+		t.Fatal("interchanged scope")
+	}
 	if err := sessions.Destroy(t.Context(), cookie.Value); err != nil {
 		t.Fatal(err)
 	}
-	if session(ref.Session) != 401 || operation(ref.Session) != 401 {
+	if session(ref.Session) != 401 || operation(ref.Session) != 401 || workspace().Code != 401 {
 		t.Fatal("logout did not invalidate reference")
 	}
 }

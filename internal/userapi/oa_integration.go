@@ -58,6 +58,7 @@ type oaScope struct {
 
 func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	cfg := a.deps.OA
+	a.reg(protected, "GET", "/tenants/:tid/oa-entry", PermMember, "", a.oaEntry)
 	a.reg(protected, "GET", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "", a.oaEntry)
 	if cfg.Key == "" || cfg.Secret == "" {
 		return
@@ -73,9 +74,11 @@ func (a *API) registerOA(g, protected *gin.RouterGroup) {
 	}
 	if cfg.Origins != nil {
 		g.POST("/internal/oa/origins", a.oaOrigins)
+		a.reg(protected, "POST", "/tenants/:tid/oa-entry", PermMember, "oa.handoff", a.issueOA)
 		a.reg(protected, "POST", "/tenants/:tid/authorizers/:appid/oa-entry", PermMember, "oa.handoff", a.issueOA)
 		g.POST("/internal/oa/handoff", a.redeemOA)
 	}
+	g.POST("/internal/oa/workspace-session", a.oaWorkspaceSession)
 	g.POST("/internal/oa/session", a.oaSession)
 	g.POST("/internal/oa/task-access", a.oaTaskAccess)
 	g.POST("/internal/oa/message-access", a.oaMessageAccess)
@@ -137,9 +140,15 @@ func (a *API) oaEntry(c *gin.Context) {
 		httpx.OK(c, gin.H{"enabled": false})
 		return
 	}
-	if _, err := a.oaBinding(c.Request.Context(), tenantID(c), c.Param("appid"), ""); err != nil {
-		fail(c, err)
-		return
+	if app, accountRoute := c.Params.Get("appid"); accountRoute {
+		if !keyIdentifier.MatchString(app) {
+			fail(c, tenant.ErrForbidden)
+			return
+		}
+		if _, err := a.oaBinding(c.Request.Context(), tenantID(c), app, ""); err != nil {
+			fail(c, err)
+			return
+		}
 	}
 	if a.deps.OA.Origins == nil {
 		httpx.OK(c, gin.H{"enabled": false})
@@ -380,6 +389,13 @@ type oaSessionRequest struct {
 }
 
 func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, error) {
+	if !keyIdentifier.MatchString(in.AppID) {
+		return "", tenant.ErrForbidden
+	}
+	return a.resolveOASession(c, in)
+}
+
+func (a *API) resolveOASession(c *gin.Context, in oaSessionRequest) (string, error) {
 	ctx := c.Request.Context()
 	if a.deps.OA.Origins == nil || !oaHex.MatchString(in.Session) {
 		return "", usersession.ErrNoSession
@@ -406,16 +422,19 @@ func (a *API) resolveOAOperator(c *gin.Context, in oaSessionRequest) (string, er
 		return "", err
 	}
 	id, ok := positiveID(in.TenantID)
-	if !ok || !keyIdentifier.MatchString(in.AppID) {
+	if !ok {
 		return "", tenant.ErrForbidden
 	}
 
 	if err := a.authorizeTenantApp(c, id, row.ID, PermMember, in.AppID); err != nil {
 		return "", err
 	}
-	binding, err := a.oaBinding(ctx, id, in.AppID, in.Binding)
-	if err != nil {
-		return "", err
+	var binding string
+	if in.AppID != "" {
+		binding, err = a.oaBinding(ctx, id, in.AppID, in.Binding)
+		if err != nil {
+			return "", err
+		}
 	}
 	refreshed, err := a.deps.Cache.RefreshIfEqual(ctx, key, value, usersession.TTL)
 	if err != nil {
@@ -512,24 +531,10 @@ func (a *API) oaSession(c *gin.Context) {
 			return
 		}
 	}
-	var assignedTo *int64
-	if role == tenantperm.RoleUser {
-		assignedTo = &row.ID
-	}
-	profiles, err := a.deps.OA.Profiles.ListOAProfiles(ctx, id, assignedTo)
+	accounts, err := a.oaVisibleAccounts(ctx, id, row.ID, role, false)
 	if err != nil {
 		fail(c, err)
 		return
-	}
-	accounts := make([]gin.H, 0, len(profiles))
-	for _, p := range profiles {
-		if p.AccountType == 1 && p.AuthStatus == authorizer.AuthStatusAuthorized {
-			kind := "公众号"
-			if p.ServiceType == 2 {
-				kind = "服务号"
-			}
-			accounts = append(accounts, gin.H{"appid": p.AppID, "name": p.NickName, "type": kind, "head_img": p.HeadImg})
-		}
 	}
 	in.Binding = binding
 	result, err := a.oaOperatorData(c, in.oaScope)
@@ -548,4 +553,101 @@ func (a *API) oaSession(c *gin.Context) {
 	result["can_manage_keys"] = canManage
 	result["accounts"] = accounts
 	httpx.OK(c, result)
+}
+
+func (a *API) oaVisibleAccounts(ctx context.Context, id, uid int64, role tenantperm.Role, includeBinding bool) ([]gin.H, error) {
+	var assignedTo *int64
+	if role == tenantperm.RoleUser {
+		assignedTo = &uid
+	}
+	profiles, err := a.deps.OA.Profiles.ListOAProfiles(ctx, id, assignedTo)
+	if err != nil {
+		return nil, err
+	}
+	accounts := make([]gin.H, 0, len(profiles))
+	for _, p := range profiles {
+		if p.AccountType != 1 || p.AuthStatus != authorizer.AuthStatusAuthorized {
+			continue
+		}
+		kind := "公众号"
+		if p.ServiceType == 2 {
+			kind = "服务号"
+		}
+		item := gin.H{"appid": p.AppID, "name": p.NickName, "type": kind, "head_img": p.HeadImg}
+		if includeBinding {
+			item["binding"] = p.Binding
+		}
+		accounts = append(accounts, item)
+	}
+	return accounts, nil
+}
+
+func (a *API) oaWorkspaceSession(c *gin.Context) {
+	var in struct {
+		oaSessionRequest
+		CreatorID string `json:"creator_id"`
+	}
+	if !a.readOARequest(c, &in) {
+		return
+	}
+	if in.AppID != "" || in.Binding != "" || in.Capability != "" {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	if _, err := a.resolveOASession(c, in.oaSessionRequest); err != nil {
+		fail(c, err)
+		return
+	}
+	ctx, id, row := c.Request.Context(), tenantID(c), currentUser(c)
+	m := currentMembership(c)
+	perms, err := a.permissions(c, m.Role)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	accounts, err := a.oaVisibleAccounts(ctx, id, row.ID, m.Role, true)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	result := gin.H{"operator_id": strconv.FormatInt(row.ID, 10), "workspace_name": m.Tenant.Name, "role": m.Role.String(), "permissions": perms, "accounts": accounts, "session_max_age": int(usersession.TTL.Seconds())}
+	if in.CreatorID != "" {
+		uid, ok := positiveID(in.CreatorID)
+		if !ok || (m.Role != tenantperm.RoleOwner && m.Role != tenantperm.RoleAdmin) || !slices.Contains(perms, tenantperm.OfficialContentManage) {
+			fail(c, tenant.ErrForbidden)
+			return
+		}
+		canEdit, err := a.oaCreatorCanEdit(c, id, uid)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		result["can_take_over"] = !canEdit && uid != row.ID
+	}
+	httpx.OK(c, result)
+}
+
+// 仅用于已共享选题。查询失败不能据此认定创建人已失权。
+func (a *API) oaCreatorCanEdit(c *gin.Context, id, uid int64) (bool, error) {
+	ctx := c.Request.Context()
+	row, err := a.deps.Accounts.GetByID(ctx, uid)
+	if errors.Is(err, account.ErrNotFound) || err == nil && row.Status != account.StatusActive {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	m, err := a.deps.Management.GetMember(ctx, id, uid)
+	if errors.Is(err, tenant.ErrNotMember) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	perms, err := a.permissions(c, m.Role)
+	if err != nil || !slices.Contains(perms, tenantperm.OfficialContentManage) {
+		return false, err
+	}
+	accounts, err := a.oaVisibleAccounts(ctx, id, uid, m.Role, true)
+	return len(accounts) > 0, err
 }

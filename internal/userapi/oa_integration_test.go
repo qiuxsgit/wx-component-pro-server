@@ -439,3 +439,85 @@ func TestOAUnionIDExchange(t *testing.T) {
 		}
 	}
 }
+
+type workspaceStore struct {
+	*oaTestStores
+	role           tenantperm.Role
+	assigned, edit bool
+	err            error
+}
+
+func (s *workspaceStore) GetMember(_ context.Context, tid, uid int64) (*tenant.Member, error) {
+	if tid != 1 || s.role == 0 {
+		return nil, tenant.ErrNotMember
+	}
+	if uid == 88 {
+		return &tenant.Member{Role: tenantperm.RoleUser}, nil
+	}
+	return &tenant.Member{Role: s.role}, nil
+}
+
+func (s *workspaceStore) RolePermissions(context.Context, int64, tenantperm.Role) ([]tenantperm.Key, error) {
+	if s.edit {
+		return []tenantperm.Key{tenantperm.OfficialContentManage}, nil
+	}
+	return nil, nil
+}
+func (s *workspaceStore) ListOAProfiles(_ context.Context, _ int64, uid *int64) ([]authorizer.TenantSummary, error) {
+	if uid != nil && s.err != nil {
+		return nil, s.err
+	}
+	if uid != nil && !s.assigned {
+		return nil, nil
+	}
+	return []authorizer.TenantSummary{{Binding: "1234567", Summary: authorizer.Summary{AppID: "wx_a", AccountType: 1, AuthStatus: 1}}}, nil
+}
+
+type workspaceAccounts struct{ *fakeAccounts }
+
+func (a workspaceAccounts) GetByID(ctx context.Context, id int64) (*account.Account, error) {
+	if id == 88 {
+		return &account.Account{ID: id, Status: account.StatusActive}, nil
+	}
+	return a.fakeAccounts.GetByID(ctx, id)
+}
+
+func TestWorkspaceSession(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.loginSMS(t)
+	st := &workspaceStore{oaTestStores: &oaTestStores{}, role: tenantperm.RoleUser, edit: true}
+	r := gin.New()
+	a := New(Deps{Accounts: workspaceAccounts{f.accounts}, Management: st, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache), OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: st, Origins: testConsoleOrigins}})
+	a.Register(r.Group("/api/v1"))
+	ref := testOAReference(t, a, cookie.Value)
+	check := func(tid, creator string, want int, expected string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"tenant_id":"%s","session":"%s","creator_id":"%s"}`, tid, ref, creator)
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/workspace-session", strings.NewReader(body))
+		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var res response
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || res.Code != want || !strings.Contains(string(res.Data), expected) {
+			t.Fatalf("want %d %s got %s", want, expected, w.Body.String())
+		}
+	}
+	check("2", "", 404, "")
+	check("1", "", 200, `"accounts":[]`)
+	check("1", "99", 403, "")
+	st.assigned = true
+	check("1", "", 200, `"binding":"1234567"`)
+	st.role = tenantperm.RoleAdmin
+	check("1", "99", 200, `"can_take_over":true`)
+	check("1", "88", 200, `"can_take_over":false`)
+	st.assigned = false
+	check("1", "88", 200, `"can_take_over":true`)
+	st.err = fmt.Errorf("lookup unavailable")
+	check("1", "88", 500, "")
+	st.edit = false
+	check("1", "99", 403, "")
+	st.role = 0
+	check("1", "", 404, "")
+}

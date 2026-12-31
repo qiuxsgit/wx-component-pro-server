@@ -34,11 +34,13 @@ func oaHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func validOAPage(page string) bool {
+func validOAPage(page, app string) bool {
 	switch page {
+	case "workspace", "workspace/topics", "workspace/calendar":
+		return app == ""
 	case "overview", "docs", "access-keys", "menu", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
 		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
-		return true
+		return keyIdentifier.MatchString(app)
 	}
 	return false
 }
@@ -54,22 +56,25 @@ func (a *API) issueOA(c *gin.Context) {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
+	app, accountRoute := c.Params.Get("appid")
 	var in struct{ Page, State, Challenge string }
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || c.ContentType() != "application/json" ||
 		decoder.Decode(&in) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
-		!oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || !validOAPage(in.Page) {
+		!oaHex.MatchString(in.State) || !oaHex.MatchString(in.Challenge) || accountRoute && app == "" || !validOAPage(in.Page, app) {
 		httpx.ErrorL(c, 400, "公众号工作台登录请求无效")
 		return
 	}
 	ctx := c.Request.Context()
-	app := c.Param("appid")
-	binding, err := a.oaBinding(ctx, tenantID(c), app, "")
-	if err != nil {
-		fail(c, err)
-		return
+	var binding string
+	if app != "" {
+		binding, err = a.oaBinding(ctx, tenantID(c), app, "")
+		if err != nil {
+			fail(c, err)
+			return
+		}
 	}
 	session, err := c.Cookie(usersession.CookieName)
 	if err != nil {
@@ -113,7 +118,7 @@ func (a *API) redeemOA(c *gin.Context) {
 		return
 	}
 	tid, ok := positiveID(in.TenantID)
-	if !ok || in.View != nil || !validOAPage(in.Page) || !oaHex.MatchString(in.Code) || !oaHex.MatchString(in.Verifier) {
+	if !ok || in.View != nil || !validOAPage(in.Page, in.AppID) || !oaHex.MatchString(in.Code) || !oaHex.MatchString(in.Verifier) {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
@@ -146,9 +151,11 @@ func (a *API) redeemOA(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if _, err := a.oaBinding(ctx, tid, in.AppID, grant.Binding); err != nil {
-		fail(c, err)
-		return
+	if in.AppID != "" {
+		if _, err := a.oaBinding(ctx, tid, in.AppID, grant.Binding); err != nil {
+			fail(c, err)
+			return
+		}
 	}
 	ref, err := a.oaReference(ctx, origins, grant.Session)
 	if err != nil {
