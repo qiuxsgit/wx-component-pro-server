@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -134,6 +135,24 @@ func (f policyFixture) create(t *testing.T, bindings string) string {
 		t.Fatal("invalid issuance")
 	}
 	return k.ID
+}
+
+func TestExpiredKeyBindingRemoval(t *testing.T) {
+	f := newPolicyFixture(t)
+	id := f.create(t, grantA+`,{"policy_code":"MessageTarget","appids":["wxB"]}`)
+	expired := time.Date(2020, 1, 2, 3, 4, 5, 123456000, time.Local)
+	testdb.Exec(t, f.db, "UPDATE tenant_access_key SET expires_at=? WHERE id=?", expired, id)
+	mode := `"mode":"replace","key_id":"` + id + `"`
+	fields := `"version":1,"name":"订单","bindings":[` + grantA + `],"expires_at":"`
+	f.call("POST", previewPath, "{"+mode+","+fields+`2020-01-01T00:00:00Z"}`, 400)
+	body, _ := f.preview(t, mode, fields+expired.Format(time.RFC3339Nano)+`"`)
+	f.call("PUT", keysPath+"/"+id, body, 200)
+	var got time.Time
+	var count int
+	err := f.db.QueryRow("SELECT expires_at,(SELECT COUNT(*) FROM access_key_policy_binding WHERE key_id=?) FROM tenant_access_key WHERE id=?", id, id).Scan(&got, &count)
+	if err != nil || !got.Equal(expired) || count != 1 {
+		t.Fatalf("expiry=%v bindings=%d err=%v", got, count, err)
+	}
 }
 
 func TestKeyPolicyManagement(t *testing.T) {

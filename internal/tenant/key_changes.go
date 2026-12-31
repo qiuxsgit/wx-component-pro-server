@@ -190,7 +190,9 @@ func (w *keyWorkspace) planKey(c KeyBindingChange) (PolicyKey, PolicyKey, error)
 	}
 	after = before
 	if c.Mode == "create" || c.Mode == "replace" {
-		if !validKeyName(c.Name) || c.ExpiresAt != nil && !c.ExpiresAt.After(w.now) {
+		// 单独管理绑定时允许原样保留已过期的时间，不自动续期。
+		unchanged := before.ExpiresAt != nil && c.ExpiresAt != nil && c.ExpiresAt.Equal(*before.ExpiresAt) && c.Name == before.Name
+		if !validKeyName(c.Name) || c.ExpiresAt != nil && !unchanged && !c.ExpiresAt.After(w.now) {
 			return before, after, ErrKeyBinding
 		}
 		after.Name, after.ExpiresAt = c.Name, c.ExpiresAt
