@@ -105,11 +105,22 @@ func (a *API) oaAudit(c *gin.Context) {
 	if !a.readOARequestLimit(c, &in, 64<<10) {
 		return
 	}
-	if in.Binding == "" || !strings.HasPrefix(in.Action, "oa.") || len(in.Action) > 80 || len(in.RequestID) > 64 || a.deps.Oplog == nil {
+	if !strings.HasPrefix(in.Action, "oa.") || len(in.Action) > 80 || len(in.RequestID) > 64 || a.deps.Oplog == nil {
 		fail(c, tenant.ErrForbidden)
 		return
 	}
-	if _, err := a.resolveOAOperator(c, in.oaSessionRequest); err != nil {
+	resolve := a.resolveOAOperator
+	if in.Action == "oa.topic.create" || in.Action == "oa.topic.update" || in.Action == "oa.workspace.denied" && in.Code >= 400 {
+		if in.AppID != "" || in.Binding != "" || in.Capability != "" {
+			fail(c, tenant.ErrForbidden)
+			return
+		}
+		resolve = a.resolveOASession
+	} else if in.Binding == "" {
+		fail(c, tenant.ErrForbidden)
+		return
+	}
+	if _, err := resolve(c, in.oaSessionRequest); err != nil {
 		fail(c, err)
 		return
 	}

@@ -521,3 +521,34 @@ func TestWorkspaceSession(t *testing.T) {
 	st.role = 0
 	check("1", "", 404, "")
 }
+
+func TestWorkspaceAuditRequiresExplicitAction(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.loginSMS(t)
+	st := &workspaceStore{oaTestStores: &oaTestStores{}, role: tenantperm.RoleUser, edit: true}
+	r := gin.New()
+	a := New(Deps{Accounts: workspaceAccounts{f.accounts}, Management: st, Cache: f.cache, Sessions: usersession.NewStore(f.sessionCache), Oplog: f.logs, OA: OAIntegration{Key: testOAKey, Secret: testOASecret, Profiles: st, Origins: testConsoleOrigins}})
+	a.Register(r.Group("/api/v1"))
+	ref := testOAReference(t, a, cookie.Value)
+	for _, tc := range []struct {
+		action, app string
+		want        int
+	}{
+		{"oa.topic.create", "", 200}, {"oa.topic.update", "", 200}, {"oa.topic.create", "wx1", 403}, {"oa.plan.start", "", 403}, {"oa.plan.date", "wx1", 403}, {"oa.other", "", 403}, {"oa.workspace.denied", "", 403},
+	} {
+		body := fmt.Sprintf(`{"tenant_id":"1","session":"%s","appid":"%s","Action":"%s","Code":200}`, ref, tc.app, tc.action)
+		req := httptest.NewRequest("POST", "/api/v1/internal/oa/audit", strings.NewReader(body))
+		if err := accesskey.NewSigner(testOAKey, testOASecret).Sign(req, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var res response
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || res.Code != tc.want {
+			t.Errorf("%v: %s", tc, w.Body)
+		}
+	}
+	if len(f.logs.rows) != 2 || f.logs.rows[0].Target.AppID != "" || *f.logs.rows[0].Target.TenantID != 1 {
+		t.Fatal(f.logs.rows)
+	}
+}
