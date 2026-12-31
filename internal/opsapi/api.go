@@ -20,6 +20,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/imagejob"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 )
 
 // 分批删除的参数。
@@ -52,6 +53,7 @@ type Deps struct {
 	// TokenAudit 是令牌审计流水的清理入口。
 	TokenAudit     AuditPruner
 	Logger         *slog.Logger
+	RunPublishDue  func(context.Context) (oaclient.PublishStats, error)
 	ImageReconcile func(context.Context, int) (imagejob.Stats, error)
 }
 
@@ -68,6 +70,16 @@ const TokenHeader = "X-Ops-Token"
 func (a *API) Register(g *gin.RouterGroup) {
 	g.Use(a.requireToken())
 	g.POST("/token-audit/prune", a.pruneTokenAudit)
+	if a.d.RunPublishDue != nil {
+		g.POST("/official-publish-jobs/run-due", func(c *gin.Context) {
+			stats, err := a.d.RunPublishDue(c.Request.Context())
+			if err != nil {
+				httpx.Fail(c, http.StatusBadGateway, "公众号定时发布扫描失败", err)
+				return
+			}
+			httpx.OK(c, stats)
+		})
+	}
 	if a.d.ImageReconcile != nil {
 		g.POST("/official-image-jobs/reconcile", a.reconcileImages)
 	}

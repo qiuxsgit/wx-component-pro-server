@@ -53,6 +53,9 @@ func (c *Client) call(ctx context.Context, method string, input, out any) error 
 	if method == "reconcile" || method == "analytics" {
 		budget = 60 * time.Second
 	}
+	if method == "publish/run-due" {
+		budget = 250 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	body, err := json.Marshal(input)
@@ -221,4 +224,18 @@ func (c *Client) UnionID(ctx context.Context, in UnionIDRequest) (UnionIDResult,
 		}
 	}
 	return UnionIDResult{}, errors.New("公众号身份查询响应无效")
+}
+
+type PublishStats struct {
+	Mode    string `json:"mode"`
+	Due     int    `json:"due"`
+	Claimed int    `json:"claimed"`
+	Failed  int    `json:"failed"`
+	Backlog int    `json:"backlog"`
+}
+
+func (c *Client) RunPublishDue(ctx context.Context) (PublishStats, error) {
+	var stats PublishStats
+	err := c.call(ctx, "publish/run-due", struct{}{}, &stats)
+	return stats, err
 }

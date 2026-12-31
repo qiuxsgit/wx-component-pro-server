@@ -206,7 +206,7 @@ func run() error {
 		Admin:      adminAPI,
 		User:       userAPI,
 		PublicSite: settings,
-		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger, images),
+		Ops:        newOpsAPI(cfg.Ops, auditRepo, logger, images, oa),
 
 		ProjectMCP: projectmcp.New(&project.Store{DB: db, IDs: ids, Storage: settings.Storage}, oplog.NewRepository(db, ids), settings.ProjectMCPOrigin, personalMCP),
 		MCP:        mcp.NewPlatformHandler(mcpTokens, agents, models, db, ids, settings.PlatformBaseURL, mcp.PlatformServices{SMS: smsProviders, Cache: mc}),
@@ -290,7 +290,7 @@ func newTokenAuditRecorder(cfg config.AuditConfig, store tokenaudit.Store, logge
 // newOpsAPI 构造 /ops 组；未配 OPS_TOKEN 时返回 nil，router 据此**整组不注册**。
 //
 // 「没配密钥 → 路由压根不存在」比「没配就放行」安全，也比「没配就 500」诚实。
-func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images *imagejob.Service) *opsapi.API {
+func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Logger, images *imagejob.Service, oa *oaclient.Client) *opsapi.API {
 	if cfg.Token == "" {
 		logger.Info("opsapi: 未配置 OPS_TOKEN，/ops 组不注册")
 		return nil
@@ -302,6 +302,9 @@ func newOpsAPI(cfg config.OpsConfig, pruner opsapi.AuditPruner, logger *slog.Log
 	}
 	if images != nil {
 		deps.ImageReconcile = images.Reconcile
+	}
+	if oa != nil {
+		deps.RunPublishDue = oa.RunPublishDue
 	}
 	return opsapi.New(deps)
 }

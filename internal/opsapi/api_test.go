@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/oaclient"
 	"github.com/gin-gonic/gin"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/opsapi"
@@ -235,5 +237,42 @@ func TestPruneReportsRepositoryFailure(t *testing.T) {
 
 	if e := decode(t, doPrune(r, testOpsToken, `{"days":30}`)); e.Code != http.StatusInternalServerError {
 		t.Fatalf("code = %d, want 500", e.Code)
+	}
+}
+
+func TestRunPublishDue(t *testing.T) {
+	const key, secret = "ak_test", "12345678901234567890123456789012"
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, err := io.ReadAll(r.Body)
+		sig, e := accesskey.Parse(r.Header, time.Now())
+		if err != nil || e != nil || sig.Key != key || !sig.Verify(r, body, secret) || string(body) != "{}" || r.URL.String() != "/internal/oa/publish/run-due" || r.Method != "POST" || r.Header.Get(opsapi.TokenHeader) != "" {
+			t.Error("invalid signed trigger")
+		}
+		_, _ = w.Write([]byte(`{"mode":"external","due":43,"claimed":42,"failed":1,"backlog":0}`))
+	}))
+	defer upstream.Close()
+	oa, err := oaclient.New(upstream.URL, key, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := opsapi.New(opsapi.Deps{Token: testOpsToken, Logger: quietLogger(), RunPublishDue: oa.RunPublishDue})
+	r := router.New(router.Deps{Logger: quietLogger(), Ops: api})
+	for _, token := range []string{"", "bad", testOpsToken} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/ops/official-publish-jobs/run-due", strings.NewReader(`{"mode":"external"}`))
+		req.Header.Set(opsapi.TokenHeader, token)
+		r.ServeHTTP(w, req)
+		if token != testOpsToken {
+			if decode(t, w).Code != 401 {
+				t.Fatal(w.Code)
+			}
+		} else if w.Code != 200 || !strings.Contains(w.Body.String(), `"claimed":42`) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }
