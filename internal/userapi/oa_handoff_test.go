@@ -230,3 +230,9 @@ func TestOAHandoff(t *testing.T) {
 		t.Fatal("logout did not invalidate reference")
 	}
 }
+
+func TestMiniLinkHandoff(t *testing.T) {
+	if !validOAPage("mini-links", "wx1") || validOAPage("mini-links", "") {
+		t.Fatal("mini-links requires an account")
+	}
+}

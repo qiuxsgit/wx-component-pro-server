@@ -103,6 +103,8 @@ const (
 	OfficialMenuPublish     Key = "oa.menu.publish"
 	OfficialReplyManage     Key = "oa.reply.manage"
 	OfficialAccessKeyManage Key = "oa.access_key.manage"
+
+	OfficialMiniProgramManage Key = "oa.miniprogram.manage"
 )
 
 // 沿用平台操作日志的历史动作名，租户不能授予这些权限。
@@ -167,6 +169,7 @@ var catalog = []Permission{
 	{TokenRefresh, "手动刷新授权方令牌", RoleUser, true, false},
 	{OfficialProfileManage, "管理公众号基本信息", RoleUser, true, false},
 	{OfficialContentManage, "管理公众号素材和草稿", RoleUser, true, false},
+	{OfficialMiniProgramManage, "小程序关联管理", RoleUser, true, false},
 	{OfficialMenuManage, "管理公众号菜单草稿", RoleUser, true, false},
 	{OfficialMenuPublish, "发布和下线公众号菜单", RoleUser, true, false},
 	{OfficialReplyManage, "管理公众号自动回复", RoleUser, true, false},

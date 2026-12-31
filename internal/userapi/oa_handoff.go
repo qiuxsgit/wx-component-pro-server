@@ -38,7 +38,7 @@ func validOAPage(page, app string) bool {
 	switch page {
 	case "workspace", "workspace/topics", "workspace/calendar":
 		return app == ""
-	case "overview", "docs", "access-keys", "menu", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
+	case "overview", "docs", "access-keys", "menu", "mini-links", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
 		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
 		return keyIdentifier.MatchString(app)
 	}

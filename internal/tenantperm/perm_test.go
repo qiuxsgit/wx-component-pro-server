@@ -31,8 +31,8 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("权限点 %s 默认给 user，但上限是 %v", p.Key, p.Ceiling)
 		}
 	}
-	if len(seen) != 45 {
-		t.Errorf("清单有 %d 项，want 45", len(seen))
+	if len(seen) != 46 {
+		t.Errorf("清单有 %d 项，want 46", len(seen))
 	}
 }
 
@@ -72,8 +72,8 @@ func TestDefaults(t *testing.T) {
 	if p, ok := tenantperm.Lookup("oa.profile.manage"); !ok || !p.DefaultAdmin || p.DefaultUser {
 		t.Fatal(p)
 	}
-	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 20 {
-		t.Errorf("admin 默认 %d 项，want 20", len(got))
+	if got := tenantperm.Defaults(tenantperm.RoleAdmin); len(got) != 21 {
+		t.Errorf("admin 默认 %d 项，want 21", len(got))
 	}
 	want := []tenantperm.Key{tenantperm.MPCodeCommit, tenantperm.MPAudit}
 	if got := tenantperm.Defaults(tenantperm.RoleUser); !reflect.DeepEqual(got, want) {
@@ -197,5 +197,12 @@ func TestMessageGrants(t *testing.T) {
 				t.Errorf("independent grant %s to %v: %v", k, role, err)
 			}
 		}
+	}
+}
+
+func TestMiniLinkPermission(t *testing.T) {
+	p, ok := tenantperm.Lookup("oa.miniprogram.manage")
+	if !ok || !p.DefaultAdmin || p.DefaultUser || !tenantperm.Grantable(p.Key, tenantperm.RoleUser) {
+		t.Fatal("小程序关联管理需可分配且仅管理员默认开启")
 	}
 }
