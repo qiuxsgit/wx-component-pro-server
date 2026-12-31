@@ -248,7 +248,7 @@ func verifyKeyBindings(ctx context.Context, tx *sql.Tx, scopes []legacyKeyScope)
 	return nil
 }
 
-// MigrateKeyPolicies 仅由第二阶段发布调用。以与 SaveAccessKey 相同的顺序锁空间和模式，
+// MigrateKeyPolicies 由发布流水线调用。以与 SaveAccessKey 相同的顺序锁空间和模式，
 // 在一次事务中核对最后一笔旧写入并切换。重复发布不会恢复任何已移除的授权。
 func MigrateKeyPolicies(ctx context.Context, db *sql.DB, loadIDs func(context.Context) (*idgen.Generator, error)) error {
 	enabled, err := NewRepository(db, nil).KeyPoliciesEnabled(ctx)

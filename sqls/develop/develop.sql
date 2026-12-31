@@ -7,7 +7,8 @@
 --       攒够一轮后用 /sql-archive 冻结成 release/v<version>.sql，本文件重置为本占位。
 -- 上次归档：v0.0.310（已固化为 release/v0.0.310.sql）。
 
--- 兼容阶段只建表和预置策略。全部节点升级后，另一次发布执行 scripts/access-key-policies-activate.sql。
+-- 无流量窗口发布。admin-cli 在本版增量成功后迁移并核对旧授权，再启用策略。
+-- Activate access key policies.
 CREATE TABLE IF NOT EXISTS access_key_policy_state (
     id BIGINT NOT NULL PRIMARY KEY,
     enabled TINYINT NOT NULL DEFAULT 0 COMMENT '核验并原子切换后为 1'

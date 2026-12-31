@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
@@ -32,13 +34,21 @@ func TestLegacyKeyRules(t *testing.T) {
 }
 
 func TestKeyPolicyActivation(t *testing.T) {
-	for file, want := range map[string]bool{
-		"../../sqls/develop/develop.sql":                 false,
-		"../../scripts/access-key-policies-activate.sql": true,
-	} {
+	files, err := filepath.Glob("../../sqls/release/v*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range append(files, "../../sqls/develop/develop.sql") {
 		raw, err := os.ReadFile(file)
-		if err != nil || activateKeyPolicies(raw) != want {
-			t.Fatalf("%s: activation want %v, error %v", file, want, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte("CREATE TABLE IF NOT EXISTS access_key_policy_state (")) {
+			if !activateKeyPolicies(raw) {
+				t.Fatalf("%s: policy schema and activation must ship together", file)
+			}
+			return
 		}
 	}
+	t.Fatal("missing access key policy schema")
 }
