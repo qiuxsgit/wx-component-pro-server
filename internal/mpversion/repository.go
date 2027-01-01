@@ -23,7 +23,8 @@ func NewRepository(db *sql.DB, ids *idgen.Generator) *Repository {
 
 const versionColumns = `id, authorizer_appid, template_id, user_version, user_desc, ext_json,
 	stage, audit_id, audit_reason, audit_screenshot, note, auto_release, auto_release_status, auto_release_error,
-	committed_at, audited_at, released_at, created_at, updated_at`
+	committed_at, audited_at, released_at, created_at, updated_at,
+	audit_evidence_id, audit_tenant_id, audit_bound_at, audit_submitted_at, audit_screenshot_unverified`
 
 // scanner 抽掉 *sql.Row 与 *sql.Rows 的差别，两处扫描共用一份列顺序。
 type scanner interface{ Scan(dest ...any) error }
@@ -38,6 +39,7 @@ func scanVersion(s scanner) (*Version, error) {
 		&v.ID, &v.AuthorizerAppID, &v.TemplateID, &v.UserVersion, &v.UserDesc, &extJSON,
 		&v.Stage, &v.AuditID, &reason, &v.AuditScreenshot, &v.Note, &v.AutoRelease, &v.AutoReleaseStatus, &v.AutoReleaseError,
 		&v.CommittedAt, &v.AuditedAt, &v.ReleasedAt, &v.CreatedAt, &v.UpdatedAt,
+		&v.AuditEvidenceID, &v.AuditTenantID, &v.AuditBoundAt, &v.AuditSubmittedAt, &v.AuditScreenshotUnverified,
 	)
 	if err != nil {
 		return nil, err
@@ -49,11 +51,8 @@ func scanVersion(s scanner) (*Version, error) {
 
 // Insert 取号后插入一行新的版本尝试。
 func (r *Repository) Insert(ctx context.Context, v *Version) error {
-	const q = `INSERT INTO mp_version
-		(id, authorizer_appid, template_id, user_version, user_desc, ext_json,
-		 stage, audit_id, audit_reason, audit_screenshot, note, auto_release, auto_release_status, auto_release_error,
-		 committed_at, audited_at, released_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	const q = `INSERT INTO mp_version (` + versionColumns + `)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	if v.AutoReleaseStatus == "" {
 		v.AutoReleaseStatus = AutoNone
@@ -63,7 +62,8 @@ func (r *Repository) Insert(ctx context.Context, v *Version) error {
 		if _, err := r.db.ExecContext(ctx, q,
 			id, v.AuthorizerAppID, v.TemplateID, v.UserVersion, v.UserDesc, v.ExtJSON,
 			v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoRelease, v.AutoReleaseStatus, v.AutoReleaseError,
-			v.CommittedAt, v.AuditedAt, v.ReleasedAt, now, now); err != nil {
+			v.CommittedAt, v.AuditedAt, v.ReleasedAt, now, now,
+			v.AuditEvidenceID, v.AuditTenantID, v.AuditBoundAt, v.AuditSubmittedAt, v.AuditScreenshotUnverified); err != nil {
 			return err
 		}
 		v.ID = id
@@ -176,14 +176,16 @@ func (r *Repository) Count(ctx context.Context, appID string, onlyAudited bool) 
 func (r *Repository) Update(ctx context.Context, v *Version) error {
 	const q = `UPDATE mp_version SET stage = ?, audit_id = ?, audit_reason = ?,
 		audit_screenshot = ?, note = ?, auto_release=?, auto_release_status=?, auto_release_error=?, user_version = ?, user_desc = ?,
-		committed_at = ?, audited_at = ?, released_at = ?, updated_at = ?
+		committed_at = ?, audited_at = ?, released_at = ?, updated_at = ?,
+		audit_evidence_id = ?, audit_tenant_id = ?, audit_bound_at = ?, audit_submitted_at = ?, audit_screenshot_unverified = ?
 		WHERE id = ?`
 
 	now := time.Now()
 	if _, err := r.db.ExecContext(ctx, q,
 		v.Stage, v.AuditID, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoRelease, v.AutoReleaseStatus, v.AutoReleaseError,
 		v.UserVersion, v.UserDesc,
-		v.CommittedAt, v.AuditedAt, v.ReleasedAt, now, v.ID); err != nil {
+		v.CommittedAt, v.AuditedAt, v.ReleasedAt, now,
+		v.AuditEvidenceID, v.AuditTenantID, v.AuditBoundAt, v.AuditSubmittedAt, v.AuditScreenshotUnverified, v.ID); err != nil {
 		return fmt.Errorf("mpversion.Repository.Update(%d): %w", v.ID, err)
 	}
 	v.UpdatedAt = now
@@ -206,8 +208,11 @@ func (r *Repository) FinishAudit(ctx context.Context, v *Version) (bool, error) 
 	}
 	defer tx.Rollback() //nolint:errcheck // 提交成功后无需回滚。
 	now := time.Now()
-	res, err := tx.ExecContext(ctx, `UPDATE mp_version SET stage=?, audited_at=?, audit_reason=?, audit_screenshot=?, note=?, auto_release_status=?, updated_at=?
- WHERE id=? AND authorizer_appid=? AND audit_id=? AND stage='auditing' AND auto_release=?`, v.Stage, v.AuditedAt, v.AuditReason, v.AuditScreenshot, v.Note, v.AutoReleaseStatus, now, v.ID, v.AuthorizerAppID, v.AuditID, v.AutoRelease)
+	res, err := tx.ExecContext(ctx, `UPDATE mp_version SET stage=?, audited_at=?, audit_reason=?, audit_screenshot=?,
+ audit_screenshot_unverified=?, note=?, auto_release_status=?, updated_at=?
+ WHERE id=? AND authorizer_appid=? AND audit_id=? AND stage='auditing' AND auto_release=?`,
+		v.Stage, v.AuditedAt, v.AuditReason, v.AuditScreenshot, v.AuditScreenshotUnverified, v.Note,
+		v.AutoReleaseStatus, now, v.ID, v.AuthorizerAppID, v.AuditID, v.AutoRelease)
 	if err != nil {
 		return false, err
 	}

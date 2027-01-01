@@ -89,12 +89,18 @@ func (h *auditResultHandler) Handle(ctx context.Context, m *callback.Message) er
 		if stage, done := stageFromAuditStatus(audit.Status); !done || stage != h.stage || at.Unix() < audit.SubmitAuditTime {
 			return nil
 		}
-		row, err = h.svc.rowForAudit(ctx, appID, audit.AuditID, audit.UserVersion)
+		row, err = h.svc.rowForAudit(ctx, appID, audit)
 		if err != nil || row == nil {
 			return err
 		}
 		reason = cmp.Or(audit.Reason, reason)
 		screenshot = cmp.Or(audit.ScreenShot, screenshot)
+		row.AuditScreenshotUnverified = h.stage != mpversion.StageAuditFail || audit.ScreenShot == ""
+		if h.stage == mpversion.StageAuditFail && audit.ScreenShot == "" && screenshot != "" {
+			// 回调不带单号。保留原始反馈，但收件时间或旧单事件不能证明素材属于本次提审。
+			eventTime := cmp.Or(m.FailTime, m.CreateTime)
+			row.AuditScreenshotUnverified = row.AuditSubmittedAt <= 0 || eventTime <= max(row.AuditSubmittedAt, audit.SubmitAuditTime) || eventTime > time.Now().Unix()
+		}
 	}
 	applied, err = h.svc.recordAudit(ctx, row, h.stage, reason, screenshot, at)
 	if err != nil || !applied {

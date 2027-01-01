@@ -95,6 +95,9 @@ func (c *Client) ListOfficialMaterials(ctx context.Context, token, kind string, 
 	return page, err
 }
 
+// ErrInvalidMaterial 表示明确不可用或内容无效的素材，区别于网络中断和上游临时故障。
+var ErrInvalidMaterial = errors.New("微信素材不可用")
+
 func (c *Client) GetOfficialMaterial(ctx context.Context, token, id string) (OfficialMaterial, error) {
 	b, err := json.Marshal(map[string]string{"media_id": id})
 	if err != nil {
@@ -108,7 +111,7 @@ func (c *Client) GetOfficialMaterial(ctx context.Context, token, id string) (Off
 	var out OfficialMaterial
 	if raw := bytes.TrimSpace(b); len(raw) > 0 && raw[0] == '{' {
 		if err := json.Unmarshal(raw, &out); err != nil {
-			return OfficialMaterial{}, fmt.Errorf("解析微信永久素材: %w", err)
+			return OfficialMaterial{}, fmt.Errorf("解析微信永久素材: %w: %w", ErrInvalidMaterial, err)
 		}
 		return out, nil
 	}
@@ -263,13 +266,19 @@ func (c *Client) officialMedia(ctx context.Context, hc *http.Client, method, end
 		return nil, "", fmt.Errorf("读取微信素材失败: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // 只读上游响应
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("读取微信素材: HTTP %d", resp.StatusCode)
+	if code := resp.StatusCode; code != http.StatusOK {
+		if code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests {
+			return nil, "", fmt.Errorf("读取微信素材: HTTP %d: %w", code, ErrInvalidMaterial)
+		}
+		return nil, "", fmt.Errorf("读取微信素材: HTTP %d", code)
 	}
 	const limit = 10 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(raw) > limit {
-		return nil, "", errors.New("微信素材响应不完整或超出大小限制")
+	if len(raw) > limit {
+		return nil, "", fmt.Errorf("微信素材响应超出大小限制: %w", ErrInvalidMaterial)
+	}
+	if err != nil {
+		return nil, "", errors.New("微信素材响应不完整")
 	}
 	if b := bytes.TrimSpace(raw); len(b) > 0 && b[0] == '{' {
 		var wxErr struct {

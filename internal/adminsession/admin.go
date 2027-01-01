@@ -46,6 +46,12 @@ func (s *Store) DestroyVersion(ctx context.Context, id, version int64) error {
 	return s.mc.DelIndex(ctx, s.key("idx:")+adminSubject(id, version))
 }
 
+// StillActive 在签发私有资源地址时复核原会话和当前管理员状态，不续期。
+func (s *Store) StillActive(ctx context.Context, id string, users UserReader, userID, version int64) bool {
+	user, err := s.resolveAdmin(ctx, id, users, false)
+	return err == nil && user.ID == userID && user.SessionVersion == version
+}
+
 func (s *Store) resolveAdmin(ctx context.Context, id string, users UserReader, renew bool) (*adminuser.User, error) {
 	modern := strings.HasPrefix(id, adminIDPrefix)
 	var value string

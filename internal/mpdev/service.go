@@ -16,15 +16,19 @@ import (
 
 // Deps 是 Service 的依赖。
 type Deps struct {
-	Subscribe       SubscribeClient
-	InvalidateToken func(context.Context, string) error
-	Cache           cache.Cache
-	Wx              WxClient
-	ComponentToken  ComponentTokenProvider
-	AuthToken       AuthorizerTokenProvider
-	Versions        VersionStore
-	Profiles        ProfileStore
-	ProfileData     ProfileData
+	Subscribe          SubscribeClient
+	InvalidateToken    func(context.Context, string) error
+	Cache              cache.Cache
+	Wx                 WxClient
+	ComponentToken     ComponentTokenProvider
+	AuthToken          AuthorizerTokenProvider
+	Versions           VersionStore
+	Screenshots        ScreenshotRepository
+	ScreenshotMaterial func(context.Context, string, string) (wxopen.OfficialMaterial, error)
+	ScreenshotFiles    func(context.Context) (ScreenshotFiles, error)
+	ScreenshotBinding  func(context.Context, string) (mpversion.ScreenshotBinding, error)
+	Profiles           ProfileStore
+	ProfileData        ProfileData
 	// Events 接收提审、撤回成功后的自定义事件。为 nil 时不发。
 	Events EventSink
 	Logger *slog.Logger
@@ -166,6 +170,21 @@ func (s *Service) QRCode(ctx context.Context, appID, path string) ([]byte, strin
 	return s.d.Wx.GetQRCode(ctx, token, path)
 }
 
+// 截图归属核验失败时不给出归属，不影响原有提审和回调处理。
+func (s *Service) screenshotBinding(ctx context.Context, appID string) mpversion.ScreenshotBinding {
+	if s.d.ScreenshotBinding == nil {
+		return mpversion.ScreenshotBinding{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	b, err := s.d.ScreenshotBinding(ctx, appID)
+	if err != nil {
+		s.d.Logger.Warn("mpdev: 未能核验审核截图归属", "appid", appID)
+		return mpversion.ScreenshotBinding{}
+	}
+	return b
+}
+
 // SubmitAudit 把当前体验版提交审核。
 func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) (*mpversion.Version, error) {
 	ctx, unlock, err := s.lockVersion(ctx, appID)
@@ -197,6 +216,8 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 	if (in.AutoRelease || in.VersionID != 0) && trial.ID != in.VersionID {
 		return nil, ErrVersionChanged
 	}
+	before := s.screenshotBinding(ctx, appID)
+	submittedAt := time.Now().Unix()
 	auditID, err := s.d.Wx.SubmitAudit(ctx, token, wxopen.SubmitAuditInput{
 		VersionDesc:  in.VersionDesc,
 		FeedbackInfo: in.FeedbackInfo,
@@ -210,6 +231,11 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 
 	trial.Stage = mpversion.StageAuditing
 	trial.AuditID = auditID
+	// 滚动升级时可能由旧实例结束审核，须由新版处理器显式核验截图来源后才开放。
+	trial.AuditEvidence = mpversion.AuditEvidence{AuditEvidenceID: auditID, AuditSubmittedAt: submittedAt, AuditScreenshotUnverified: true}
+	if before.Equal(s.screenshotBinding(ctx, appID)) && trial.AuthorizerAppID == appID {
+		trial.AuditTenantID, trial.AuditBoundAt = before.TenantID, &before.BoundAt
+	}
 	trial.AutoRelease = in.AutoRelease
 	trial.AutoReleaseStatus = mpversion.AutoNone
 	trial.AutoReleaseError = ""
@@ -393,11 +419,12 @@ func (s *Service) applyAuditStatus(ctx context.Context, appID, token string, a *
 	if a.AuditID == 0 {
 		return false, nil
 	}
-	row, err := s.rowForAudit(ctx, appID, a.AuditID, a.UserVersion)
+	row, err := s.rowForAudit(ctx, appID, a)
 	if err != nil || row == nil {
 		return false, err
 	}
 	row.Note = appendNote(row.Note, "由「与微信校准」回填")
+	row.AuditScreenshotUnverified = stage != mpversion.StageAuditFail || a.ScreenShot == ""
 	applied, err := s.recordAudit(ctx, row, stage, a.Reason, a.ScreenShot, time.Now())
 	if err == nil && applied && row.AutoReleaseStatus == mpversion.AutoRunning {
 		err = s.autoRelease(ctx, row, token, "sync")
@@ -426,8 +453,9 @@ func stageFromAuditStatus(status int) (string, bool) {
 // 补占位行是刻意的：审核可能是在微信开发者工具里提交的，本地没有 commit 记录。
 // 把这个事实丢掉，"审核记录"页就会与微信侧不一致且无从解释。
 func (s *Service) rowForAudit(
-	ctx context.Context, appID string, auditID int64, userVersion string,
+	ctx context.Context, appID string, audit *wxopen.AuditStatus,
 ) (*mpversion.Version, error) {
+	auditID := audit.AuditID
 	auditing, err := latestOrNil(s.d.Versions.LatestByStage(ctx, appID, mpversion.StageAuditing))
 	if err != nil {
 		return nil, fmt.Errorf("mpdev.rowForAudit 查进行中审核: %w", err)
@@ -440,17 +468,32 @@ func (s *Service) rowForAudit(
 	}
 	if auditID != 0 {
 		known, err := latestOrNil(s.d.Versions.ByAuditID(ctx, appID, auditID))
-		if err != nil || known != nil {
+		if err != nil {
 			return nil, err
+		}
+		if known != nil {
+			// 只传入查单原文，不能用不带单号的回调字段补历史图。
+			if known.AuthorizerAppID == appID && known.AuditID == auditID && known.Stage == mpversion.StageAuditFail && audit.Status == wxopen.AuditStatusRejected {
+				s.fillAuditScreenshot(ctx, known, audit.ScreenShot, audit.SubmitAuditTime)
+			}
+			return nil, nil
 		}
 	}
 
 	v := &mpversion.Version{
 		AuthorizerAppID: appID,
-		UserVersion:     userVersion,
+		UserVersion:     audit.UserVersion,
 		Stage:           mpversion.StageAuditing,
 		AuditID:         auditID,
 		Note:            "本地无对应 commit 记录（可能在微信开发者工具中提交）",
+	}
+	// 外部单只能使用本次同一账号查单返回的提审时间；占位行创建时间不代表提审时间。
+	v.AuditScreenshotUnverified = true
+	if auditID > 0 && audit.SubmitAuditTime > 0 && audit.SubmitAuditTime <= time.Now().Unix() {
+		v.AuditEvidenceID, v.AuditSubmittedAt = auditID, audit.SubmitAuditTime
+		if b := s.screenshotBinding(ctx, appID); b.TenantID > 0 && !b.BoundAt.IsZero() && audit.SubmitAuditTime > b.BoundAt.Unix() {
+			v.AuditTenantID, v.AuditBoundAt = b.TenantID, &b.BoundAt
+		}
 	}
 	if err := s.d.Versions.Insert(ctx, v); err != nil {
 		return nil, fmt.Errorf("mpdev.rowForAudit 补占位行: %w", err)

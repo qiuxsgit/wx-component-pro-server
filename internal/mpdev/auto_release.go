@@ -66,7 +66,11 @@ func (s *Service) recordAudit(ctx context.Context, row *mpversion.Version, stage
 	if stage == mpversion.StageAuditOK && row.AutoRelease {
 		row.AutoReleaseStatus = mpversion.AutoRunning
 	}
-	return s.d.Versions.FinishAudit(ctx, row)
+	applied, err := s.d.Versions.FinishAudit(ctx, row)
+	if err == nil && applied && stage == mpversion.StageAuditFail && !row.AuditScreenshotUnverified && len(mpversion.ScreenshotIDs(screenshot)) > 0 {
+		s.enqueueScreenshots(ctx, screenshotKey(row))
+	}
+	return applied, err
 }
 
 // 调用者已持有账号锁；回调将锁交给后台发布，同步则等发布完成。

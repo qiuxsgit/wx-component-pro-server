@@ -104,6 +104,7 @@ type Registry struct {
 	callbackRepo       *callback.Repository
 	authorizerRepo     *authorizer.Repository
 	mpVersionRepo      *mpversion.Repository
+	files              *filestorage.Repository
 	filingLibrary      *mpfiling.MaterialLibrary
 	Registration       *mpregistration.Service
 	RegistrationBridge *mpregistration.Bridge
@@ -134,6 +135,7 @@ const loadTimeout = 10 * time.Second
 
 // New 构造 Registry：立刻建好全部不依赖凭据的东西，凭据相关的推迟到 Components()。
 func New(d Deps) *Registry {
+	files := filestorage.New(d.DB, d.Box, d.IDs, d.MC)
 	settings := platformsetting.NewRepository(d.DB, d.Box)
 	dispatchSvc := dispatch.NewService(dispatch.NewRepository(d.DB, d.IDs), d.Box)
 	audit := d.TokenAudit
@@ -150,7 +152,8 @@ func New(d Deps) *Registry {
 		callbackRepo:   callback.NewRepository(d.DB, d.IDs),
 		authorizerRepo: authorizer.NewRepository(d.DB, d.IDs),
 		mpVersionRepo:  mpversion.NewRepository(d.DB, d.IDs),
-		filingLibrary:  mpfiling.NewMaterialLibrary(mpfiling.NewRepository(d.DB, d.IDs, d.Box), filestorage.New(d.DB, d.Box, d.IDs, d.MC).Storage),
+		files:          files,
+		filingLibrary:  mpfiling.NewMaterialLibrary(mpfiling.NewRepository(d.DB, d.IDs, d.Box), files.Storage),
 		filingPhone:    settings.MPFilingPhone,
 		tokenAuditRepo: tokenaudit.NewRepository(d.DB, d.IDs),
 		tokenAudit:     audit,

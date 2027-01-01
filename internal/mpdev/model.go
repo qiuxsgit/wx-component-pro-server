@@ -12,6 +12,7 @@ import (
 	"io"
 
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/authorizer"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpversion"
 	"gitee.com/qiuxsgit/wx-component-pro-server/pkg/wxopen"
 )
@@ -83,11 +84,26 @@ type WxClient interface {
 		items []wxopen.PrivacySettingItem, sdkPrivacy json.RawMessage) error
 }
 
+// ScreenshotRepository 复用持久任务，并在下载、上传前重新校验任务快照。
+type ScreenshotRepository interface {
+	mpversion.ScreenshotStore
+	ScreenshotStates(context.Context, mpversion.ScreenshotKey) ([]mpversion.ScreenshotState, error)
+	RetryScreenshot(context.Context, mpversion.ScreenshotJob) error
+	CheckScreenshot(context.Context, mpversion.ScreenshotJob) error
+}
+
+// ScreenshotFiles 的目录约束同时用于私有保存和授权读取。
+type ScreenshotFiles interface {
+	Save(context.Context, string, string, []byte) (filestorage.File, error)
+	BrowserURLs(context.Context, int64, string) (string, string, error)
+}
+
 // VersionStore 是本域要的版本流水能力。
 type VersionStore interface {
 	MarkReleased(ctx context.Context, v *mpversion.Version, note string) error
 	ByAuditID(ctx context.Context, appID string, auditID int64) (*mpversion.Version, error)
 	FinishAudit(ctx context.Context, v *mpversion.Version) (bool, error)
+	FillAuditScreenshot(ctx context.Context, previous *mpversion.Version, raw string, evidence mpversion.AuditEvidence) (bool, error)
 
 	Insert(ctx context.Context, v *mpversion.Version) error
 	Latest(ctx context.Context, appID string) (*mpversion.Version, error)

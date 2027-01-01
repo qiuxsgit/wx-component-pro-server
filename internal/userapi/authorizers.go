@@ -9,6 +9,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/httpx"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenantperm"
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/usersession"
 )
 
 type TenantProfileStore interface {
@@ -39,7 +40,7 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 		return true
 	}, canRelease).WithSubscribeChecks(func(c *gin.Context) int64 { return currentUser(c).ID }, func(c *gin.Context, perm tenantperm.Key) error {
 		return a.authorize(c, perm, true)
-	})
+	}).WithScreenshotCheck(a.screenshotVisible)
 	a.reg(g, "GET", "/tenants/:tid/templates", PermMember, "", func(c *gin.Context) {
 		h.Templates(c, tenantID(c), a.deps.TemplatePolicies, currentMembership(c).Tenant.DeveloperMode)
 	})
@@ -69,8 +70,17 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 		})
 	})
 	for _, r := range h.Routes(PermMember, tenantID) {
-		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, "", r.Handler)
+		a.reg(g, r.Method, list+"/:appid"+r.Path, r.Permission, r.AuditAction(), r.Handler)
 	}
+}
+
+func (a *API) screenshotVisible(c *gin.Context) bool {
+	id, err := c.Cookie(usersession.CookieName)
+	if err != nil {
+		return false
+	}
+	row, err := a.resolveUser(c.Request.Context(), id)
+	return err == nil && row.ID == currentUser(c).ID && a.authorize(c, PermMember, true) == nil
 }
 
 func (a *API) listAuthorizers(c *gin.Context) {

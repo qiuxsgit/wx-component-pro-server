@@ -76,11 +76,17 @@ type TokenAuditStore interface {
 	CountByFilter(ctx context.Context, f tokenaudit.ListFilter) (int, error)
 }
 
+type ScreenshotService interface {
+	ScreenshotCounts(context.Context, string, int64, []*mpversion.Version) map[int64]int
+	AuditScreenshots(context.Context, mpdev.ScreenshotRequest) ([]mpdev.ScreenshotItem, error)
+}
+
 // MPDevService 是代小程序开发的全部能力。
 //
 // 它几乎就是 *mpdev.Service 的全表面。收成接口仍有价值：handler 单测可以注入
 // fake，不必真起一个持有微信客户端与数据库的服务。
 type MPDevService interface {
+	ScreenshotService
 	SubscribeService
 	ComponentDomains(ctx context.Context, kind string, in mpdev.ComponentDomainChange) (*wxopen.ComponentDomains, error)
 	DomainConfirmFile(ctx context.Context) (*wxopen.DomainFile, error)

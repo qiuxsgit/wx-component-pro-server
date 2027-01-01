@@ -8,10 +8,11 @@ import (
 
 // TenantAuthorizers exposes only operations on an already scoped authorizer.
 type TenantAuthorizers struct {
-	userID     func(*gin.Context) int64
-	recheck    func(*gin.Context, tenantperm.Key) error
-	api        API
-	canRelease func(*gin.Context) bool
+	userID            func(*gin.Context) int64
+	recheck           func(*gin.Context, tenantperm.Key) error
+	api               API
+	canRelease        func(*gin.Context) bool
+	screenshotVisible func(*gin.Context) bool
 }
 
 func (a *API) TenantAuthorizers() TenantAuthorizers { return TenantAuthorizers{api: *a} }
@@ -25,6 +26,12 @@ func (h TenantAuthorizers) WithWriteChecks(check, canRelease func(*gin.Context) 
 
 func (h TenantAuthorizers) WithSubscribeChecks(userID func(*gin.Context) int64, recheck func(*gin.Context, tenantperm.Key) error) TenantAuthorizers {
 	h.userID, h.recheck = userID, recheck
+	return h
+}
+
+// WithScreenshotCheck 绑定签发前后复核会话、账号归属和成员分配的检查。
+func (h TenantAuthorizers) WithScreenshotCheck(visible func(*gin.Context) bool) TenantAuthorizers {
+	h.screenshotVisible = visible
 	return h
 }
 
@@ -42,6 +49,7 @@ type AuthorizerRoute struct {
 func (h TenantAuthorizers) Routes(member tenantperm.Key, tenantID func(*gin.Context) int64) []AuthorizerRoute {
 	a := &h.api
 	routes := append(a.mpSettingsRoutes(member), a.subscribeRoutes(member, h.userID, h.recheck)...)
+	routes = append(routes, a.screenshotRoutes(member, h.screenshotVisible)...)
 	return append(routes, []AuthorizerRoute{
 		{"GET", "", member, a.getAuthorizer},
 		{"GET", "/funcinfo", member, a.getAuthorizerFuncInfo},

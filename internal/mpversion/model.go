@@ -43,8 +43,18 @@ const (
 	ReleaseUnknown = "发布结果未知，请先核对微信侧线上版本"
 )
 
+// AuditEvidence 仅用于截图归属判断。单独保存证据对应的单号，防止滚动升级中旧实例复用版本行时沿用上次证据。
+type AuditEvidence struct {
+	AuditEvidenceID           int64
+	AuditTenantID             int64
+	AuditBoundAt              *time.Time
+	AuditSubmittedAt          int64 // 微信或本地提审时间，Unix 秒；0 表示未知。
+	AuditScreenshotUnverified bool  // 保留原始反馈，但无证据证明回调素材属于本单。
+}
+
 // Version 是一次版本尝试。
 type Version struct {
+	AuditEvidence     `json:"-"`
 	AutoRelease       bool
 	AutoReleaseStatus string
 	AutoReleaseError  string

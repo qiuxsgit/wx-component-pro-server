@@ -30,6 +30,13 @@ func (a *API) registerMP(g *gin.RouterGroup) {
 	mp.GET("/slots", a.mpSlots)
 	mp.GET("/versions", a.mpVersions)
 	mp.GET("/audits", a.mpAudits)
+	for _, r := range a.screenshotRoutes("", a.screenshotAdmin) {
+		if r.Method == http.MethodGet {
+			mp.GET(r.Path, r.Handler)
+		} else {
+			a.write(mp, r.Method, r.Path, r.AuditAction(), r.Handler)
+		}
+	}
 	a.write(mp, http.MethodPost, "/commit", string(tenantperm.MPCodeCommit), a.mpCommit)
 	mp.GET("/qrcode", a.mpQRCode)
 	a.write(mp, http.MethodPost, "/audit", string(tenantperm.MPAudit), func(c *gin.Context) { a.mpSubmitAudit(c, nil) })
@@ -73,30 +80,33 @@ func (a *API) mpService(c *gin.Context) (MPDevService, string, bool) {
 //
 // [重要] 不直接序列化 *mpversion.Version：将来给它加字段时，直接序列化会
 // 静默把新字段带出去。id 类字段一律以字符串出参 —— BIGINT 超出 JS 安全整数范围。
-func versionJSON(v *mpversion.Version) gin.H {
+func versionJSON(v *mpversion.Version) gin.H { return versionWithCounts(v, nil) }
+
+func versionWithCounts(v *mpversion.Version, counts map[int64]int) gin.H {
 	if v == nil {
 		return nil
 	}
 	return gin.H{
-		"id":                  strconv.FormatInt(v.ID, 10),
-		"authorizer_appid":    v.AuthorizerAppID,
-		"template_id":         strconv.FormatInt(v.TemplateID, 10),
-		"user_version":        v.UserVersion,
-		"user_desc":           v.UserDesc,
-		"ext_json":            v.ExtJSON,
-		"stage":               v.Stage,
-		"audit_id":            strconv.FormatInt(v.AuditID, 10),
-		"auto_release":        v.AutoRelease,
-		"auto_release_status": v.AutoReleaseStatus,
-		"auto_release_error":  v.AutoReleaseError,
-		"audit_reason":        v.AuditReason,
-		"audit_screenshot":    v.AuditScreenshot,
-		"note":                v.Note,
-		"committed_at":        v.CommittedAt,
-		"audited_at":          v.AuditedAt,
-		"released_at":         v.ReleasedAt,
-		"created_at":          v.CreatedAt,
-		"updated_at":          v.UpdatedAt,
+		"id":                     strconv.FormatInt(v.ID, 10),
+		"authorizer_appid":       v.AuthorizerAppID,
+		"template_id":            strconv.FormatInt(v.TemplateID, 10),
+		"user_version":           v.UserVersion,
+		"user_desc":              v.UserDesc,
+		"ext_json":               v.ExtJSON,
+		"stage":                  v.Stage,
+		"audit_id":               strconv.FormatInt(v.AuditID, 10),
+		"auto_release":           v.AutoRelease,
+		"auto_release_status":    v.AutoReleaseStatus,
+		"auto_release_error":     v.AutoReleaseError,
+		"audit_reason":           v.AuditReason,
+		"audit_screenshot":       v.AuditScreenshot,
+		"audit_screenshot_count": counts[v.ID],
+		"note":                   v.Note,
+		"committed_at":           v.CommittedAt,
+		"audited_at":             v.AuditedAt,
+		"released_at":            v.ReleasedAt,
+		"created_at":             v.CreatedAt,
+		"updated_at":             v.UpdatedAt,
 	}
 }
 
@@ -110,12 +120,13 @@ func (a *API) mpSlots(c *gin.Context) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
-	// 三个槽位是并行的，任一为 null 表示该格为空 —— 前端据此决定哪些操作可用。
+	counts := screenshotCounts(c, svc, appID, slots.Trial, slots.Auditing, slots.Released, slots.Approved)
+	// 四个槽位是并行的，任一为 null 表示该格为空 —— 前端据此决定哪些操作可用。
 	httpx.OK(c, gin.H{
-		"trial":    versionJSON(slots.Trial),
-		"auditing": versionJSON(slots.Auditing),
-		"released": versionJSON(slots.Released),
-		"approved": versionJSON(slots.Approved),
+		"trial":    versionWithCounts(slots.Trial, counts),
+		"auditing": versionWithCounts(slots.Auditing, counts),
+		"released": versionWithCounts(slots.Released, counts),
+		"approved": versionWithCounts(slots.Approved, counts),
 	})
 }
 
@@ -133,9 +144,10 @@ func (a *API) listVersions(c *gin.Context, onlyAudited bool) {
 		upstreamerr.MPFail(c, err)
 		return
 	}
+	counts := screenshotCounts(c, svc, appID, items...)
 	out := make([]gin.H, 0, len(items))
 	for _, v := range items {
-		out = append(out, versionJSON(v))
+		out = append(out, versionWithCounts(v, counts))
 	}
 	httpx.OK(c, gin.H{"items": out, "total": total, "limit": limit, "offset": offset})
 }

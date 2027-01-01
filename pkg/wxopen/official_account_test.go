@@ -11,6 +11,34 @@ import (
 	"testing"
 )
 
+func TestScreenshotMaterialPermanentFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		code      int
+		body      string
+		permanent bool
+	}{
+		{"forbidden", 403, "", true},
+		{"remote error", 502, "", false},
+		{"rate limit", 429, "", false},
+		{"oversize", 200, strings.Repeat("x", (10<<20)+1), true},
+		{"bad JSON", 200, `{"errcode":`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer s.Close()
+			c := NewClient(WithBaseURL(s.URL))
+			_, err := c.GetOfficialMaterial(t.Context(), "token", "a")
+			if err == nil || errors.Is(err, ErrInvalidMaterial) != tc.permanent {
+				t.Fatalf("unexpected error classification: %v", err)
+			}
+		})
+	}
+}
+
 func TestOfficialContentDraftListUsesAuthorizerToken(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/cgi-bin/draft/batchget" || r.URL.Query().Get("access_token") != "authorizer-token" {

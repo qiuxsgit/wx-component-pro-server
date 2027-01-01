@@ -221,6 +221,12 @@ func run() error {
 	worker, cancelWorker := context.WithCancel(context.Background())
 	defer cancelWorker()
 	go stats.Run(worker)
+	go mpdev.RunScreenshotWorkers(worker, func(ctx context.Context) (*mpdev.Service, error) {
+		if !registry.Initialized() {
+			return nil, nil
+		}
+		return registry.MPDev(ctx)
+	}, logger)
 	if auth.OAKey != "" {
 		go images.Poll(worker)
 	}
@@ -251,6 +257,7 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	cancelWorker()
 	shutdownErr := srv.Shutdown(ctx)
 
 	// [重要] 审计 recorder 必须在 srv.Shutdown 返回**之后**才停：那时已经没有请求
