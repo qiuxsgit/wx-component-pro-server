@@ -61,7 +61,7 @@ func (a *API) registerAuthorizers(g *gin.RouterGroup) {
 		if !developerMode(c) {
 			return
 		}
-		h.ImportAndCommit(c, tenantID(c), func(c *gin.Context) bool {
+		h.ImportAndCommit(c, tenantID(c), nil, func(c *gin.Context) bool {
 			if err := a.authorize(c, tenantperm.MPCodeCommit, true); err != nil {
 				fail(c, err)
 				return false

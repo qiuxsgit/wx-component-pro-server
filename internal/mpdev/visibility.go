@@ -66,6 +66,7 @@ func NewTemplateProjectRepository(db *sql.DB, ids *idgen.Generator) *TemplatePro
 
 const projectFields = `p.id,p.name,p.visibility,(SELECT COUNT(*) FROM template_project_assignment a WHERE a.project_id=p.id),t.id,t.name,
  COALESCE((SELECT JSON_ARRAYAGG(s.source_appid) FROM template_project_source s WHERE s.project_id=p.id),JSON_ARRAY())`
+const projectSelect = `SELECT p.id,` + projectFields + ` FROM template_project p` + projectTenants
 const projectTenants = ` LEFT JOIN template_project_tenant pt ON pt.project_id=p.id LEFT JOIN tenant t ON t.id=pt.tenant_id`
 
 func (r *TemplateProjectRepository) List(ctx context.Context) ([]TemplateProject, error) {
@@ -94,7 +95,7 @@ func (r *TemplateProjectRepository) Project(ctx context.Context, id int64) (Temp
 }
 
 func (r *TemplateProjectRepository) projects(ctx context.Context, where string, args ...any) (map[int64]TemplateProject, error) {
-	return r.readProjects(ctx, `SELECT p.id,`+projectFields+` FROM template_project p`+projectTenants+where+` ORDER BY t.id`, args...)
+	return readProjects(r.db.QueryContext(ctx, projectSelect+where+` ORDER BY t.id`, args...))
 }
 
 func (r *TemplateProjectRepository) TemplateProjects(ctx context.Context, ids []int64) (map[int64]TemplateProject, error) {
@@ -106,12 +107,11 @@ func (r *TemplateProjectRepository) TemplateProjects(ctx context.Context, ids []
 		args = append(args, id)
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	return r.readProjects(ctx, `SELECT a.template_id,`+projectFields+` FROM template_project_assignment a
- JOIN template_project p ON p.id=a.project_id`+projectTenants+` WHERE a.template_id IN (`+placeholders+`) ORDER BY t.id`, args...)
+	return readProjects(r.db.QueryContext(ctx, `SELECT a.template_id,`+projectFields+` FROM template_project_assignment a
+ JOIN template_project p ON p.id=a.project_id`+projectTenants+` WHERE a.template_id IN (`+placeholders+`) ORDER BY t.id`, args...))
 }
 
-func (r *TemplateProjectRepository) readProjects(ctx context.Context, query string, args ...any) (map[int64]TemplateProject, error) {
-	rows, err := r.db.QueryContext(ctx, query, args...)
+func readProjects(rows *sql.Rows, err error) (map[int64]TemplateProject, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -290,4 +290,25 @@ func (r *TemplateProjectRepository) DeleteAssignment(ctx context.Context, templa
 		return err
 	}
 	return tx.Commit()
+}
+
+// DraftScope 留在确认请求内部，工作台预览不返回其他工作空间的标识。
+type DraftScope struct {
+	ProjectID    int64
+	Source, Name string
+	Visibility   int
+	TenantIDs    []int64
+}
+
+func NewDraftScope(p TemplateProject, source string) *DraftScope {
+	s := &DraftScope{ProjectID: p.ID, Source: source, Name: p.Name, Visibility: p.Visibility}
+	for _, t := range p.Tenants {
+		s.TenantIDs = append(s.TenantIDs, t.ID)
+	}
+	slices.Sort(s.TenantIDs)
+	return s
+}
+
+func (s *DraftScope) Matches(p TemplateProject, source string) bool {
+	return p.ID == s.ProjectID && p.Name == s.Name && source == s.Source && p.Visibility == s.Visibility && slices.Equal(s.TenantIDs, NewDraftScope(p, source).TenantIDs)
 }

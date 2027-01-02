@@ -272,7 +272,11 @@ func New(s *project.Store, logs *oplog.Repository, consoleURL func(context.Conte
 			if !auth.visible(name) {
 				continue
 			}
-			desc := descriptions["project_"+name]
+			key := "project_" + name
+			if auth.direct(name) {
+				key = "project_direct_" + name
+			}
+			desc := descriptions[key]
 			if strings.TrimSpace(desc) == "" {
 				http.Error(w, "请联系管理员补齐 MCP 配置", http.StatusServiceUnavailable)
 				return

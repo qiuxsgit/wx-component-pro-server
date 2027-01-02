@@ -250,3 +250,12 @@ func TestManagementWriteToolSeed(t *testing.T) {
 		}
 	}
 }
+
+func TestMiniappReleaseToolSeed(t *testing.T) {
+	seed := managementSeed()
+	for _, name := range []string{"list_mp_drafts", "import_and_commit_mp_code", "direct_commit_mp_code", "direct_import_and_commit_mp_code", "direct_submit_mp_audit", "direct_set_mp_auto_release"} {
+		if strings.Count(seed, "'tool','project_mcp','project_"+name+"',") != 1 {
+			t.Error(name)
+		}
+	}
+}

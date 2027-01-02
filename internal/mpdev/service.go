@@ -216,6 +216,9 @@ func (s *Service) SubmitAudit(ctx context.Context, appID string, in AuditInput) 
 	if (in.AutoRelease || in.VersionID != 0) && trial.ID != in.VersionID {
 		return nil, ErrVersionChanged
 	}
+	if in.UseTrialDescription {
+		in.VersionDesc = trial.UserDesc
+	}
 	before := s.screenshotBinding(ctx, appID)
 	submittedAt := time.Now().Unix()
 	auditID, err := s.d.Wx.SubmitAudit(ctx, token, wxopen.SubmitAuditInput{

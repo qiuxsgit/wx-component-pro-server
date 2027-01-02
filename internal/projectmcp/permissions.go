@@ -29,6 +29,7 @@ type access struct {
 	keys            []tenantperm.Key
 	accounts        []target
 	hasProjects, oa bool
+	developer       bool
 	agency          bool
 }
 
@@ -50,6 +51,8 @@ var actions = map[string][]string{
 	"account.dispatch": {"update_dispatch_config"},
 	"mp.qrcode":        {"get_mp_trial_qrcode"},
 	"mp.commit":        {"commit_mp_code"},
+	"mp.draft":         {"list_mp_drafts", "import_and_commit_mp_code"},
+	"mp.direct":        {},
 	"mp.audit":         {"submit_mp_audit"},
 	"mp.auto_release":  {"set_mp_auto_release"},
 	"mp.release":       {"release_mp_version"},
@@ -113,7 +116,10 @@ func ValidToken(t project.Token) bool {
 	}
 	needsAccounts := false
 	for _, g := range t.Grants {
-		if len(actions[g]) == 0 {
+		if g == "mp.direct" && !slices.Contains(t.Grants, "mp.commit") && !slices.Contains(t.Grants, "mp.audit") && !slices.Contains(t.Grants, "mp.auto_release") {
+			return false
+		}
+		if _, ok := actions[g]; !ok {
 			return false
 		}
 		for _, key := range prerequisites[g] {
@@ -131,12 +137,27 @@ func ValidToken(t project.Token) bool {
 func (a access) has(key tenantperm.Key) bool {
 	return a.role == tenantperm.RoleOwner || slices.Contains(a.keys, key)
 }
+
+// direct changes the confirmation mode only. authorizeArgs still guards the business action.
+func (a access) direct(name string) bool {
+	return SupportsDirectMP(name) && slices.Contains(a.token.Grants, "mp.direct")
+}
+
+// SupportsDirectMP 列出免确认授权覆盖的写工具，手动发布和回退始终单独确认。
+func SupportsDirectMP(name string) bool {
+	switch name {
+	case "commit_mp_code", "import_and_commit_mp_code", "submit_mp_audit", "set_mp_auto_release":
+		return true
+	}
+	return false
+}
+
 func (a access) allowed(name string, t target) bool {
 	if tool, ok := statTools[name]; ok {
 		return tool.allowed(a, name, t)
 	}
 	if name == "get_mcp_operation_result" {
-		return slices.ContainsFunc(approvalTools, a.visible)
+		return slices.ContainsFunc(approvalTools, func(tool string) bool { return !a.direct(tool) && a.visible(tool) })
 	}
 	grant := grantFor(name)
 	if grant == "" || !slices.Contains(a.token.Grants, grant) {
@@ -182,13 +203,15 @@ func (a access) allowed(name string, t target) bool {
 		return t.Status == 1 && a.has(tenantperm.AuthorizerAuthorize)
 	case "account.dispatch":
 		return a.has(tenantperm.DispatchManage)
-	case "mp.qrcode", "mp.commit", "mp.audit", "mp.auto_release", "mp.release", "mp.revert":
+	case "mp.qrcode", "mp.commit", "mp.draft", "mp.audit", "mp.auto_release", "mp.release", "mp.revert":
 		if t.Kind != 2 || t.Status != 1 {
 			return false
 		}
 		switch grant {
 		case "mp.qrcode":
 			return true
+		case "mp.draft":
+			return a.developer && a.has(tenantperm.MPCodeCommit)
 		case "mp.commit":
 			return a.has(tenantperm.MPCodeCommit)
 		case "mp.audit":
@@ -274,6 +297,13 @@ func loadAccess(ctx context.Context, s *project.Store, i project.Identity, oa bo
 		return a, err
 	}
 	a.role = member.Role
+	if slices.Contains(i.Grants, "mp.draft") {
+		tn, err := repo.Get(ctx, i.TenantID)
+		if err != nil {
+			return a, err
+		}
+		a.developer = tn.DeveloperMode
+	}
 	if a.role != tenantperm.RoleOwner {
 		a.keys, err = repo.RolePermissions(ctx, i.TenantID, a.role)
 		if err != nil {
@@ -339,6 +369,7 @@ func Actions() map[string][]string {
 
 // Grants are explicit. Adding a new action never extends an old token.
 var prerequisites = map[string][]string{
+	"mp.draft": {"mp.commit"},
 	"key.bind": {"key.read"}, "key.policy": {"key.read"},
 	"project.edit": {"project.read"}, "project.delete": {"project.read"}, "project.detail": {"project.read"},
 	"project.manage": {"project.read"}, "project.link": {"project.read"}, "project.assign": {"project.read"},
@@ -351,7 +382,7 @@ var prerequisites = map[string][]string{
 var approvalTools = []string{
 	"patch_key_bindings", "update_key_policy",
 	"set_project_authorizers", "assign_project_members", "refresh_authorizer_profile", "update_dispatch_config", "invite_member",
-	"commit_mp_code", "submit_mp_audit", "set_mp_auto_release", "release_mp_version", "revert_mp_version",
+	"commit_mp_code", "import_and_commit_mp_code", "submit_mp_audit", "set_mp_auto_release", "release_mp_version", "revert_mp_version",
 	"create_image_job", "run_writing_assistant", "update_auto_reply", "publish_menu", "publish_article", "mass_send", "manage_publish_job", "manage_mass_job",
 }
 

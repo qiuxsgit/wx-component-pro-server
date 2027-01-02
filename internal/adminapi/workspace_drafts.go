@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -76,6 +77,7 @@ func (h TenantAuthorizers) TemplateDrafts(c *gin.Context, tid int64) {
 			upstreamerr.MPFail(c, err)
 			return
 		}
+		slices.SortStableFunc(drafts, func(a, b wxopen.TemplateDraft) int { return cmp.Compare(b.CreateTime, a.CreateTime) })
 		for _, d := range drafts {
 			options := bySource[d.SourceMiniprogramAppID]
 			if d.SourceMiniprogramAppID == "" || len(options) == 0 {
@@ -92,46 +94,59 @@ func (h TenantAuthorizers) TemplateDrafts(c *gin.Context, tid int64) {
 	httpx.OK(c, gin.H{"items": items})
 }
 
+type workspaceCommit struct {
+	UserVersion string `json:"user_version"`
+	UserDesc    string `json:"user_desc"`
+	ExtJSON     string `json:"ext_json"`
+}
+
+func (req *workspaceCommit) prepare(c *gin.Context, appID string) bool {
+	req.UserVersion = strings.TrimSpace(req.UserVersion)
+	if utf8.RuneCountInString(req.UserVersion) > 64 {
+		httpx.ErrorL(c, http.StatusBadRequest, "版本号不能超过 64 个字符")
+		return false
+	}
+	if utf8.RuneCountInString(req.UserDesc) > 512 {
+		httpx.ErrorL(c, http.StatusBadRequest, "版本说明不能超过 512 个字符")
+		return false
+	}
+	ext := map[string]json.RawMessage{}
+	if req.ExtJSON != "" && (json.Unmarshal([]byte(req.ExtJSON), &ext) != nil || ext == nil) {
+		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置必须是 JSON 对象")
+		return false
+	}
+	ext["extAppid"] = json.RawMessage(strconv.Quote(appID))
+	encoded, err := json.Marshal(ext)
+	if err != nil {
+		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置无效")
+		return false
+	}
+	if len(encoded) > 65535 {
+		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置含目标 AppID 不能超过 65535 字节")
+		return false
+	}
+	req.ExtJSON = string(encoded)
+	return true
+}
+
 // ImportAndCommit 只用已确认归属的普通模板提交，微信入库成功后不回滚模板。
-func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck func(*gin.Context) bool) {
+func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, scope *mpdev.DraftScope, recheck func(*gin.Context) bool) {
 	svc, appID, ok := h.draftTarget(c)
 	if !ok {
 		return
 	}
 	var req struct {
 		templateDraftInput
-		UserVersion string `json:"user_version"`
-		UserDesc    string `json:"user_desc"`
-		ExtJSON     string `json:"ext_json"`
+		workspaceCommit
 	}
 	if c.ShouldBindJSON(&req) != nil || strings.TrimSpace(req.UserVersion) == "" {
 		httpx.ErrorL(c, http.StatusBadRequest, "请填写有效版本号和草稿信息")
 		return
 	}
-	req.UserVersion = strings.TrimSpace(req.UserVersion)
-	if utf8.RuneCountInString(req.UserVersion) > 64 {
-		httpx.ErrorL(c, http.StatusBadRequest, "版本号不能超过 64 个字符")
+	if !req.prepare(c, appID) {
 		return
 	}
-	if utf8.RuneCountInString(req.UserDesc) > 512 {
-		httpx.ErrorL(c, http.StatusBadRequest, "版本说明不能超过 512 个字符")
-		return
-	}
-	ext := map[string]json.RawMessage{}
-	if req.ExtJSON != "" && (json.Unmarshal([]byte(req.ExtJSON), &ext) != nil || ext == nil) {
-		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置必须是 JSON 对象")
-		return
-	}
-	ext["extAppid"] = json.RawMessage(strconv.Quote(appID))
-	encoded, err := json.Marshal(ext)
-	if err != nil {
-		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置无效")
-		return
-	}
-	if len(encoded) > 65535 {
-		httpx.ErrorL(c, http.StatusBadRequest, "扩展配置含目标 AppID 不能超过 65535 字节")
-		return
-	}
+	req.scope = scope
 	item, _ := h.api.importTemplate(c, req.templateDraftInput, 0, &tid)
 	if item == nil {
 		return
@@ -155,13 +170,17 @@ func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck fu
 		return
 	}
 	project := bindings[id]
+	if scope != nil && !scope.Matches(project, item.SourceAppID) {
+		httpx.ErrorL(c, http.StatusConflict, "模板项目共享范围已变化，未提交体验版")
+		return
+	}
 	if project.ID != item.ProjectID || !canImportDraft(project, tid, item.SourceAppID) {
 		httpx.ErrorS(c, httpx.SubNotFound, "模板归属或开发来源已变化，未提交体验版")
 		return
 	}
-	_, err = svc.Commit(ctx, appID, mpdev.CommitInput{
+	v, err := svc.Commit(ctx, appID, mpdev.CommitInput{
 		TemplateID: id, UserVersion: req.UserVersion,
-		UserDesc: req.UserDesc, ExtJSON: string(encoded),
+		UserDesc: req.UserDesc, ExtJSON: req.ExtJSON,
 	})
 	status, message := "committed", "体验版已提交"
 	if err != nil {
@@ -186,5 +205,10 @@ func (h TenantAuthorizers) ImportAndCommit(c *gin.Context, tid int64, recheck fu
 	}
 	detail["template_id"] = strconv.FormatInt(id, 10)
 	detail["status"] = status
-	httpx.OK(c, gin.H{"status": status, "template_id": detail["template_id"], "message": message})
+	result := gin.H{"status": status, "template_id": detail["template_id"], "message": message}
+	if err == nil {
+		result["version_id"] = strconv.FormatInt(v.ID, 10)
+		result["user_version"] = v.UserVersion
+	}
+	httpx.OK(c, result)
 }

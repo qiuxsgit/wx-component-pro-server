@@ -158,7 +158,7 @@ func (a *API) mpVersions(c *gin.Context) { a.listVersions(c, false) }
 func (a *API) mpAudits(c *gin.Context) { a.listVersions(c, true) }
 
 func (a *API) mpCommit(c *gin.Context) {
-	a.commit(c, func(*gin.Context, int64) bool { return true })
+	a.commit(c, nil)
 }
 
 func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
@@ -169,10 +169,8 @@ func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 
 	var req struct {
 		// template_id 以字符串收发：与本组其它 id 保持一致，避免前端 Number 溢出。
-		TemplateID  string `json:"template_id"`
-		UserVersion string `json:"user_version"`
-		UserDesc    string `json:"user_desc"`
-		ExtJSON     string `json:"ext_json"`
+		TemplateID string `json:"template_id"`
+		workspaceCommit
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.ErrorL(c, http.StatusBadRequest, "请求体格式错误")
@@ -183,13 +181,16 @@ func (a *API) commit(c *gin.Context, visible func(*gin.Context, int64) bool) {
 		httpx.ErrorL(c, http.StatusBadRequest, "template_id 必填且须为非负整数")
 		return
 	}
-	if req.UserVersion == "" {
+	if strings.TrimSpace(req.UserVersion) == "" {
 		httpx.ErrorL(c, http.StatusBadRequest, "user_version 必填")
 		return
 	}
 
 	oplog.SetDetail(c, map[string]any{"template_id": req.TemplateID, "user_version": req.UserVersion})
-	if !visible(c, templateID) || !a.allowAuthorizerWrite(c) {
+	if visible != nil && (!visible(c, templateID) || !req.prepare(c, appID)) {
+		return
+	}
+	if !a.allowAuthorizerWrite(c) {
 		return
 	}
 	v, err := svc.Commit(c.Request.Context(), appID, mpdev.CommitInput{
@@ -235,10 +236,10 @@ func (a *API) mpSubmitAudit(c *gin.Context, canRelease func(*gin.Context) bool) 
 	}
 
 	var req struct {
-		VersionID    int64  `json:"version_id,string"`
-		AutoRelease  bool   `json:"auto_release"`
-		VersionDesc  string `json:"version_desc"`
-		FeedbackInfo string `json:"feedback_info"`
+		VersionID    int64   `json:"version_id,string"`
+		AutoRelease  bool    `json:"auto_release"`
+		VersionDesc  *string `json:"version_desc"`
+		FeedbackInfo string  `json:"feedback_info"`
 		// ItemList 透传给微信：类目覆盖的结构微信改过多次，在本层复刻只会成为负担。
 		// 留空是正常用法 —— 微信按小程序自己配置的服务类目处理。
 		ItemList []map[string]any `json:"item_list"`
@@ -261,7 +262,10 @@ func (a *API) mpSubmitAudit(c *gin.Context, canRelease func(*gin.Context) bool) 
 			return
 		}
 	}
-	in := mpdev.AuditInput{VersionID: req.VersionID, AutoRelease: req.AutoRelease, VersionDesc: req.VersionDesc, FeedbackInfo: req.FeedbackInfo}
+	in := mpdev.AuditInput{VersionID: req.VersionID, AutoRelease: req.AutoRelease, UseTrialDescription: req.VersionDesc == nil && canRelease != nil, FeedbackInfo: req.FeedbackInfo}
+	if req.VersionDesc != nil {
+		in.VersionDesc = *req.VersionDesc
+	}
 	if len(req.ItemList) > 0 {
 		in.ItemList = req.ItemList
 	}

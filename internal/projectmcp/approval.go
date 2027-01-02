@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-server/internal/mpdev"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/project"
 	"gitee.com/qiuxsgit/wx-component-pro-server/internal/tenant"
 )
@@ -33,6 +34,7 @@ type PendingAction struct {
 	KeyVersion     string
 	KeyScope       map[string]string
 	keyImpact      *tenant.KeyImpact
+	DraftScope     *mpdev.DraftScope
 }
 type confirmationLink struct {
 	State     string `json:"state"`
@@ -50,7 +52,13 @@ func (d Services) request(ctx context.Context, i project.Identity, t target, nam
 	if err != nil {
 		return link, err
 	}
-	return d.saveRequest(ctx, i, PendingAction{Summary: summary, Tool: name, AppID: t.AppID, Binding: t.Binding, Arguments: raw})
+	p := PendingAction{Summary: summary, Tool: name, AppID: t.AppID, Binding: t.Binding, Arguments: raw}
+	if name == "import_and_commit_mp_code" {
+		if err := d.prepareDraft(ctx, i.TenantID, &p); err != nil {
+			return link, err
+		}
+	}
+	return d.saveRequest(ctx, i, p)
 }
 
 func (d Services) saveRequest(ctx context.Context, i project.Identity, p PendingAction) (confirmationLink, error) {
@@ -102,6 +110,34 @@ func (p PendingAction) Preview() map[string]any {
 	return map[string]any{"summary": p.Summary, "tool": p.Tool, "token_name": p.TokenName, "arguments": args, "expires_at": p.ExpiresAt}
 }
 
+// Recheck verifies the same token, permissions and binding before confirmation or after template import.
+func (d Services) Recheck(ctx context.Context, s *project.Store, p PendingAction) error {
+	i, err := s.TokenIdentity(ctx, p.TokenID)
+	if err != nil {
+		return err
+	}
+	if i.Actor != p.Actor || i.Version != p.TokenVersion {
+		return tenant.ErrForbidden
+	}
+	a, err := loadAccess(ctx, s, i, d.OA != nil)
+	if err != nil {
+		return err
+	}
+	acct, _ := a.account(p.AppID)
+	if acct.Binding != p.Binding || acct.AppID != p.AppID {
+		return tenant.ErrForbidden
+	}
+	if err = a.authorizeArgs(p.Tool, acct, p.Arguments); err != nil {
+		return err
+	}
+	if isKeyApproval(p.Tool) {
+		if _, err := p.keyApproval(ctx, s, i, a, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Pending revalidates both the creator and their current authority before
 // consuming the immutable request. A different user cannot burn the ticket.
 func (d Services) Pending(ctx context.Context, s *project.Store, actor project.Actor, key string, consume bool) (PendingAction, error) {
@@ -113,28 +149,8 @@ func (d Services) Pending(ctx context.Context, s *project.Store, actor project.A
 	if !ok || json.Unmarshal([]byte(raw), &p) != nil || p.Actor != actor || p.ExpiresAt <= time.Now().Unix() || !slices.Contains(approvalTools, p.Tool) {
 		return p, tenant.ErrForbidden
 	}
-	i, err := s.TokenIdentity(ctx, p.TokenID)
-	if err != nil {
+	if err := d.Recheck(ctx, s, p); err != nil {
 		return p, err
-	}
-	if i.Actor != actor || i.Version != p.TokenVersion {
-		return p, tenant.ErrForbidden
-	}
-	a, err := loadAccess(ctx, s, i, d.OA != nil)
-	if err != nil {
-		return p, err
-	}
-	acct, _ := a.account(p.AppID)
-	if acct.Binding != p.Binding || acct.AppID != p.AppID {
-		return p, tenant.ErrForbidden
-	}
-	if err = a.authorizeArgs(p.Tool, acct, p.Arguments); err != nil {
-		return p, err
-	}
-	if isKeyApproval(p.Tool) {
-		if _, err := p.keyApproval(ctx, s, i, a, false); err != nil {
-			return PendingAction{}, err
-		}
 	}
 	if consume {
 		consumed, ok, err := d.Cache.GetDel(ctx, pendingPrefix+key)

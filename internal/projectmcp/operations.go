@@ -25,12 +25,14 @@ import (
 )
 
 type Services struct {
-	Analytics *analytics.Service
-	AgencyAds func(context.Context) (bool, error)
-	OA        *oaclient.Client
-	Cache     cache.Cache
-	Origins   func(context.Context) (platformsetting.ConsoleOrigins, error)
-	MP        func(context.Context) (*mpdev.Service, error)
+	Analytics        *analytics.Service
+	AgencyAds        func(context.Context) (bool, error)
+	OA               *oaclient.Client
+	Cache            cache.Cache
+	Origins          func(context.Context) (platformsetting.ConsoleOrigins, error)
+	MP               func(context.Context) (*mpdev.Service, error)
+	MiniApp          func(context.Context, PendingAction, string) (any, error)
+	TemplateProjects *mpdev.TemplateProjectRepository
 }
 type arguments struct {
 	AppID     string `json:"appid"`
@@ -85,6 +87,12 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 				value, err = d.result(ctx, i, a, raw)
 			case strings.HasPrefix(grantFor(name), "key."):
 				value, err = d.keyOperation(ctx, s, i, a, name, raw)
+			case name == "list_mp_drafts" || a.direct(name):
+				if d.MiniApp == nil {
+					err = operationError("MP_UNAVAILABLE")
+					break
+				}
+				value, err = d.MiniApp(ctx, PendingAction{Actor: i.Actor, TokenID: i.ID, TokenVersion: i.Version, Tool: name, AppID: t.AppID, Binding: t.Binding, Arguments: raw}, requestID)
 			case slices.Contains(approvalTools, name):
 				value, err = d.request(ctx, i, t, name, raw)
 			case name == "create_project" || name == "update_project":
@@ -107,12 +115,23 @@ func (d Services) handler(s *project.Store, logs *oplog.Repository, i project.Id
 				rec.Detail["change"] = change.AuditDetail
 			}
 		}
+		if SupportsDirectMP(name) || name == "list_mp_drafts" {
+			rec.Detail["mode"] = "confirmation"
+			if a.direct(name) {
+				rec.Detail["mode"] = "direct"
+			} else if name == "list_mp_drafts" {
+				rec.Detail["mode"] = "read"
+			}
+			if RecordMP(rec.Detail, raw, value) {
+				rec.Result = oplog.ResultFailure
+			}
+		}
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		if e := logs.Append(auditCtx, rec); e != nil {
 			return nil, errors.New("AUDIT_UNAVAILABLE")
 		}
-		result := &sdk.CallToolResult{IsError: err != nil}
+		result := &sdk.CallToolResult{IsError: rec.Result == oplog.ResultFailure}
 		if err != nil {
 			var failure operationError
 			code := "OPERATION_FAILED"

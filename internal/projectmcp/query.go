@@ -200,7 +200,7 @@ func (d Services) miniProgram(ctx context.Context, s *project.Store, tid int64, 
 		out := []map[string]any{}
 		for _, x := range list {
 			if policies[x.TemplateID].VisibleTo(tid) {
-				out = append(out, map[string]any{"template_id": id(x.TemplateID), "version": x.UserVersion, "description": x.UserDesc})
+				out = append(out, map[string]any{"template_id": id(x.TemplateID), "version": x.UserVersion, "description": x.UserDesc, "create_time": x.CreateTime})
 			}
 		}
 		return out, nil

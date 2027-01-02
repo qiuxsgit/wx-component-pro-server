@@ -145,7 +145,7 @@ func (r *TemplateProjectRepository) DiscardUnconfirmedImport(ctx context.Context
 	return err
 }
 
-func (r *TemplateProjectRepository) BindImport(ctx context.Context, id, templateID int64) (TemplateImport, error) {
+func (r *TemplateProjectRepository) BindImport(ctx context.Context, id, templateID int64, scope *DraftScope) (TemplateImport, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return TemplateImport{}, err
@@ -154,6 +154,21 @@ func (r *TemplateProjectRepository) BindImport(ctx context.Context, id, template
 	item, err := scanTemplateImport(tx.QueryRowContext(ctx, importSelect+" WHERE id=? FOR UPDATE", id))
 	if err != nil || item.TemplateID != nil {
 		return item, err
+	}
+	if scope != nil {
+		// 与 saveScope 使用同一项目行锁，核对通过后再分配模板。
+		var pid int64
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM template_project WHERE id=? FOR UPDATE", item.ProjectID).Scan(&pid); err != nil {
+			return item, err
+		}
+		projects, err := readProjects(tx.QueryContext(ctx, projectSelect+" WHERE p.id=? ORDER BY t.id", pid))
+		if err != nil {
+			return item, err
+		}
+		current := projects[pid]
+		if !scope.Matches(current, item.SourceAppID) || !slices.Contains(current.SourceAppIDs, item.SourceAppID) {
+			return item, ErrTemplateImportConflict
+		}
 	}
 	var existingProject int64
 	assignment := "SELECT project_id FROM template_project_assignment WHERE template_id=? FOR UPDATE"
@@ -208,7 +223,7 @@ func (r *TemplateProjectRepository) CompleteAssignedImport(ctx context.Context, 
 		}
 	}
 	if importID != 0 {
-		_, err = r.BindImport(ctx, importID, templateID)
+		_, err = r.BindImport(ctx, importID, templateID, nil)
 	}
 	return err
 }

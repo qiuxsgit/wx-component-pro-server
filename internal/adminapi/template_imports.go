@@ -46,6 +46,7 @@ func (a *API) importResult(ctx context.Context, item mpdev.TemplateImport, candi
 }
 
 type templateDraftInput struct {
+	scope          *mpdev.DraftScope
 	DraftID        string `json:"draft_id"`
 	DraftCreatedAt *int64 `json:"draft_created_at"`
 	ProjectID      string `json:"project_id"`
@@ -94,6 +95,10 @@ func (a *API) importTemplate(c *gin.Context, req templateDraftInput, kind int, t
 		return nil, nil
 	}
 	allowed := func(source string) bool {
+		if req.scope != nil && !req.scope.Matches(project, source) {
+			httpx.ErrorL(c, http.StatusConflict, "草稿来源或项目共享范围已变化，请重新发起")
+			return false
+		}
 		if tenantID != nil && !canImportDraft(project, *tenantID, source) {
 			httpx.ErrorS(c, httpx.SubNotFound, "草稿或模板项目不可用")
 			return false
@@ -151,6 +156,19 @@ func (a *API) importTemplate(c *gin.Context, req templateDraftInput, kind int, t
 		upstreamerr.MPFail(c, err)
 		return nil, nil
 	}
+	if tenantID != nil {
+		if req.scope == nil {
+			req.scope = mpdev.NewDraftScope(project, draft.SourceMiniprogramAppID)
+		}
+		project, err = store.Project(ctx, pid)
+		if err != nil {
+			templateProjectError(c, err)
+			return nil, nil
+		}
+		if !allowed(draft.SourceMiniprogramAppID) {
+			return nil, nil
+		}
+	}
 	item, created, err := store.BeginImport(ctx, mpdev.TemplateImport{
 		DraftID: draftID, DraftCreatedAt: draft.CreateTime, TemplateType: kind, ProjectID: pid,
 		Version: draft.UserVersion, SourceAppID: draft.SourceMiniprogramAppID, Baseline: templateIDs(before),
@@ -184,7 +202,7 @@ func (a *API) importTemplate(c *gin.Context, req templateDraftInput, kind int, t
 	if err := store.ConfirmWechatImport(finalCtx, item.ID); err != nil {
 		a.d.Logger.ErrorContext(writeCtx, "保存微信入库结果失败", "import_id", item.ID, "err", err)
 	}
-	resolved, candidates, _, err := a.resolveTemplateImport(writeCtx, svc, item, nil)
+	resolved, candidates, _, err := a.resolveTemplateImport(writeCtx, svc, item, nil, req.scope)
 	if err != nil {
 		a.d.Logger.WarnContext(writeCtx, "微信已入库，模板归属待确认", "import_id", item.ID, "err", err)
 	}
@@ -230,7 +248,7 @@ func (a *API) readTemplateImport(c *gin.Context) (mpdev.TemplateImport, MPDevSer
 	return item, svc, true
 }
 
-func (a *API) resolveTemplateImport(ctx context.Context, svc MPDevService, item mpdev.TemplateImport, selected *int64) (mpdev.TemplateImport, []wxopen.Template, bool, error) {
+func (a *API) resolveTemplateImport(ctx context.Context, svc MPDevService, item mpdev.TemplateImport, selected *int64, scope *mpdev.DraftScope) (mpdev.TemplateImport, []wxopen.Template, bool, error) {
 	list, err := svc.Templates(ctx, item.TemplateType)
 	if err != nil {
 		return item, nil, false, err
@@ -256,7 +274,7 @@ func (a *API) resolveTemplateImport(ctx context.Context, svc MPDevService, item 
 		}
 		return item, candidates, possible, nil
 	}
-	resolved, err := a.d.TemplatePolicies.BindImport(ctx, item.ID, *tid)
+	resolved, err := a.d.TemplatePolicies.BindImport(ctx, item.ID, *tid, scope)
 	if err != nil {
 		return item, candidates, possible, err
 	}
@@ -286,7 +304,7 @@ func (a *API) platformResolveTemplateImport(c *gin.Context) {
 		oplog.SetDetail(c, map[string]any{"import_id": c.Param("id"), "project_id": strconv.FormatInt(item.ProjectID, 10), "template_id": *body.TemplateID})
 	}
 	ctx := c.Request.Context()
-	resolved, candidates, possible, err := a.resolveTemplateImport(ctx, svc, item, selected)
+	resolved, candidates, possible, err := a.resolveTemplateImport(ctx, svc, item, selected, nil)
 	if err != nil {
 		if errors.Is(err, mpdev.ErrTemplateImportConflict) {
 			templateProjectError(c, err)
@@ -309,7 +327,7 @@ func (a *API) platformCloseTemplateImport(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	resolved, candidates, possible, err := a.resolveTemplateImport(ctx, svc, item, nil)
+	resolved, candidates, possible, err := a.resolveTemplateImport(ctx, svc, item, nil, nil)
 	if err != nil {
 		upstreamerr.MPFail(c, err)
 		return

@@ -41,6 +41,8 @@ var extra = map[string]contract{
 	"refresh_authorizer_profile": {[]string{"appid"}, nil},
 	"update_dispatch_config":     {[]string{"appid", "url", "enabled"}, nil},
 	"get_mp_trial_qrcode":        {[]string{"appid"}, []string{"path"}},
+	"list_mp_drafts":             {[]string{"appid"}, nil},
+	"import_and_commit_mp_code":  {[]string{"appid", "draft_id", "draft_created_at", "project_id", "user_version"}, []string{"user_desc", "ext_json"}},
 	"commit_mp_code":             {[]string{"appid", "template_id", "user_version"}, []string{"user_desc", "ext_json"}},
 	"submit_mp_audit":            {[]string{"appid", "version_id"}, []string{"auto_release", "version_desc", "feedback_info", "item_list"}},
 	"set_mp_auto_release":        {[]string{"appid", "version_id", "audit_id", "auto_release"}, nil},
@@ -189,7 +191,7 @@ func (c contract) schema(name string, a access) map[string]any {
 			f["enum"] = []string{"account", "slot"}
 		case "limit":
 			f = map[string]any{"type": "integer", "minimum": 1, "maximum": 50}
-		case "offset", "before_at":
+		case "offset", "before_at", "draft_created_at":
 			f = map[string]any{"type": "integer", "minimum": 0}
 		case "privacy_ver":
 			f = map[string]any{"type": "integer", "enum": []int{1, 2}}

@@ -193,12 +193,13 @@ func run() error {
 	if oa != nil {
 		stats.OA = oa
 	}
-	personalMCP := projectmcp.Services{OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev, Analytics: stats, AgencyAds: settings.AgencyAdsEnabled}
+	personalMCP := projectmcp.Services{TemplateProjects: templatePolicies, OA: oa, Cache: mc, Origins: settings.ConsoleOrigins, MP: registry.MPDev, Analytics: stats, AgencyAds: settings.AgencyAdsEnabled}
 	userAPI, err := newUserAPI(auth, db, ids, mc, settings, smsProviders.Sender(mc), logger, registry.AuthorizerRepo(), adminAPI.TenantAuthorizers(), registry, templatePolicies, agents, credits, creditService, images, auditRecorder, box, personalMCP, openGroups, openAccounts, oa, stats)
 	if err != nil {
 		return err
 	}
 
+	personalMCP.MiniApp = userAPI.RunMiniApp
 	r := router.New(router.Deps{
 		Logger:     logger,
 		Registry:   registry,

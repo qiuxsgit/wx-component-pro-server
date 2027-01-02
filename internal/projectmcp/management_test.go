@@ -42,3 +42,37 @@ func TestApprovalActionSet(t *testing.T) {
 		}
 	}
 }
+
+func TestMPDirectPermissions(t *testing.T) {
+	a := access{role: tenantperm.RoleOwner, token: project.Token{AppIDs: []string{"wx"}, Grants: []string{"mp.commit"}}, accounts: []target{{AppID: "wx", Kind: 2, Status: 1}}}
+	if a.visible("list_mp_drafts") || !a.visible("get_mcp_operation_result") {
+		t.Fatal("old token changed")
+	}
+	for _, grants := range [][]string{{"mp.direct"}, {"mp.release", "mp.direct"}, {"mp.draft"}} {
+		if ValidToken(project.Token{AppIDs: a.token.AppIDs, Grants: grants}) {
+			t.Fatal(grants)
+		}
+	}
+	a.token.Grants = []string{"mp.commit", "mp.audit", "mp.auto_release", "mp.direct", "mp.draft"}
+	if !ValidToken(a.token) || a.visible("get_mcp_operation_result") || a.visible("list_mp_drafts") {
+		t.Fatal("direct token or developer mode")
+	}
+	a.developer = true
+	for _, name := range []string{"commit_mp_code", "import_and_commit_mp_code", "submit_mp_audit", "set_mp_auto_release"} {
+		if !a.visible(name) || !a.direct(name) {
+			t.Error(name)
+		}
+	}
+	if a.direct("release_mp_version") || a.direct("revert_mp_version") || !a.visible("list_mp_drafts") {
+		t.Fatal("grant scope")
+	}
+	a.role = tenantperm.RoleUser
+	if a.visible("list_mp_drafts") || a.visible("import_and_commit_mp_code") {
+		t.Fatal("revoked member permission")
+	}
+	a.role = tenantperm.RoleOwner
+	a.token.Grants = append(a.token.Grants, "mp.release")
+	if !a.visible("get_mcp_operation_result") {
+		t.Fatal("release still needs confirmation")
+	}
+}

@@ -128,6 +128,19 @@ func TestSubmitAuditRejectsConcurrentAudit(t *testing.T) {
 	mustErrIs(t, err, mpdev.ErrAuditInProgress)
 }
 
+func TestSubmitAuditTrialDescription(t *testing.T) {
+	wx := &fakeWx{auditID: 11}
+	svc := newService(t, wx, &fakeVersions{})
+	v, err := svc.Commit(t.Context(), testAppID, mpdev.CommitInput{UserVersion: "1.0", UserDesc: "trial description"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SubmitAudit(t.Context(), testAppID, mpdev.AuditInput{VersionID: v.ID, AutoRelease: true, UseTrialDescription: true})
+	if err != nil || wx.auditDesc != "trial description" {
+		t.Fatal(err, wx.auditDesc)
+	}
+}
+
 func TestSubmitAuditMovesTrialRowToAuditing(t *testing.T) {
 	vs := &fakeVersions{}
 	wx := &fakeWx{auditID: 55555}

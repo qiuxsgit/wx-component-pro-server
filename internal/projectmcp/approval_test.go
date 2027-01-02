@@ -201,7 +201,7 @@ func TestSignedApprovalUsesOnlyStoredArguments(t *testing.T) {
 	}
 }
 func TestToolCatalogForAllGrants(t *testing.T) {
-	a := access{role: 1, hasProjects: true, oa: true, token: project.Token{All: true, AppIDs: []string{"mp", "oa"}}, accounts: []target{{Kind: 1, AppID: "oa", Binding: "15", Funcs: []int{7, 11, 15}, Status: 1, Verified: true, ServiceAccount: true}, {Kind: 2, AppID: "mp", Status: 1, Binding: "16", Funcs: []int{18}}}}
+	a := access{role: 1, developer: true, hasProjects: true, oa: true, token: project.Token{All: true, AppIDs: []string{"mp", "oa"}}, accounts: []target{{Kind: 1, AppID: "oa", Binding: "15", Funcs: []int{7, 11, 15}, Status: 1, Verified: true, ServiceAccount: true}, {Kind: 2, AppID: "mp", Status: 1, Binding: "16", Funcs: []int{18}}}}
 	for g := range actions {
 		a.token.Grants = append(a.token.Grants, g)
 	}
@@ -219,7 +219,7 @@ func TestToolCatalogForAllGrants(t *testing.T) {
 			t.Error(n)
 		}
 	}
-	if len(catalog) != len(tools)+len(extra) || len(catalog) != 106 {
+	if len(catalog) != len(tools)+len(extra) || len(catalog) != 108 {
 		t.Fatal("unexpected tool total", len(catalog))
 	}
 }

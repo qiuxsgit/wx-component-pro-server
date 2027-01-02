@@ -27,6 +27,14 @@ func (a *API) canGrantKeyTools(c *gin.Context) (bool, error) {
 	return a.deps.AccessKeys.KeyPoliciesEnabled(ctx)
 }
 
+func (a *API) canGrantDrafts(c *gin.Context) (bool, error) {
+	membership := currentMembership(c)
+	if !membership.Tenant.DeveloperMode {
+		return false, nil
+	}
+	return a.deps.Management.HasPermission(c.Request.Context(), tenantID(c), membership.Role, tenantperm.MPCodeCommit)
+}
+
 func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 	const base = "/tenants/:tid/mcp-tokens"
 	const confirm = "/tenants/:tid/mcp-confirmations/:ticket"
@@ -40,6 +48,12 @@ func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 			return
 		}
 		actions := projectmcp.Actions()
+		if drafts, err := a.canGrantDrafts(c); err != nil {
+			fail(c, err)
+			return
+		} else if !drafts {
+			delete(actions, "mp.draft")
+		}
 		if !allowed {
 			maps.DeleteFunc(actions, func(grant string, _ []string) bool { return strings.HasPrefix(grant, "key.") })
 		}
@@ -72,6 +86,17 @@ func (a *API) registerProjectTokens(g *gin.RouterGroup) {
 		if !projectmcp.ValidToken(token) {
 			httpx.ErrorL(c, 400, "请核对令牌权限、前置读取权限和微信账号范围")
 			return
+		}
+		if slices.Contains(token.Grants, "mp.draft") {
+			allowed, err := a.canGrantDrafts(c)
+			if err != nil {
+				fail(c, err)
+				return
+			}
+			if !allowed {
+				httpx.ErrorL(c, 403, "当前无法授予开发草稿权限")
+				return
+			}
 		}
 		if slices.Contains(token.Grants, "key.read") {
 			allowed, err := a.canGrantKeyTools(c)

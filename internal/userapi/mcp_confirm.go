@@ -77,13 +77,25 @@ func (a *API) mcpConfirmation(c *gin.Context) {
 	switch p.Tool {
 	case "run_writing_assistant":
 		result, err = a.runMCPWriting(ctx, p)
-	case "refresh_authorizer_profile", "update_dispatch_config", "commit_mp_code", "submit_mp_audit", "set_mp_auto_release", "release_mp_version", "revert_mp_version", "invite_member":
-		result, err = a.executeMCPWorkspace(c, p.Tool, p.Arguments)
+	case "refresh_authorizer_profile", "update_dispatch_config", "commit_mp_code", "import_and_commit_mp_code", "submit_mp_audit", "set_mp_auto_release", "release_mp_version", "revert_mp_version", "invite_member":
+		if p.Tool == "import_and_commit_mp_code" && p.DraftScope == nil {
+			err = tenant.ErrForbidden
+			break
+		}
+		result, err = a.executeWorkspaceAction(c, p)
 	default:
 		result, err = svc.ExecuteConfirmed(ctx, a.deps.Projects, p, c.GetString(httpx.RequestIDKey))
 	}
 	if change, ok := result.(projectmcp.KeyChangeResult); ok && err == nil {
 		audit["change"] = change.AuditDetail
+	}
+	state := "completed"
+	if _, ok := result.(projectmcp.MPResult); ok {
+		audit["mode"] = "confirmed"
+		if projectmcp.RecordMP(audit, p.Arguments, result) {
+			state = "failed"
+			oplog.SetFailure(c, 40900)
+		}
 	}
 	oplog.SetDetail(c, audit)
 	if err != nil {
@@ -106,7 +118,7 @@ func (a *API) mcpConfirmation(c *gin.Context) {
 		return
 	}
 	out := gin.H{"result": result}
-	if err := svc.Record(ctx, key, p, "completed", result); err != nil {
+	if err := svc.Record(ctx, key, p, state, result); err != nil {
 		out["warning"] = "操作已执行，结果未能同步给 MCP，请勿重复操作"
 	}
 	if secret := c.GetString("mcp.dispatch_secret"); secret != "" {

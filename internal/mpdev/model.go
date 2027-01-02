@@ -133,10 +133,11 @@ type CommitInput struct {
 
 // AuditInput 是提交审核的入参。ItemList 留空是正常用法。
 type AuditInput struct {
-	AutoRelease  bool
-	VersionID    int64
-	VersionDesc  string
-	FeedbackInfo string
+	AutoRelease         bool
+	VersionID           int64
+	VersionDesc         string
+	UseTrialDescription bool
+	FeedbackInfo        string
 	// ItemList 是透传给微信的类目覆盖，用 any 承接已解析的 JSON。
 	ItemList any
 }

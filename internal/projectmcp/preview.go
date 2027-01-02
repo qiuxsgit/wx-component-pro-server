@@ -85,7 +85,7 @@ func (d Services) actionSummary(ctx context.Context, i project.Identity, t targe
 			}
 		}
 		return "", operationError("REVISION_CONFLICT")
-	case "commit_mp_code", "release_mp_version", "revert_mp_version":
+	case "commit_mp_code", "import_and_commit_mp_code", "release_mp_version", "revert_mp_version":
 		mp, err := d.MP(ctx)
 		if err != nil {
 			return "", err

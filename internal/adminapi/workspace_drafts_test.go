@@ -67,7 +67,7 @@ func draftFixture(t *testing.T, recheck func(*gin.Context) bool) (*gin.Engine, s
 	h := adminapi.New(adminapi.Deps{Registry: reg, TemplatePolicies: mpdev.NewTemplateProjectRepository(db, idgen.New(cache.NewLocal(), 1, 1)), Logger: slog.Default()}).TenantAuthorizers()
 	r := gin.New()
 	r.GET("/:appid/drafts", func(c *gin.Context) { h.TemplateDrafts(c, 7) })
-	r.POST("/:appid/submit", func(c *gin.Context) { h.ImportAndCommit(c, 7, recheck) })
+	r.POST("/:appid/submit", func(c *gin.Context) { h.ImportAndCommit(c, 7, nil, recheck) })
 	return r, m, spy
 }
 
@@ -106,6 +106,7 @@ func TestWorkspaceImportNew(t *testing.T) {
 			r, m, svc := draftFixture(t, func(*gin.Context) bool { return true })
 			expectDraftProject(m)
 			m.ExpectQuery("FROM template_import WHERE draft_id").WithArgs(0, 55, 0).WillReturnRows(importRows())
+			expectDraftProject(m)
 			m.ExpectExec("INSERT INTO template_import").WithArgs(1, 0, 55, 0, 3, "original", "source", sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 			m.ExpectExec("UPDATE template_import SET wechat_confirmed").WillReturnResult(sqlmock.NewResult(0, 1))
 			if confirm {
@@ -116,6 +117,8 @@ func TestWorkspaceImportNew(t *testing.T) {
 				}
 				m.ExpectBegin()
 				m.ExpectQuery("FROM template_import WHERE id=").WillReturnRows(importRows().AddRow(1, 0, 55, 0, 3, "original", "source", "[]", 1, nil, time.Now()))
+				m.ExpectQuery("SELECT id FROM template_project WHERE id=.* FOR UPDATE").WithArgs(3).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(3))
+				expectDraftProject(m)
 				m.ExpectQuery("SELECT project_id FROM template_project_assignment").WillReturnRows(sqlmock.NewRows([]string{"project_id"}))
 				m.ExpectExec("INSERT INTO template_project_assignment").WithArgs(1, 99, 3).WillReturnResult(sqlmock.NewResult(1, 1))
 				m.ExpectExec("UPDATE template_import SET template_id").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -130,7 +133,7 @@ func TestWorkspaceImportNew(t *testing.T) {
 				if !strings.Contains(string(e.Data), "pending") || svc.lastCommit.UserVersion != "" {
 					t.Fatalf("pending %s %+v", e.Data, svc.lastCommit)
 				}
-			} else if !strings.Contains(string(e.Data), `"status":"committed"`) || svc.lastCommit.TemplateID != 99 || svc.lastCommit.UserVersion != "edited" || svc.lastCommit.ExtJSON != `{"ext":{"n":42},"extAppid":"target"}` {
+			} else if !strings.Contains(string(e.Data), `"version_id":"1"`) || !strings.Contains(string(e.Data), `"status":"committed"`) || svc.lastCommit.TemplateID != 99 || svc.lastCommit.UserVersion != "edited" || svc.lastCommit.ExtJSON != `{"ext":{"n":42},"extAppid":"target"}` {
 				t.Fatalf("commit %s %+v", e.Data, svc.lastCommit)
 			}
 		})
@@ -208,6 +211,7 @@ func TestWorkspaceImportConcurrentAndUnknown(t *testing.T) {
 			r, m, svc := draftFixture(t, nil)
 			expectDraftProject(m)
 			m.ExpectQuery("FROM template_import WHERE draft_id").WillReturnRows(importRows())
+			expectDraftProject(m)
 			insert := m.ExpectExec("INSERT INTO template_import")
 			wantAdds := 0
 			if tc == "concurrent" {
@@ -261,5 +265,39 @@ func TestWorkspaceImportStorageLimits(t *testing.T) {
 	e := decode(t, do(r, "POST", "/target/submit", body(version, desc, padding)))
 	if e.Code != 200 || svc.lastCommit.UserVersion != version || svc.lastCommit.UserDesc != desc || len(svc.lastCommit.ExtJSON) != 65535 {
 		t.Fatalf("boundary: %+v", e)
+	}
+}
+
+func TestWorkspaceScopeChangesDuringImport(t *testing.T) {
+	for _, step := range []string{"before_add", "before_binding"} {
+		t.Run(step, func(t *testing.T) {
+			r, m, svc := draftFixture(t, func(*gin.Context) bool { t.Fatal("must not submit"); return false })
+			expectDraftProject(m)
+			m.ExpectQuery("FROM template_import WHERE draft_id").WillReturnRows(importRows())
+			if step == "before_binding" {
+				expectDraftProject(m)
+				m.ExpectExec("INSERT INTO template_import").WillReturnResult(sqlmock.NewResult(1, 1))
+				svc.onAdd = func(context.Context) error {
+					var id int64
+					svc.templates = []wxopen.Template{{TemplateID: 99, DraftID: &id, SourceMiniprogramAppID: "source"}}
+					return nil
+				}
+				m.ExpectExec("UPDATE template_import SET wechat_confirmed").WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectBegin()
+				m.ExpectQuery("FROM template_import WHERE id=").WillReturnRows(importRows().AddRow(1, 0, 55, 0, 3, "original", "source", "[]", 1, nil, time.Now()))
+				m.ExpectQuery("SELECT id FROM template_project WHERE id=.* FOR UPDATE").WithArgs(3).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(3))
+			}
+			m.ExpectQuery("FROM template_project p").WithArgs(3).WillReturnRows(projectRows().AddRow(3, 3, "shared", 2, 0, 7, "tenant", `["source"]`))
+			if step == "before_binding" {
+				m.ExpectRollback()
+			}
+			e := decode(t, do(r, "POST", "/target/submit", draftBody))
+			if step == "before_add" && (e.Code != 409 || svc.addCalls != 0) {
+				t.Fatal(e)
+			}
+			if step == "before_binding" && (!strings.Contains(string(e.Data), "pending") || svc.addCalls != 1) {
+				t.Fatal(e)
+			}
+		})
 	}
 }

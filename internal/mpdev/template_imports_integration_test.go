@@ -51,7 +51,7 @@ func TestTemplateImportConcurrentReservationAndBinding(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			item, err := r.BindImport(ctx, first.item.ID, 66101)
+			item, err := r.BindImport(ctx, first.item.ID, 66101, nil)
 			bindings <- reservation{item: item, err: err}
 		}()
 	}

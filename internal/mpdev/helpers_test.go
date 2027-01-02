@@ -138,6 +138,7 @@ type fakeWx struct {
 	commitErr     error
 	commitCalls   int
 	auditID       int64
+	auditDesc     string
 	auditErr      error
 	undoErr       error
 	undoCalls     int
@@ -184,7 +185,8 @@ func (f *fakeWx) GetQRCode(context.Context, string, string) ([]byte, string, err
 	return f.qrcode, "image/jpeg", nil
 }
 
-func (f *fakeWx) SubmitAudit(context.Context, string, wxopen.SubmitAuditInput) (int64, error) {
+func (f *fakeWx) SubmitAudit(_ context.Context, _ string, in wxopen.SubmitAuditInput) (int64, error) {
+	f.auditDesc = in.VersionDesc
 	if f.auditErr != nil {
 		return 0, f.auditErr
 	}
